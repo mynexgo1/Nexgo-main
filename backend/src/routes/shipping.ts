@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import { withSellerTransaction } from '../db/client.js';
-import { calculateRate, paiseToAmount, volumetricWeightG, type RateRow } from '../lib/money.js';
+import { calculateRate, calculateRateForMode, paiseToAmount, volumetricWeightG, type RateRow } from '../lib/money.js';
 import { laneZone, ZONE_LABEL } from '../lib/zone.js';
 import { deliveryWindow, serviceabilityReason, type PincodeInfo } from '../lib/serviceability.js';
 import { requireSeller } from './seller.js';
@@ -42,14 +42,14 @@ async function loadOptions(client: PoolClient, sellerId: string, destination: st
   const result = await client.query<OptionRow>(
     `SELECT cp.code AS provider_code, cp.name AS provider_name, cp.supports_cod, cs.code AS service_code, cs.display_name AS service_name, cs.service_type,
             cs.typical_delivery_days, cs.max_delivery_days, cs.serves_oda, cs.delivery_tagline, sca.account_mode, sca.cod_enabled,
-            rcr.base_weight_g, rcr.base_price_paise, rcr.additional_weight_g, rcr.additional_price_paise, rcr.cod_fee_paise, rcr.fuel_surcharge_bps, rcr.cod_percent_bps, rcr.rto_base_price_paise, rcr.rto_additional_price_paise,
+            rcr.base_weight_g, rcr.base_price_paise, rcr.additional_weight_g, rcr.additional_price_paise, rcr.cod_fee_paise, rcr.fuel_surcharge_bps, rcr.cod_percent_bps, rcr.rto_base_price_paise, rcr.rto_additional_price_paise, rcr.overweight_mode,
             (EXISTS (SELECT 1 FROM courier_pincode_rules r WHERE r.service_id = cs.id AND r.rule_type = 'blocked' AND $4 LIKE r.destination_prefix || '%') OR EXISTS (SELECT 1 FROM seller_pincode_blocks sb WHERE sb.seller_id = sca.seller_id AND (sb.service_id IS NULL OR sb.service_id = cs.id) AND sb.pincode = $4) OR EXISTS (SELECT 1 FROM platform_pincode_blocks pb WHERE pb.pincode = $4)) AS blocked,
             (SELECT r.reason FROM courier_lane_refusals r WHERE r.service_id = cs.id AND r.destination_pincode = $4 AND r.pickup_pincode = $5 AND r.refused_at > now() - interval '24 hours') AS refused_reason,
             EXISTS (SELECT 1 FROM courier_pincode_rules r WHERE r.service_id = cs.id AND r.rule_type = 'allowed') AS has_allow,
             EXISTS (SELECT 1 FROM courier_pincode_rules r WHERE r.service_id = cs.id AND r.rule_type = 'allowed' AND $4 LIKE r.destination_prefix || '%') AS allow_match
      FROM seller_courier_access sca
      JOIN courier_services cs ON cs.id = sca.service_id AND cs.is_active
-     JOIN courier_providers cp ON cp.id = cs.provider_id AND cp.integration_state = 'live'
+     JOIN courier_providers cp ON cp.id = cs.provider_id AND cp.integration_state = 'live' AND (cp.aggregator IS NULL OR cs.external_service_id IS NOT NULL)
      LEFT JOIN LATERAL (
        SELECT id FROM rate_cards WHERE seller_id = sca.seller_id AND state = 'active' AND effective_from <= now() AND (effective_to IS NULL OR effective_to > now())
        ORDER BY effective_from DESC LIMIT 1
@@ -70,7 +70,7 @@ function describe(row: OptionRow, dest: PincodeInfo | null, pickup: PincodeInfo 
   const reason = serviceabilityReason({ blocked: row.blocked, hasAllow: row.has_allow, allowMatch: row.allow_match, servesOda: row.serves_oda, courierCod: row.cod_enabled && row.supports_cod, hasRate }, dest, cod)
     ?? (row.refused_reason ? 'Not available on this lane right now (the courier network refused it recently)' : null);
   const codAvailable = row.cod_enabled && row.supports_cod && (dest?.cod_available ?? true);
-  const pricing = hasRate ? calculateRate(row as unknown as RateRow, chargeableG, cod, orderValuePaise) : null;
+  const pricing = hasRate ? calculateRateForMode(row as unknown as RateRow & { overweight_mode?: string | null }, chargeableG, cod, orderValuePaise) : null;
   const window = deliveryWindow({ typical: row.typical_delivery_days, max: row.max_delivery_days }, dest, pickup);
   return {
     provider: { code: row.provider_code, name: row.provider_name },
@@ -78,6 +78,7 @@ function describe(row: OptionRow, dest: PincodeInfo | null, pickup: PincodeInfo 
     accountMode: row.account_mode,
     serviceable: reason === null,
     reason,
+    parts: pricing?.parts ?? 1, // more than 1 = the rate card ships this weight as separate parcels, each charged on its own
     codAvailable,
     // The fee this courier would charge for COD: the priced amount on a COD parcel, otherwise its flat fee (shown as "COD available (₹x)").
     codFee: paiseToAmount(cod ? (pricing?.codFeePaise ?? 0) : (row.cod_fee_paise ?? 0)),
@@ -98,7 +99,7 @@ export async function shippingRoutes(app: FastifyInstance) {
                 sca.cod_enabled, sca.auto_assign_eligible
          FROM seller_courier_access sca
          JOIN courier_services cs ON cs.id = sca.service_id AND cs.is_active
-         JOIN courier_providers cp ON cp.id = cs.provider_id AND cp.integration_state = 'live'
+         JOIN courier_providers cp ON cp.id = cs.provider_id AND cp.integration_state = 'live' AND (cp.aggregator IS NULL OR cs.external_service_id IS NOT NULL)
          WHERE sca.seller_id = $1 AND sca.state = 'enabled'
          ORDER BY cp.name, cs.display_name`, [sellerId]);
       return { items: result.rows };

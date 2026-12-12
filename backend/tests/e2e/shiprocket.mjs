@@ -64,6 +64,7 @@ T('12 shipments with 12 different Shiprocket AWBs, on the Shiprocket courier', s
 T('Each shipment keeps the Shiprocket ORDER id (what cancel needs)', ships.every((s) => /^\d+$/.test(s.provider_shipment_id)) && new Set(ships.map((s) => s.provider_shipment_id)).size === 12);
 const charged = ships.reduce((s, x) => s + Number(x.shipping_charge_paise), 0);
 T('Wallet = start minus the 12 charges, once each', (await wallet()) === START - charged && charged > 0, JSON.stringify([await wallet(), START - charged]));
+for (let i = 0; i < 40 && (fake.stats.calls['POST /courier/generate/pickup'] || 0) < 12; i++) await sleep(250); // pickup requests follow the booking in the background lane
 T('One login, one pickup location, and per parcel one order / serviceability check / AWB / pickup request', fake.stats.calls['POST /auth/login'] === 1 && fake.stats.calls['POST /settings/company/addpickup'] === 1 && fake.stats.calls['POST /orders/create/adhoc'] === 12 && fake.stats.calls['GET /courier/serviceability/'] === 12 && fake.stats.calls['POST /courier/assign/awb'] === 12 && fake.stats.calls['POST /courier/generate/pickup'] === 12, JSON.stringify(fake.stats.calls));
 const ob = fake.stats.lastOrderBody;
 T('The order sent to Shiprocket has the right fields (Prepaid, kg, cm, pincodes, items, pickup name)', ob && ob.payment_method === 'Prepaid' && ob.weight === 0.3 && ob.length === 10 && ob.billing_pincode === '400002' && ob.billing_country === 'India' && ob.order_items[0].units === 1 && ob.order_items[0].selling_price === 500 && /^NX-/.test(ob.pickup_location) && ob.sub_total === 500, JSON.stringify({ pm: ob?.payment_method, w: ob?.weight, sub: ob?.sub_total }));
@@ -157,15 +158,57 @@ return { adminLogin };
 })();
 const adm = await adminClient.adminLogin('admin@nexgo.in', 'Admin@456');
 const imp1 = await adm.c('POST', '/v1/admin/aggregators/shiprocket/import-couriers', {});
-const rows = (await db.query("SELECT s.external_service_id, s.service_provider FROM courier_services s JOIN courier_providers p ON p.id = s.provider_id WHERE p.aggregator = 'shiprocket' AND s.display_name LIKE 'Fake Courier%'")).rows;
+const rows = (await db.query("SELECT s.external_service_id, s.service_provider FROM courier_services s JOIN courier_providers p ON p.id = s.provider_id WHERE p.aggregator = 'shiprocket' AND s.external_service_id = '900'")).rows;
 T('Import couriers creates the Shiprocket courier services (labelled Shiprocket, id = courier_company_id)', imp1.s === 200 && imp1.j.offered >= 1 && rows.length >= 1 && rows.every((r) => r.service_provider === 'Shiprocket'), JSON.stringify([imp1.s, imp1.j, rows.length]));
 const imp2 = await adm.c('POST', '/v1/admin/aggregators/shiprocket/import-couriers', {});
 T('Importing again adds nothing new', imp2.s === 200 && imp2.j.newServices === 0 && imp2.j.newProviders === 0, JSON.stringify(imp2.j));
 const listed = (await db.query("SELECT s.display_name AS name, s.code FROM courier_services s JOIN courier_providers p ON p.id = s.provider_id WHERE p.aggregator = 'shiprocket' AND s.code IN ('blue-dart-air-900', 'aramex-worldwide-901', 'delhivery-back-surface-902')")).rows;
-T("Fetch couriers adds only couriers Shiprocket's price check offers: Blue Dart Air (only on the general courier list) is not added", !listed.some((r) => r.name === 'Blue Dart Air'), JSON.stringify(listed));
-T('International and reverse services on the general list are not added either', !listed.some((r) => r.name !== 'Blue Dart Air'), JSON.stringify(listed));
+T("Fetch couriers adds every active domestic courier on Shiprocket's courier list (Blue Dart Air)", listed.some((r) => r.name === 'Blue Dart Air'), JSON.stringify(listed));
+T('International and reverse services on the list are not added', !listed.some((r) => r.name !== 'Blue Dart Air'), JSON.stringify(listed));
 const seeded = (await db.query("SELECT count(*)::int AS n FROM courier_services s JOIN courier_providers p ON p.id = s.provider_id WHERE p.aggregator = 'shiprocket' AND s.code IN ('amazon-shipping-surface-2kg-32', 'delhivery-surface-43', 'xpressbees-surface-5kg-25')")).rows[0].n;
 T('The bookable Shiprocket couriers are there after migrating (migration 0080)', seeded === 3, String(seeded));
+
+// ---- A Shiprocket service with no courier id (like "Xpressbees 250gm Surface", 2026-12-07) is never offered or used, even with access + a cheaper rate.
+const unmapped = (await db.query("INSERT INTO courier_services (provider_id, code, display_name, service_type, typical_delivery_days, max_delivery_days) VALUES ($1,$2,'Delhivery 250gm','surface',3,6) RETURNING id", [provider, code + '-250'])).rows[0].id;
+await db.query(`INSERT INTO seller_courier_access (seller_id, service_id, account_mode, state, cod_enabled, auto_assign_eligible) VALUES ($1,$2,'platform','enabled',true,true)`, [sellerId, unmapped]);
+await db.query(`INSERT INTO rate_card_rates (rate_card_id, service_id, zone_code, min_weight_g, base_weight_g, base_price_paise, additional_weight_g, additional_price_paise) VALUES ($1,$2,'national',0,500,100,500,0)`, [card, unmapped]);
+const opts = (await call('GET', '/v1/shipping/courier-options')).j.items.map((x) => x.service_code);
+T('A service with no courier id is not offered to the seller', !opts.includes(code + '-250') && opts.includes(code + '-surface'), JSON.stringify(opts));
+const [unOrder] = await makeOrders(1); await call('PATCH', `/v1/orders/${unOrder}/state`, { state: 'ready_to_ship' });
+const direct = await call('POST', '/v1/shipments/book', { orderId: unOrder, providerCode: code, serviceCode: code + '-250' }, { 'idempotency-key': 'unmapped-' + Date.now() });
+T('Booking it directly is refused with a plain reason, nothing sent to Shiprocket', direct.s >= 400 && direct.s < 500 && /not set up for booking/i.test(JSON.stringify(direct.j)), JSON.stringify([direct.s, direct.j]));
+const ub = await until(await queueBatch([unOrder]), (x) => !!x.finished_at);
+const unShip = (await db.query('SELECT cs.code FROM shipments sh JOIN courier_services cs ON cs.id = sh.service_id WHERE sh.order_id = $1', [unOrder])).rows[0];
+T('Auto-assign skips it and books the mapped courier', unShip?.code === code + '-surface', JSON.stringify([ub?.done, ub?.failed, unShip]));
+
+// ---- Once the aggregator gives the id, an admin sets it on Couriers and the service is bookable at once (no deploy).
+const clash = await adm.c('PATCH', `/v1/admin/courier-services/${unmapped}`, { externalServiceId: '10' });
+T('Setting an id another active service already uses is refused', clash.s === 409, JSON.stringify([clash.s, clash.j]));
+const setId = await adm.c('PATCH', `/v1/admin/courier-services/${unmapped}`, { externalServiceId: '6080' });
+const opts2 = (await call('GET', '/v1/shipping/courier-options')).j.items.map((x) => x.service_code);
+T('After the admin sets the courier id the service is offered to the seller', setId.s === 200 && opts2.includes(code + '-250'), JSON.stringify([setId.s, opts2]));
+T('Setting the id is audited', (await db.query("SELECT count(*)::int AS n FROM audit_events WHERE action = 'courier.service_id_set' AND target_id = $1", [unmapped])).rows[0].n === 1);
+const sellerTry = await call('PATCH', `/v1/admin/courier-services/${unmapped}`, { externalServiceId: '1' });
+T('A seller cannot set courier ids', sellerTry.s === 401 || sellerTry.s === 403, String(sellerTry.s));
+
+// ---- The rate card of a courier says what happens to a parcel heavier than its base weight: 'split' = parts of the base weight, each booked and charged on its own.
+await db.query("UPDATE rate_card_rates SET base_weight_g = 250, overweight_mode = 'split' WHERE rate_card_id = $1 AND service_id = $2", [card, svc]);
+const walletBefore = await wallet();
+const [bigOrder] = await makeOrders(1); // 300 g
+const sb = await until(await queueBatch([bigOrder]), (x) => !!x.finished_at);
+const kids = (await db.query("SELECT o.order_number, o.state::text st, o.total_weight_g w, sh.awb, sh.shipping_charge_paise::int ch FROM orders o LEFT JOIN shipments sh ON sh.order_id = o.id WHERE o.seller_id = $1 AND o.order_number LIKE $2 ORDER BY o.order_number", [sellerId, `SR${stamp}%-S%`])).rows;
+const parentRow = (await db.query("SELECT state::text st, notes FROM orders WHERE id = $1", [bigOrder])).rows[0];
+T('Rate card says split: a 300 g order on a 250 g base becomes a 250 g and a 50 g parcel, both booked through the queue', sb && sb.assigned === 1 && kids.length === 2 && kids.every((k) => k.awb && k.st === 'booked') && kids[0].w === 250 && kids[1].w === 50, JSON.stringify([sb && { a: sb.assigned, f: sb.failed, why: sb.results?.find((x) => !x.ok)?.error }, kids]));
+T('Each part is charged its own base price (two charges), and the wallet shows exactly that', kids.length === 2 && kids.every((k) => k.ch === 5000) && (await wallet()) === walletBefore - 10000, JSON.stringify([kids.map((k) => k.ch), walletBefore - (await wallet())]));
+T('The original order is cancelled with a note saying where it went', parentRow.st === 'cancelled' && /Split into/.test(parentRow.notes || ''), JSON.stringify(parentRow));
+const [bigOrder2] = await makeOrders(1); await call('PATCH', `/v1/orders/${bigOrder2}/state`, { state: 'ready_to_ship' });
+const svcCode = (await db.query('SELECT code FROM courier_services WHERE id = $1', [svc])).rows[0].code;
+const q = await call('POST', '/v1/shipping/quotes', { destinationPincode: '400002', pickupPincode: '400001', weightG: 300, paymentMode: 'prepaid', orderValue: 500 }); const qt = JSON.stringify(q.j || {});
+T('The quote says it ships as 2 parcels', /"parts":2/.test(qt), qt.slice(0, 300));
+const direct2 = await call('POST', '/v1/shipments/book', { orderId: bigOrder2, providerCode: code, serviceCode: svcCode }, { 'idempotency-key': 'split-direct-' + Date.now() });
+const kids2 = (await db.query("SELECT o.order_number, sh.awb FROM orders o JOIN shipments sh ON sh.order_id = o.id WHERE o.seller_id = $1 AND o.notes LIKE $2", [sellerId, `%of order SR${stamp}%`])).rows;
+T('Book now on the same courier splits and books both parts (one response, two AWBs)', direct2.s === 201 && /,/.test(direct2.j?.shipment?.awb || '') && kids2.length >= 4, JSON.stringify([direct2.s, direct2.j, kids2.length]));
+await db.query("UPDATE rate_card_rates SET overweight_mode = 'step' WHERE rate_card_id = $1 AND service_id = $2", [card, svc]);
 
 console.log(out.join('\n'));
 console.log(`\n${out.filter((x) => x.startsWith('PASS')).length}/${out.length} passed`);

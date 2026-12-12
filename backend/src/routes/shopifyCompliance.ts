@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { PoolClient } from 'pg';
 import { db, withSellerTransaction } from '../db/client.js';
 import { audit } from '../lib/audit.js';
-import { normalizeShop, shopifyReady, validWebhookHmac } from '../lib/shopify.js';
+import { normalizeShop, validShopWebhook } from '../lib/shopify.js';
 
 // Shopify's three mandatory privacy webhooks, one URL each (the Dev Dashboard asks for them separately):
 //   POST /v1/webhooks/shopify/customers-data-request   POST /v1/webhooks/shopify/customers-redact   POST /v1/webhooks/shopify/shop-redact
@@ -11,13 +11,13 @@ const OPTS = { config: { rawBody: true, rateLimit: { max: 600, timeWindow: '1 mi
 type Shop = { shop: string; connectionId: string | null; sellerId: string | null; body: Record<string, any> };
 
 async function verify(request: FastifyRequest, reply: FastifyReply): Promise<Shop | null> {
-  if (!shopifyReady()) { reply.code(503).send({ error: 'SHOPIFY_NOT_CONFIGURED' }); return null; }
   if (!request.rawBody) { reply.code(400).send({ error: 'RAW_WEBHOOK_BODY_REQUIRED' }); return null; }
   const sig = request.headers['x-shopify-hmac-sha256'];
-  if (!validWebhookHmac(request.rawBody.toString(), typeof sig === 'string' ? sig : undefined)) { reply.code(401).send({ error: 'INVALID_WEBHOOK_SIGNATURE' }); return null; }
   const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, any>;
   const header = request.headers['x-shopify-shop-domain'];
   const shop = normalizeShop(String(body.shop_domain ?? (typeof header === 'string' ? header : '')));
+  // NEXGO's app secret, or the secret of the seller's own app for a store connected with its keys.
+  if (!(await validShopWebhook(request.rawBody.toString(), typeof sig === 'string' ? sig : undefined, shop))) { reply.code(401).send({ error: 'INVALID_WEBHOOK_SIGNATURE' }); return null; }
   if (!shop) { reply.code(400).send({ error: 'UNKNOWN_SHOP' }); return null; }
   const row = (await db.query<{ id: string; seller_id: string }>("SELECT id,seller_id FROM channel_connections WHERE provider='shopify' AND lower(store_url)=$1", [`https://${shop}`])).rows[0];
   return { shop, connectionId: row?.id ?? null, sellerId: row?.seller_id ?? null, body };

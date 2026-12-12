@@ -48,6 +48,7 @@ const rateCardInput = z.object({
     serviceId: z.string().uuid(),
     zoneCode: z.string().min(2).max(40).default('national'),
     minWeightG: z.number().int().min(0).default(0),
+    overweightMode: z.enum(['step', 'split']).default('step'), // heavier than the base weight: charge extra steps, or ship as parcels of the base weight
     baseWeightG: z.number().int().min(1).default(500),
     basePricePaise: z.number().int().min(0),
     additionalWeightG: z.number().int().min(1).default(500),
@@ -192,6 +193,28 @@ If you did not ask for this, ignore this email.`);
     return { id: providerId };
   });
 
+  // Set (or correct) the aggregator's courier id on an existing service, e.g. when Shiprocket gives the id of "Xpressbees 250gm Surface" (2026-12-07).
+  // A service on an aggregator with no id is never offered or booked; setting it here makes it bookable at once, no deploy needed.
+  app.patch('/v1/admin/courier-services/:serviceId', { preHandler: [requirePlatformAdmin, requireCommercialAdmin] }, async (request, reply) => {
+    const serviceId = z.string().uuid().parse((request.params as { serviceId: string }).serviceId);
+    const { externalServiceId } = z.object({ externalServiceId: z.string().trim().regex(/^[A-Za-z0-9_-]{1,120}$/, 'Enter the courier id exactly as the aggregator gives it.') }).parse(request.body);
+    const before = await db.query<{ external_service_id: string | null; aggregator: string | null; display_name: string }>(
+      `SELECT cs.external_service_id, cp.aggregator, cs.display_name FROM courier_services cs JOIN courier_providers cp ON cp.id = cs.provider_id WHERE cs.id = $1`, [serviceId]);
+    const row = before.rows[0];
+    if (!row) return reply.code(404).send({ error: 'SERVICE_NOT_FOUND', message: 'This courier service was not found.' });
+    if (!row.aggregator) return reply.code(422).send({ error: 'NO_AGGREGATOR', message: 'This courier does not book through an aggregator, so it has no courier id.' });
+    const clash = await db.query<{ display_name: string }>(
+      `SELECT cs.display_name FROM courier_services cs JOIN courier_providers cp ON cp.id = cs.provider_id WHERE cp.aggregator = $1 AND cs.external_service_id = $2 AND cs.id <> $3 AND cs.is_active LIMIT 1`,
+      [row.aggregator, externalServiceId, serviceId]);
+    if (clash.rows[0]) return reply.code(409).send({ error: 'COURIER_ID_IN_USE', message: `Courier id ${externalServiceId} is already used by ${clash.rows[0].display_name}. Check the id with the aggregator.` });
+    await db.query('UPDATE courier_services SET external_service_id = $2 WHERE id = $1', [serviceId, externalServiceId]);
+    await db.query(
+      `INSERT INTO audit_events (actor_user_id, action, target_type, target_id, request_id, metadata)
+       VALUES ($1, 'courier.service_id_set', 'courier_service', $2, $3, $4)`,
+      [request.adminPrincipal!.userId, serviceId, request.id, JSON.stringify({ service: row.display_name, from: row.external_service_id, to: externalServiceId })]);
+    return { id: serviceId, externalServiceId };
+  });
+
   app.put('/v1/admin/sellers/:sellerId/courier-access', { preHandler: [requirePlatformAdmin, requireCommercialAdmin] }, async (request) => {
     const sellerId = z.string().uuid().parse((request.params as { sellerId: string }).sellerId);
     const input = accessInput.parse(request.body);
@@ -229,9 +252,9 @@ If you did not ask for this, ignore this email.`);
       // other seller options from the next quote.
       await client.query(
         `INSERT INTO rate_card_rates (rate_card_id, service_id, zone_code, min_weight_g, base_weight_g, base_price_paise,
-          additional_weight_g, additional_price_paise, cod_fee_paise, fuel_surcharge_bps, cod_percent_bps, rto_base_price_paise, rto_additional_price_paise)
+          additional_weight_g, additional_price_paise, cod_fee_paise, fuel_surcharge_bps, cod_percent_bps, rto_base_price_paise, rto_additional_price_paise, overweight_mode)
          SELECT $1, r.service_id, r.zone_code, r.min_weight_g, r.base_weight_g, r.base_price_paise,
-           r.additional_weight_g, r.additional_price_paise, r.cod_fee_paise, r.fuel_surcharge_bps, r.cod_percent_bps, r.rto_base_price_paise, r.rto_additional_price_paise
+           r.additional_weight_g, r.additional_price_paise, r.cod_fee_paise, r.fuel_surcharge_bps, r.cod_percent_bps, r.rto_base_price_paise, r.rto_additional_price_paise, r.overweight_mode
          FROM rate_card_rates r
          WHERE NOT $3::boolean AND r.rate_card_id = (SELECT id FROM rate_cards WHERE seller_id IS NOT DISTINCT FROM $2 AND state='active' AND id <> $1 ORDER BY effective_from DESC, created_at DESC LIMIT 1)`,
         [rateCardId, sellerId, input.replaceAll],
@@ -239,15 +262,15 @@ If you did not ask for this, ignore this email.`);
       for (const rate of input.rates) {
         await client.query(
           `INSERT INTO rate_card_rates (rate_card_id, service_id, zone_code, min_weight_g, base_weight_g, base_price_paise,
-            additional_weight_g, additional_price_paise, cod_fee_paise, fuel_surcharge_bps, cod_percent_bps, rto_base_price_paise, rto_additional_price_paise)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+            additional_weight_g, additional_price_paise, cod_fee_paise, fuel_surcharge_bps, cod_percent_bps, rto_base_price_paise, rto_additional_price_paise, overweight_mode)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
            ON CONFLICT (rate_card_id, service_id, zone_code, min_weight_g) DO UPDATE SET
             base_weight_g=EXCLUDED.base_weight_g, base_price_paise=EXCLUDED.base_price_paise,
             additional_weight_g=EXCLUDED.additional_weight_g, additional_price_paise=EXCLUDED.additional_price_paise,
             cod_fee_paise=EXCLUDED.cod_fee_paise, fuel_surcharge_bps=EXCLUDED.fuel_surcharge_bps, cod_percent_bps=EXCLUDED.cod_percent_bps,
-            rto_base_price_paise=EXCLUDED.rto_base_price_paise, rto_additional_price_paise=EXCLUDED.rto_additional_price_paise`,
+            rto_base_price_paise=EXCLUDED.rto_base_price_paise, rto_additional_price_paise=EXCLUDED.rto_additional_price_paise, overweight_mode=EXCLUDED.overweight_mode`,
           [rateCardId, rate.serviceId, rate.zoneCode, rate.minWeightG, rate.baseWeightG, rate.basePricePaise,
-            rate.additionalWeightG, rate.additionalPricePaise, rate.codFeePaise, rate.fuelSurchargeBps, rate.codPercentBps, rate.rtoBasePricePaise ?? null, rate.rtoAdditionalPricePaise ?? null],
+            rate.additionalWeightG, rate.additionalPricePaise, rate.codFeePaise, rate.fuelSurchargeBps, rate.codPercentBps, rate.rtoBasePricePaise ?? null, rate.rtoAdditionalPricePaise ?? null, rate.overweightMode],
         );
       }
       // The new card supersedes the seller's earlier ones (quotes and booking only read the newest, so old active cards are just clutter).

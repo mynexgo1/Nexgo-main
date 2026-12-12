@@ -5,6 +5,10 @@
 import { Pool } from 'pg';
 import { randomUUID } from 'crypto';
 
+// Unit tests talk to fake couriers: no per-second pacing (production starts Shiprocket at 8 calls a second).
+process.env.SHIPROCKET_RATE_START ??= '200';
+process.env.SHIPROCKET_RATE_MAX ??= '200';
+
 // Create connection pool for tests
 export const pool = new Pool({
   connectionString: process.env.DATABASE_URL || 'postgresql://localhost/nexgo_test'

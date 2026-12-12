@@ -6,7 +6,7 @@ import { useAppState } from '@/lib/AppStateContext';
 import * as T from '@/lib/theme';
 import { Btn, CARD, FIELD } from './Kit';
 
-const REPORTS = [['pickup_pending', 'Pickup Pending Report', 'Shipments not yet picked up'], ['delivery', 'Delivery Report', 'Shipments delivered in the window'], ['delivery_failed', 'Delivery Failed Report', 'Shipments with a failed delivery attempt']];
+const REPORTS = [['pickup_pending', 'Pickup Pending Report', 'Shipments not yet picked up'], ['delivery', 'Delivery Report', 'Shipments delivered in the window'], ['delivery_failed', 'Delivery Failed Report', 'Shipments with a failed delivery attempt'], ['ndr', 'NDR Report', 'Non-delivery cases: reason, attempts, your action and status'], ['mis', 'MIS Report', 'Day-by-day orders, bookings, deliveries, exceptions and shipping spend']];
 const FREQUENCIES = [['daily', 'Daily'], ['weekly', 'Weekly'], ['monthly', 'Monthly']];
 const STATUSES = ['booked', 'in_transit', 'out_for_delivery', 'delivered', 'ndr', 'rto'];
 const reportName = (k) => REPORTS.find((r) => r[0] === k)?.[1] || k;
@@ -44,7 +44,7 @@ function ScheduleCard({ initial, onSaved, onCancel }) {
   const save = async () => {
     setBusy(true); setError('');
     try {
-      const body = { reportType: s.reportType, frequency: s.frequency, runTimes: s.runTimes, fromDaysAgo: num(s.fromDaysAgo), toDaysAgo: num(s.toDaysAgo), toEmails: s.toEmails, ccEmails: s.ccEmails, bccEmails: s.bccEmails, statusFilter: s.statusFilter };
+      const body = { reportType: s.reportType, frequency: s.frequency, runTimes: s.runTimes, fromDaysAgo: num(s.fromDaysAgo), toDaysAgo: num(s.toDaysAgo), toEmails: s.toEmails, ccEmails: s.ccEmails, bccEmails: s.bccEmails, statusFilter: s.reportType === 'mis' ? [] : s.statusFilter };
       await apiFetch(s.id ? `/v1/email-schedules/${s.id}` : '/v1/email-schedules', { method: s.id ? 'PUT' : 'POST', body });
       showToast('Schedule saved'); onSaved();
     } catch (e) { setError(errText(e, 'Schedule could not be saved')); } finally { setBusy(false); }
@@ -70,10 +70,10 @@ function ScheduleCard({ initial, onSaved, onCancel }) {
         <div style={label}>CC emails<EmailBox value={s.ccEmails} onChange={(ccEmails) => setS((x) => ({ ...x, ccEmails }))} placeholder="Optional" /></div>
         <div style={label}>BCC emails<EmailBox value={s.bccEmails} onChange={(bccEmails) => setS((x) => ({ ...x, bccEmails }))} placeholder="Optional" /></div>
       </div>
-      <div style={label}>Order status filter (optional)
+      {s.reportType !== 'mis' && <div style={label}>Order status filter (optional)
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>{STATUSES.map((st) => <label key={st} style={{ display: 'inline-flex', gap: 6, alignItems: 'center', border: `1px solid ${s.statusFilter.includes(st) ? T.ACCENT : T.BORDER}`, borderRadius: 7, padding: '5px 9px', fontSize: 12, textTransform: 'none', letterSpacing: 0, fontWeight: 600, cursor: 'pointer', color: T.TEXT_LABEL }}><input type="checkbox" checked={s.statusFilter.includes(st)} onChange={() => toggleStatus(st)} style={{ accentColor: T.ACCENT }} />{st.replaceAll('_', ' ')}</label>)}</div>
         <small style={{ textTransform: 'none', letterSpacing: 0, fontWeight: 500, color: T.TEXT_MUTED }}>Leave empty to use report-type defaults.</small>
-      </div>
+      </div>}
       {error && <div role="alert" style={{ color: T.RED, fontSize: 13 }}>{error}</div>}
       <div style={{ display: 'flex', gap: 8 }}><Btn primary disabled={busy || !s.toEmails.length} onClick={save}>{busy ? 'Saving…' : 'Save configuration'}</Btn>{onCancel && <Btn onClick={onCancel}>Cancel</Btn>}</div>
     </div>

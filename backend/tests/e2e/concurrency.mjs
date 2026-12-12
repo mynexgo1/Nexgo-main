@@ -63,7 +63,7 @@ rs = await Promise.all(Array.from({ length: 6 }, (_, i) => book(id, key('diff' +
 f = await facts(id);
 T('6 requests at once with DIFFERENT keys: exactly ONE shipment, ONE AWB, ONE debit', f.shipments === 1 && f.awbs === 1 && f.debits === 1 && f.state === 'booked', JSON.stringify({ ...f, codes: rs.map((r) => r.s) }));
 const losers = rs.filter((r) => r.s >= 300);
-T('...the losers are told exactly what happened: code ORDER_ALREADY_BOOKED, the AWB, "nothing charged twice" (not the old "This record already exists")', clean(rs) && losers.length >= 1 && losers.every((r) => r.s === 409 && r.j?.code === 'ORDER_ALREADY_BOOKED' && /AWB \S+/.test(r.j?.error || '') && /Nothing was charged twice/.test(r.j?.error || '')), JSON.stringify(losers.slice(0, 2).map((r) => `${r.s}:${r.j?.code}:${String(r.j?.error ?? '').slice(0, 80)}`)));
+T('...the losers are told exactly what happened: code ORDER_ALREADY_BOOKED, the AWB, "nothing charged twice" (not the old "This record already exists")', clean(rs) && losers.length >= 1 && losers.every((r) => r.s === 409 && r.j?.code === 'ORDER_ALREADY_BOOKED' && /AWB \S+/.test(r.j?.error || '') && /Nothing was charged twice/.test(r.j?.error || '')), JSON.stringify(losers.filter((r) => !(r.s === 409 && r.j?.code === 'ORDER_ALREADY_BOOKED' && /Nothing was charged twice/.test(r.j?.error || ''))).concat(losers.slice(0, 1)).map((r) => `${r.s}:${r.j?.code}:${String(r.j?.error ?? '').slice(0, 160)}`)));
 
 // 3. manual booking + synchronous auto-assign + the queue, all at once for the same order
 id = await newOrder();

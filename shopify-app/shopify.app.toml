@@ -3,7 +3,7 @@
 # (first time: npx @shopify/cli@latest app config link  ->  pick the PUBLIC app, which fills client_id below).
 # Must match the server: SHOPIFY_CLIENT_ID / SHOPIFY_CLIENT_SECRET in .env, SHOPIFY_SCOPES (config.ts default), SHOPIFY_API_VERSION.
 
-client_id = "PASTE_THE_PUBLIC_APP_CLIENT_ID"
+client_id = "f9176eb6630a105d28779c30d0d0d657"
 name = "NEXGO"
 application_url = "https://mynexgo.in/v1/channels/shopify/launch"
 embedded = false

@@ -16,7 +16,9 @@ const db = new pg.Client({ connectionString: (process.env.E2E_DATABASE_URL || 'p
 const out = []; const T = (n, ok, d = '') => out.push((ok ? 'PASS ' : 'FAIL ') + n + (d ? ' - ' + d : ''));
 
 // ---- fake Shopify: token endpoint (code + refresh grant with rotation) and a minimal Admin GraphQL
-const fake = { codeForms: [], refreshes: 0, staleRefreshes: 0, refuse: false, current: null, n: 1, tokensSeen: [], life: 60 };
+const fake = { codeForms: [], refreshes: 0, staleRefreshes: 0, refuse: false, current: null, n: 1, tokensSeen: [], life: 60, cc: 0, ccLife: 86399, ccRefuse: false, noOrders: new Set() };
+// The seller's own Dev Dashboard app (client credentials grant): one good pair, and a client id from another Shopify organisation.
+const OWN = { id: 'own-client-id-0123456789abcdef', secret: 'own-app-secret-0123456789abcdef', shop: 'own-app-store.myshopify.com' };
 const readBody = (req) => new Promise((r) => { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => r(b)); });
 const server = http.createServer(async (req, res) => {
   const body = await readBody(req); const send = (code, j) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(j)); };
@@ -24,6 +26,11 @@ const server = http.createServer(async (req, res) => {
     const form = Object.fromEntries(new URLSearchParams(body)); form.contentType = req.headers['content-type'];
     const issue = () => { fake.n += 1; fake.current = `rt-${fake.n}`; return send(200, { access_token: `at-${fake.n}`, scope: 'read_orders', expires_in: fake.life, refresh_token: fake.current, refresh_token_expires_in: 7776000 }); };
     if (form.code) { fake.codeForms.push(form); return issue(); }
+    if (form.grant_type === 'client_credentials') {
+      if (form.client_id === 'other-org-client-id-0123456') return send(400, { error: 'shop_not_permitted', error_description: 'Client credentials cannot be performed on this shop.' });
+      if (fake.ccRefuse || form.client_id !== OWN.id || form.client_secret !== OWN.secret) return send(400, { error: 'application_cannot_be_found', error_description: 'Application not found' });
+      fake.cc += 1; return send(200, { access_token: `cc-${fake.cc}`, scope: 'read_orders,write_orders', expires_in: fake.ccLife });
+    }
     if (form.grant_type === 'refresh_token') {
       fake.refreshes += 1;
       if (fake.refuse) return send(401, { error: 'invalid_request', error_description: 'This request requires an active refresh_token' });
@@ -35,6 +42,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'POST' && req.url.includes('/graphql.json')) {
     fake.tokensSeen.push(req.headers['x-shopify-access-token']);
     if (body.includes('webhookSubscriptionCreate')) return send(200, { data: { webhookSubscriptionCreate: { userErrors: [] } } });
+    if (fake.noOrders.has(req.headers['x-shopify-access-token'])) return send(200, { errors: [{ message: 'Access denied for orders field. Required access: `read_orders` access scope.' }] });
     return send(200, { data: { orders: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } });
   }
   send(404, {});
@@ -87,6 +95,47 @@ fake.refuse = true;
 r = await seller('POST', `/v1/channels/${ch.id}/sync`, {});
 const after = (await db.query('SELECT state::text AS state, last_error FROM channel_connections WHERE id=$1', [ch.id])).rows[0];
 T('A refused refresh marks the store for reconnection', after.state === 'error' && /Reconnect/.test(after.last_error || ''), JSON.stringify(after));
+
+// 6. "Connect with your own app keys" (seller's own Dev Dashboard app, client credentials grant)
+const own = client(); const ownEmail = `own${Date.now()}@example.com`;
+await own('POST', '/v1/auth/signup', { fullName: 'Own App', email: ownEmail, password: 'Str0ng-Passw0rd!x', businessName: 'Own Co', legalName: 'Own Co', phone: '9876543211' });
+await own('POST', '/v1/seller/agreement', {});
+r = await own('POST', '/v1/channels/shopify/connect-keys', { shop: OWN.shop, clientId: OWN.id, clientSecret: 'wrong-secret-0123456789abcdef' });
+T('Wrong keys are refused with a plain reason and nothing is saved', r.s === 422 && /Client ID \/ Client secret/.test(r.j?.message || '') && !(await db.query("SELECT 1 FROM channel_connections WHERE store_url=$1", [`https://${OWN.shop}`])).rowCount, JSON.stringify(r.j));
+r = await own('POST', '/v1/channels/shopify/connect-keys', { shop: OWN.shop, clientId: 'other-org-client-id-0123456', clientSecret: OWN.secret });
+T('An app from another Shopify organisation gets the organisation explanation', r.s === 422 && /same Shopify organisation/.test(r.j?.message || ''), JSON.stringify(r.j));
+r = await own('POST', '/v1/channels/shopify/connect-keys', { shop: 'www.my-brand.com', clientId: OWN.id, clientSecret: OWN.secret });
+T('A custom domain is refused (needs the .myshopify.com address)', r.s === 422 && /myshopify\.com/.test(r.j?.message || ''), JSON.stringify(r.j));
+fake.noOrders.add(`cc-${fake.cc + 1}`);
+r = await own('POST', '/v1/channels/shopify/connect-keys', { shop: OWN.shop, clientId: OWN.id, clientSecret: OWN.secret });
+T('An app without the order scopes is refused with the scopes to add', r.s === 422 && /read_orders/.test(r.j?.message || ''), JSON.stringify(r.j));
+r = await own('POST', '/v1/channels/shopify/connect-keys', { shop: `https://${OWN.shop}/admin`, clientId: OWN.id, clientSecret: OWN.secret });
+const ownRow = (await db.query("SELECT id, state::text AS state, encrypted_credentials FROM channel_connections WHERE store_url=$1", [`https://${OWN.shop}`])).rows[0];
+T('Good keys connect the store (pasted URL normalised)', r.s === 201 && ownRow?.state === 'connected', JSON.stringify([r.s, r.j, ownRow?.state]));
+T('The client secret is not stored in plain text', ownRow && !ownRow.encrypted_credentials.toString('latin1').includes(OWN.secret));
+T('Connecting audits who connected and how', (await db.query("SELECT count(*)::int AS n FROM audit_events WHERE action='channel.shopify_connected' AND target_id=$1 AND metadata->>'via'='own_app'", [ownRow?.id])).rows[0].n === 1);
+const ownHook = (secret) => { const raw = JSON.stringify({ id: 99, admin_graphql_api_id: 'gid://shopify/Order/99' }); return fetch(`${API}/v1/webhooks/shopify`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-shopify-hmac-sha256': createHmac('sha256', secret).update(raw).digest('base64'), 'x-shopify-shop-domain': OWN.shop, 'x-shopify-topic': 'app/uninstalled' }, body: raw }).then((x) => x.status); };
+T("A webhook signed with the seller's own app secret is refused when the signature is wrong", (await ownHook('not-the-secret-0123456789')) === 401);
+T("A webhook signed with NEXGO's app secret for that shop is still accepted (shared path)", (await ownHook(NEW_SECRET)) === 200);
+// re-connect (the uninstall above disconnected it), then expiry: a token inside the 5-minute window is renewed with the same keys
+fake.ccLife = 60;
+r = await own('POST', '/v1/channels/shopify/connect-keys', { shop: OWN.shop, clientId: OWN.id, clientSecret: OWN.secret });
+ownRow.id = (await db.query("SELECT id FROM channel_connections WHERE store_url=$1", [`https://${OWN.shop}`])).rows[0].id; // a disconnected row is replaced on reconnect
+const ccBefore = fake.cc;
+r = await own('POST', `/v1/channels/${ownRow.id}/sync`, {});
+T('Sync renews the 24-hour token with the stored keys and calls Shopify with the new one', r.s === 200 && fake.cc > ccBefore && fake.tokensSeen.at(-1) === `cc-${fake.cc}`, `${r.s} ${JSON.stringify(r.j)} cc ${ccBefore}->${fake.cc} seen=${fake.tokensSeen.at(-1)}`);
+T("A webhook signed with the seller's own app secret is accepted", (await ownHook(OWN.secret)) === 200);
+const gone = (await db.query('SELECT state::text AS state FROM channel_connections WHERE id=$1', [ownRow.id])).rows[0];
+T('...and app/uninstalled from that app disconnects the store', gone.state === 'disconnected', JSON.stringify(gone));
+r = await own('POST', '/v1/channels/shopify/connect-keys', { shop: OWN.shop, clientId: OWN.id, clientSecret: OWN.secret });
+ownRow.id = (await db.query("SELECT id FROM channel_connections WHERE store_url=$1", [`https://${OWN.shop}`])).rows[0].id;
+fake.ccRefuse = true;
+r = await own('POST', `/v1/channels/${ownRow.id}/sync`, {});
+const refused = (await db.query('SELECT state::text AS state, last_error FROM channel_connections WHERE id=$1', [ownRow.id])).rows[0];
+T('If Shopify stops accepting the keys, the store asks to be connected again', refused.state === 'error' && /connect the store again/i.test(refused.last_error || ''), JSON.stringify(refused));
+fake.ccRefuse = false;
+r = await seller('POST', '/v1/channels/shopify/connect-keys', { shop: OWN.shop, clientId: OWN.id, clientSecret: OWN.secret });
+T('Another NEXGO account cannot connect a store that is already connected', r.s === 409, JSON.stringify([r.s, r.j]));
 
 console.log(out.join('\n'));
 console.log(`\n${out.filter((x) => x.startsWith('PASS')).length}/${out.length} passed`);

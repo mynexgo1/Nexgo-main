@@ -195,27 +195,59 @@ export async function adminOperationsRoutes(app: FastifyInstance) {
   });
 
   // --- Platform-wide shipment and NDR queues -----------------------------
+  // One row per shipment with what operations asks about: pickup date (first courier scan), delivery attempts, customer address,
+  // pickup and delivery pincodes, seller (name + NEXGO code) and the NDR reason. The same rows feed the Export button (pageSize up to 1000).
+  const SHIPMENT_STATES = ['booked', 'pickup_pending', 'pickup_scheduled', 'in_transit', 'out_for_delivery', 'delivered', 'ndr', 'rto_in_transit', 'rto', 'lost', 'cancelled'] as const;
   app.get('/v1/admin/shipments', { preHandler: requirePlatformAdmin }, async (request) => {
     const q = z.object({
-      state: z.enum(['booked', 'in_transit', 'out_for_delivery', 'delivered', 'ndr', 'rto', 'cancelled']).optional(),
+      state: z.enum(SHIPMENT_STATES).optional(),
       sellerId: uuid.optional(),
       providerId: uuid.optional(),
       q: z.string().trim().max(120).optional(),
-      limit: z.coerce.number().int().min(1).max(200).default(50),
+      from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), // booked on or after (India date)
+      to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),   // booked on or before (India date)
+      limit: z.coerce.number().int().min(1).max(1000).default(50),
       offset: z.coerce.number().int().min(0).default(0),
     }).parse(request.query);
     return pageWithTotal((t, v) => db.query(t, v),
-      `SELECT sh.id, sh.awb, sh.state, sh.chargeable_weight_g, sh.shipping_charge_paise, sh.booked_at, sh.provider_id,
-              cp.name AS courier_name, cs.display_name AS service_name,
-              s.legal_name AS seller_name, o.order_number
+      `SELECT sh.id, sh.awb, sh.state, o.payment_mode, o.cod_amount_paise, sh.chargeable_weight_g, sh.shipping_charge_paise, sh.booked_at, sh.delivered_at, sh.provider_id,
+              sh.courier_status, sh.courier_status_note,
+              cp.name AS courier_name, cp.aggregator, cs.display_name AS service_name,
+              s.id AS seller_id, s.legal_name AS seller_name, s.nexgo_code AS seller_code, o.order_number, o.nexgo_order_id,
+              c.full_name AS customer_name, c.phone AS customer_phone,
+              concat_ws(', ', NULLIF(c.address_line_1, ''), NULLIF(c.address_line_2, '')) AS customer_address,
+              c.city AS customer_city, c.state AS customer_state, c.pincode AS delivery_pincode,
+              w.name AS warehouse_name, w.pincode AS pickup_pincode,
+              ev.picked_up_at, GREATEST(ev.ofd, COALESCE(n.attempt_number, 0) + CASE WHEN sh.state = 'delivered' AND n.id IS NOT NULL THEN 1 ELSE 0 END)::int AS attempts,
+              n.reason_code AS ndr_reason_code, n.reason_detail AS ndr_reason, n.state AS ndr_state
        FROM shipments sh JOIN sellers s ON s.id = sh.seller_id JOIN orders o ON o.id = sh.order_id
+       JOIN customers c ON c.id = o.customer_id LEFT JOIN warehouses w ON w.id = o.warehouse_id
        JOIN courier_providers cp ON cp.id = sh.provider_id JOIN courier_services cs ON cs.id = sh.service_id
+       LEFT JOIN ndr_cases n ON n.shipment_id = sh.id
+       LEFT JOIN LATERAL (SELECT min(e.occurred_at) FILTER (WHERE e.state IN ('in_transit','out_for_delivery','delivered','ndr','rto','rto_in_transit')) AS picked_up_at,
+                                 count(*) FILTER (WHERE e.state = 'out_for_delivery') AS ofd
+                          FROM shipment_events e WHERE e.shipment_id = sh.id) ev ON true
        WHERE ($1::shipment_state IS NULL OR sh.state = $1) AND ($2::uuid IS NULL OR sh.seller_id = $2)
          AND ($3::uuid IS NULL OR sh.provider_id = $3)
-         AND ($4::text IS NULL OR sh.awb ILIKE '%' || $4 || '%' OR o.order_number ILIKE '%' || $4 || '%')
+         AND ($4::text IS NULL OR sh.awb ILIKE '%' || $4 || '%' OR o.order_number ILIKE '%' || $4 || '%' OR o.nexgo_order_id ILIKE '%' || $4 || '%'
+              OR c.pincode = $4 OR c.full_name ILIKE '%' || $4 || '%')
+         AND ($5::date IS NULL OR sh.booked_at >= ($5::date)::timestamp AT TIME ZONE 'Asia/Kolkata')
+         AND ($6::date IS NULL OR sh.booked_at < ($6::date + 1)::timestamp AT TIME ZONE 'Asia/Kolkata')
        ORDER BY sh.booked_at DESC, sh.id DESC`,
-      [q.state ?? null, q.sellerId ?? null, q.providerId ?? null, q.q ? escLike(q.q) : null], pageOf(request.query),
+      [q.state ?? null, q.sellerId ?? null, q.providerId ?? null, q.q ? escLike(q.q) : null, q.from ?? null, q.to ?? null], pageOf(request.query),
     );
+  });
+
+  // Courier filter for All shipments / RTO: only couriers that have shipments (the full list has 170+ services, many with the same name),
+  // with the aggregator so "Amazon via Lorrigo" and "Amazon via Shiprocket" can be told apart, and a count per courier.
+  app.get('/v1/admin/shipments/couriers', { preHandler: requirePlatformAdmin }, async (request) => {
+    const { state } = z.object({ state: z.enum(SHIPMENT_STATES).optional() }).parse(request.query);
+    const result = await db.query(
+      `SELECT cp.id, cp.name, cp.aggregator, count(*)::int AS shipments
+       FROM shipments sh JOIN courier_providers cp ON cp.id = sh.provider_id
+       WHERE ($1::shipment_state IS NULL OR sh.state = $1)
+       GROUP BY cp.id, cp.name, cp.aggregator ORDER BY count(*) DESC, cp.name`, [state ?? null]);
+    return { items: result.rows };
   });
 
   // --- Global search box (top bar): sellers, AWBs and orders in one call ----

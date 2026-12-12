@@ -86,8 +86,9 @@ export async function settleAttempt(id: string, state: Exclude<AttemptState, 'st
  * (no balance), or an aggregator that is not configured. A timeout, a 5xx or anything unexpected is ambiguous.
  */
 export function isAmbiguous(e: unknown): boolean {
-  const err = e as { statusCode?: number; upstreamStatus?: number; message?: string };
+  const err = e as { statusCode?: number; upstreamStatus?: number; message?: string; notSent?: boolean };
   if (err?.message === BOOKING_PAUSED) return false;
+  if (err?.notSent) return false; // the adapter ran out of time before sending the call: nothing new reached the courier
   if (typeof err?.upstreamStatus === 'number' && err.upstreamStatus >= 400 && err.upstreamStatus < 500) return false;
   if (typeof err?.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 500) return false;
   if (err?.statusCode === 503) return false; // not configured: the courier was never called
@@ -100,6 +101,8 @@ export async function waitWhileBusy(attemptId: string, ms = 25_000): Promise<voi
   while (Date.now() < end) {
     await new Promise((ok) => setTimeout(ok, 350));
     const s = (await db.query<{ state: AttemptState }>('SELECT state FROM booking_attempts WHERE id = $1', [attemptId])).rows[0]?.state;
-    if (s !== 'started') return;
+    // 'accepted' = the courier said yes but the shipment is not saved yet (a moment later it is): keep waiting, or the caller finds no shipment and says
+    // "in progress" instead of "already booked, AWB ...".
+    if (s !== 'started' && s !== 'accepted') return;
   }
 }

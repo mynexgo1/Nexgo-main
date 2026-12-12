@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 import { sellerSafeMessage, BOOKING_PAUSED } from '../lib/sellerSafeError.js';
 import { config } from '../config.js';
-import { aggregatorLimiter } from './aggregatorLimiterShared.js';
+import { limiterFor } from './aggregatorLimiterShared.js';
+import { inBackground } from './aggregatorLimiter.js';
+const aggregatorLimiter = limiterFor('shiprocket');
 import { isBalanceRefusal, markRefused, markWorking } from '../lib/aggregatorRefusals.js';
 import { db } from '../db/client.js';
 import type { BookingDetails, CourierAdapter, CourierBookingRequest, CourierBookingResult } from './types.js';
@@ -118,49 +120,42 @@ export class ShiprocketAdapter implements CourierAdapter {
   // The API runs as a 30 s serverless function and a booking is several calls, so every call is capped and the booking as a whole has a deadline.
   private deadline = 0;
   private async call(method: 'GET' | 'POST', path: string, body?: unknown, attempt = 0): Promise<unknown> {
-    if (this.deadline && Date.now() > this.deadline) throw new ShiprocketError('The courier network is responding too slowly. Nothing was charged; try again in a moment.', 502);
+    // Out of time BEFORE this call is sent: nothing new reached the courier, so this is a plain "try again" (notSent), never an unknown outcome.
+    if (this.deadline && Date.now() > this.deadline) throw Object.assign(new ShiprocketError('The courier network is responding too slowly. Nothing was charged; try again in a moment.', 502), { notSent: true });
     const token = await this.login();
     const { res, json } = await this.rawFetch(method, path, body, token);
     if (res.ok) { aggregatorLimiter.ok(); return json; }
     if (res.status === 401 && attempt < 1) { tokens.delete(this.tokenKey); return this.call(method, path, body, attempt + 1); } // the token expired: log in again once
     if (res.status === 502 || res.status === 503 || res.status === 504) {
-      aggregatorLimiter.tooMany();
+      aggregatorLimiter.strained();
       if (method === 'GET' && attempt < 2) { await sleep(400 + Math.floor(Math.random() * 600)); return this.call(method, path, body, attempt + 1); }
     }
     if (res.status === 429) {
-      aggregatorLimiter.tooMany();
-      if (attempt < 3) { await sleep(Math.min(5000, (Number(res.headers.get('retry-after')) || 1) * 1000) + Math.floor(Math.random() * 400)); return this.call(method, path, body, attempt + 1); }
+      aggregatorLimiter.tooMany((Number(res.headers.get('retry-after')) || 1) * 1000); // every caller pauses together (and the per-second rate halves); the retry waits for that pause
+      if (attempt < 3) { await sleep(Math.floor(Math.random() * 300)); return this.call(method, path, body, attempt + 1); }
       throw new ShiprocketError('The courier network is rate limiting requests right now. Try again in a minute.', 502, 429);
     }
     throw new ShiprocketError(`Shiprocket: ${errorText(json, res.status)}`, res.status >= 500 ? 502 : res.status === 401 || res.status === 403 ? 502 : 422, res.status);
   }
 
   /**
-   * Every courier service this Shiprocket account can actually BOOK: the couriers that come back in Shiprocket's price checks
-   * (GET /courier/serviceability/) over many lanes, both payment modes and every common weight band ("Amazon Shipping Surface 5kg"
-   * only appears for parcels in its band). Booking refuses a courier the price check does not offer, so couriers that are only on
-   * Shiprocket's general list (GET /courier/courierListWithCounts: 54 domestic of 172 on 2026-11-30, of which 34 were bookable) are left out.
-   * Reverse (return pickup), hyperlocal and international services are left out.
+   * Every domestic courier switched on for this Shiprocket account, from ONE call: GET /courier/courierListWithCounts (the same list
+   * as Shiprocket's Courier panel). Read live on 2026-12-04: 177 couriers; `service_type` 1 = domestic (55), 0 = international, 2 = reverse,
+   * 3 = hyperlocal; `status` 0 = active (156, the same set `?type=active` returns; all 36 couriers seen in price checks have it), 1 = switched off
+   * (e.g. Blue Dart, India Post Speed Post on this account); `mode` 1 = air.
+   * This used to sweep 224 price checks (GET /courier/serviceability/) and ran past the 60 s proxy limit, so Fetch couriers failed.
+   * Being listed does not promise every lane: booking still runs Shiprocket's price check and refuses, with the reason, a courier it does not offer.
+   * Left out: international, reverse, hyperlocal, switched-off couriers and Ecom Express (listed active but never offered; removed from pick-lists).
    */
   async listServices(): Promise<{ id: string; name: string; type: string }[]> {
     const seen = new Map<string, { id: string; name: string; type: string }>();
-    const add = (id: unknown, name: unknown, type: unknown) => {
-      const key = String(id ?? '').trim(); const label = String(name ?? '').trim();
-      if (!key || !label || seen.has(key) || /reverse|rvp|return|international|intl/i.test(label)) return;
-      seen.set(key, { id: key, name: label, type: String(type ?? '').toLowerCase() });
-    };
-    let firstError: unknown = null;
-    // Metro, tier-2, North-East, J&K and remote lanes; prepaid and COD; every common weight band (Shiprocket lists couriers such as "Amazon Shipping Surface 5kg" only for parcels in their band).
-    const lanes: [string, string][] = [['110001', '400001'], ['400001', '560001'], ['700001', '110001'], ['600001', '500001'], ['380001', '302001'], ['226001', '781001'], ['411001', '180001'], ['560001', '682001'], ['122001', '744101'], ['452001', '831001'], ['110001', '110020'], ['400001', '400070'], ['560001', '560100'], ['110001', '122001'], ['500001', '530001'], ['302001', '342001']]; // incl. within-city and within-state lanes
-    const checks: string[] = [];
-    for (const [from, to] of lanes) for (const cod of [0, 1]) for (const weight of [0.5, 1, 2, 5, 10, 20]) checks.push(`/courier/serviceability/?pickup_postcode=${from}&delivery_postcode=${to}&weight=${weight}&cod=${cod}`);
-    for (let k = 0; k < checks.length; k += 6) {
-      await Promise.all(checks.slice(k, k + 6).map(async (path) => {
-        try { for (const c of availableCouriers(await this.call('GET', path))) add(c.courier_company_id, c.courier_name, Number(c.mode) === 1 ? 'air' : 'surface'); }
-        catch (e) { firstError = firstError ?? e; }
-      }));
+    for (const c of courierList(await this.call('GET', '/courier/courierListWithCounts'))) {
+      const id = String(c.id ?? '').trim(); const name = String(c.name ?? '').trim();
+      if (!id || !name || seen.has(id)) continue;
+      if (Number(c.service_type) !== 1 || Number(c.status) !== 0 || Number(c.is_hyperlocal) === 1) continue;
+      if (/reverse|rvp|return|international|intl|\becom\b/i.test(name)) continue;
+      seen.set(id, { id, name, type: Number(c.mode) === 1 ? 'air' : 'surface' });
     }
-    if (!seen.size && firstError) throw firstError;
     return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
   }
 
@@ -259,7 +254,7 @@ export class ShiprocketAdapter implements CourierAdapter {
     try { res = await this.call('GET', `/courier/serviceability/?pickup_postcode=${d.warehouse.pincode}&delivery_postcode=${d.consignee.pincode}&weight=${kg(d.package.weightG)}&cod=${request.paymentMode === 'cod' ? 1 : 0}`); }
     catch (e) { if (e instanceof ShiprocketError && e.statusCode === 422 && /serviceab|courier|pincode/i.test(e.detail)) throw lane(`This courier cannot serve ${d.consignee.pincode} from this warehouse.`); throw e; }
     const ok = availableCouriers(res).some((c) => String(c.courier_company_id) === courierId);
-    if (!ok) throw lane(`This courier cannot serve ${d.consignee.pincode} from this warehouse${request.paymentMode === 'cod' ? ' for cash on delivery' : ''}.`);
+    if (!ok) throw lane(`This courier cannot serve ${d.consignee.pincode} from this warehouse for a ${kg(d.package.weightG)} kg parcel${request.paymentMode === 'cod' ? ' with cash on delivery' : ''}. Some courier products take light parcels only: choose another courier.`);
   }
 
   /** A booking that went through also tells the rest of the system that Shiprocket accepts bookings (any earlier refusal for balance is over). */
@@ -271,7 +266,7 @@ export class ShiprocketAdapter implements CourierAdapter {
 
   private async bookOnce(request: CourierBookingRequest): Promise<CourierBookingResult> {
     const d = request.details; if (!d) throw new ShiprocketError('Booking details are missing.', 502);
-    this.deadline = Date.now() + 22_000;
+    this.deadline = Date.now() + 40_000; // waiting for a rate-limit pause counts too; under the proxy's 60 s for a single "Book now"
     if (!d.externalServiceId) throw invalid('This courier service is not mapped to a courier on the courier network.');
     validate(d, request);
     const hub = d.pickupHubId ?? await this.ensureHub(d.warehouse);
@@ -279,13 +274,14 @@ export class ShiprocketAdapter implements CourierAdapter {
     const result = (awb: string): CourierBookingResult => ({ providerShipmentId: order.orderId, awb, labelAvailable: true, pickupHubId: hub !== d.pickupHubId ? hub : undefined });
 
     // An earlier attempt may already have shipped this order (our side rolled back, or the answer was lost): reuse it, never ship twice.
-    if (order.reused) { const earlier = await this.readAwbStrict(order.orderId); if (earlier) { await this.requestPickup(order.shipmentId); return result(earlier); } }
+    if (order.reused) { const earlier = await this.readAwbStrict(order.orderId); if (earlier) { this.requestPickupLater(order.shipmentId); return result(earlier); } }
     await this.assertServiceable(d, request, d.externalServiceId);
     let assigned: unknown;
     try { assigned = await this.call('POST', '/courier/assign/awb', { shipment_id: order.shipmentId, courier_id: d.externalServiceId }); }
     catch (e) {
       // Timeout / 5xx: Shiprocket may have booked anyway; a refusal can also mean "already assigned" (an earlier answer was lost). Read the order before believing it.
-      if (e instanceof ShiprocketError && !isBalanceRefusal(e.detail)) { const after = await this.readAwb(order.orderId); if (after) return result(after); }
+      // Not after a 429: Shiprocket refused that request unprocessed, so there is nothing to read back (those read-backs were 5,571 of the 7,119 refused calls in a day).
+      if (e instanceof ShiprocketError && e.upstreamStatus !== 429 && !isBalanceRefusal(e.detail)) { const after = await this.readAwb(order.orderId); if (after) return result(after); }
       if (e instanceof ShiprocketError && isBalanceRefusal(e.detail)) throw await outOfBalance();
       throw e;
     }
@@ -298,7 +294,7 @@ export class ShiprocketAdapter implements CourierAdapter {
       if (/not serviceable|serviceab|pincode/i.test(message)) throw lane(`This courier cannot take this parcel. ${message}`.slice(0, 200));
       throw new ShiprocketError(`Shiprocket did not assign an AWB${message ? `: ${message}` : ''}.`, message ? 422 : 502);
     }
-    await this.requestPickup(order.shipmentId);
+    this.requestPickupLater(order.shipmentId);
     return result(awb);
   }
 
@@ -321,6 +317,9 @@ export class ShiprocketAdapter implements CourierAdapter {
     const awb = await this.readAwbStrict(orderId);
     return awb ? { providerShipmentId: orderId, awb, labelAvailable: true } : null;
   }
+  /** The pickup request does not hold up the booking (it is best effort anyway): it runs in the background lane, after the bookings waiting for a slot. */
+  // A fresh adapter: this one's booking deadline must not stop a pickup request that waited behind other bookings.
+  private requestPickupLater(shipmentId: string): void { const fresh = new ShiprocketAdapter(this.email, this.password, this.baseUrl); void inBackground(() => fresh.requestPickup(shipmentId)); }
   /** Asks the courier to collect the parcel. Best effort: a booking whose pickup was already requested (or auto-scheduled) is still a booking. */
   private async requestPickup(shipmentId: string): Promise<void> {
     try { await this.call('POST', '/courier/generate/pickup', { shipment_id: [Number.isFinite(Number(shipmentId)) ? Number(shipmentId) : shipmentId] }); }

@@ -154,5 +154,19 @@ r = await call('POST', '/v1/shipments/book', { orderId: qIds[0], providerCode: s
 const booked25 = await one('SELECT count(*)::int n FROM shipments WHERE order_id = ANY($1::uuid[])', [qIds]); await db.query("UPDATE sellers SET state = 'active' WHERE id = $1", [sellerId]);
 T('10d. Suspended account: nothing is booked (refused, or no session at all)', [401, 403].includes(r.s) && booked25.n === 0, `${r.s} ${r.j?.code}`);
 
+// 11. Track's Clone order / Edit order buttons: clone = a new unshipped copy with a numbered order number, edit = details change until a courier exists
+const src = await call('POST', '/v1/orders', body('90', { phone: '9822200090' })); const srcId = src.j.id;
+r = await call('POST', `/v1/orders/${srcId}/clone`, {});
+T('11a. Clone makes a new order numbered -C1 with the same customer', r.s === 201 && r.j.orderNumber === `OD${stamp}90-C1` && r.j.id !== srcId, `${r.s} ${JSON.stringify(r.j)}`);
+const r2 = await call('POST', `/v1/orders/${srcId}/clone`, {}); const r3 = await call('POST', `/v1/orders/${r.j.id}/clone`, {});
+T('11b. A second clone is -C2, and cloning a clone does not stack suffixes', r2.j.orderNumber === `OD${stamp}90-C2` && r3.j.orderNumber === `OD${stamp}90-C3`, `${r2.j.orderNumber} ${r3.j.orderNumber}`);
+const copy = await one('SELECT o.state::text s, o.payment_mode::text pm, c.phone, (SELECT count(*)::int FROM shipments WHERE order_id=o.id) sh FROM orders o JOIN customers c ON c.id=o.customer_id WHERE o.id=$1', [r.j.id]);
+T('11c. The copy is unshipped and keeps the customer and payment mode', copy.sh === 0 && copy.phone === '9822200090' && copy.pm === 'prepaid', JSON.stringify(copy));
+r = await call('PATCH', `/v1/orders/${srcId}/details`, { customer: { fullName: 'Asha Edited', phone: '9822200090', addressLine1: '99 New Road', city: 'Mumbai', state: 'Maharashtra', pincode: '400002' }, paymentMode: 'cod', codAmountPaise: 25000, package: { weightG: 450, lengthMm: 120, widthMm: 100, heightMm: 80 } });
+const edited = await one('SELECT o.payment_mode::text pm, o.cod_amount_paise::int cod, o.total_weight_g w, c.full_name n, c.address_line_1 a FROM orders o JOIN customers c ON c.id=o.customer_id WHERE o.id=$1', [srcId]);
+T('11d. Edit changes address, parcel and payment of an order with no courier', r.s === 200 && edited.n === 'Asha Edited' && edited.a === '99 New Road' && edited.pm === 'cod' && edited.cod === 25000 && edited.w === 450, `${r.s} ${JSON.stringify(edited)}`);
+const other = await one('SELECT c.full_name n FROM orders o JOIN customers c ON c.id=o.customer_id WHERE o.id=$1', [r2.j.id]);
+T('11e. Editing one order does not change its clone', other.n === 'Asha Rao', other.n);
+
 console.log(out.join('\n')); console.log(`\n${out.filter((x) => x.startsWith('PASS')).length}/${out.length} passed`);
 await db.end(); fake.close(); process.exit(0);

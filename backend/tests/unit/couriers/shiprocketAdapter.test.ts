@@ -51,6 +51,7 @@ describe('Shiprocket adapter: booking', () => {
     expect(out.awb).toBe('SR123456789');
     expect(out.providerShipmentId).toBe('5001'); // the ORDER id: that is what cancel needs
     expect(out.pickupHubId).toMatch(/^NX-/);
+    await vi.waitFor(() => expect(calls.some((c) => c.path === '/courier/generate/pickup')).toBe(true)); // the pickup request follows the booking in the background lane
     expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(['POST /auth/login', 'GET /settings/company/pickup', 'POST /settings/company/addpickup', 'POST /orders/create/adhoc', 'GET /courier/serviceability/', 'POST /courier/assign/awb', 'POST /courier/generate/pickup']);
     const order = calls.find((c) => c.path === '/orders/create/adhoc')!.body as Record<string, unknown>;
     expect(order).toMatchObject({ payment_method: 'COD', sub_total: 899, weight: 0.5, length: 20, breadth: 15, height: 10, billing_pincode: '400001', billing_phone: '9876543211', shipping_is_billing: true, billing_country: 'India', pickup_location: out.pickupHubId });
@@ -189,11 +190,20 @@ describe('Shiprocket adapter: cancel, balance, services, tracking', () => {
     expect(await new ShiprocketAdapter('api-t@example.com', 'pw', 'https://sr-t.test').balance()).toBeNull();
   });
 
-  it('lists courier services from the serviceability call on several lanes, without duplicates', async () => {
-    fakeShiprocket(happy({ 'GET /courier/serviceability/': () => json({ data: { available_courier_companies: [{ courier_company_id: 10, courier_name: 'Delhivery Surface' }, { courier_company_id: 11, courier_name: 'Xpressbees' }] } }) }));
+  it('lists active domestic couriers from ONE courier-list call (no price-check sweep)', async () => {
+    const calls = fakeShiprocket(happy({ 'GET /courier/courierListWithCounts': () => json({ courier_data: [
+      { id: 43, name: 'Delhivery Surface', status: 0, mode: 0, service_type: 1, is_hyperlocal: 0 },
+      { id: 10, name: 'Delhivery Air', status: 0, mode: 1, service_type: 1, is_hyperlocal: 0 },
+      { id: 10, name: 'Delhivery Air', status: 0, mode: 1, service_type: 1, is_hyperlocal: 0 },
+      { id: 1, name: 'Blue Dart Air', status: 1, mode: 1, service_type: 1, is_hyperlocal: 0 },
+      { id: 14, name: 'Ecom Express Surface', status: 0, mode: 0, service_type: 1, is_hyperlocal: 0 },
+      { id: 381, name: 'SRX Premium', status: 0, mode: 1, service_type: 0, is_hyperlocal: 0 },
+      { id: 8, name: 'Delhivery Reverse Surface', status: 0, mode: 0, service_type: 2, is_hyperlocal: 0 },
+      { id: 900, name: 'Quick Bike', status: 0, mode: 0, service_type: 3, is_hyperlocal: 1 },
+    ] }) }));
     const list = await new ShiprocketAdapter('api-u@example.com', 'pw', 'https://sr-u.test').listServices();
-    expect(list.map((s) => s.id).sort()).toEqual(['10', '11']);
-    expect(list.find((s) => s.id === '10')!.name).toBe('Delhivery Surface');
+    expect(list).toEqual([{ id: '10', name: 'Delhivery Air', type: 'air' }, { id: '43', name: 'Delhivery Surface', type: 'surface' }]);
+    expect(calls.filter((c) => c.path.startsWith('/courier/')).map((c) => c.path)).toEqual(['/courier/courierListWithCounts']);
   });
 
   it('asks for tracking per AWB', async () => {

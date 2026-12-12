@@ -90,7 +90,7 @@ export default function AuthScreen({ mode: requestedMode }) {
   // The reset page only exists for the emailed link. Opened without one, it sends the person to the separate Forgot password page (e-mail first).
   useEffect(() => { if (requestedMode === 'reset' && !hasResetToken) nav('forgot'); }, [requestedMode, hasResetToken, nav]);
   const set = (name) => (value) => setForm((current) => ({ ...current, [name]: value }));
-
+  
   const submit = async (event) => {
     event.preventDefault();
     // A ref, not state: state only updates after a re-render, so a fast double click would send two requests.
@@ -130,7 +130,7 @@ export default function AuthScreen({ mode: requestedMode }) {
       const code = error instanceof ApiError ? error.message : '';
       const text = code === 'INVALID_CREDENTIALS' ? 'Incorrect email or password.'
         : code === 'EMAIL_ALREADY_REGISTERED' ? 'This email is already registered. Sign in instead.'
-          : error instanceof ApiError ? (error.status === 429 ? 'Too many attempts. Wait a minute and try again.' : error.message) : error.message || 'Unable to continue';
+        : error instanceof ApiError ? (error.status === 429 ? 'Too many attempts. Wait a minute and try again.' : error.message) : error.message || 'Unable to continue';
       showToast(text, 'error');
       if (mode === 'signup' && code === 'EMAIL_ALREADY_REGISTERED') nav('login');
     }
@@ -188,7 +188,7 @@ export default function AuthScreen({ mode: requestedMode }) {
             <>
               <div style={{ fontSize: 21, fontWeight: 700, letterSpacing: '-.01em', color: AUTH_TEXT, textShadow: 'none' }}>Sign in with email</div>
               <div style={{ fontSize: 13, color: AUTH_SUB, marginTop: 4 }}>Access your shipping workspace</div>
-
+              
               {notice && <div role="status" style={{ marginTop: 14, padding: '10px 12px', borderRadius: 8, background: '#FEF3C7', border: '1px solid #FCD34D', color: '#92400E', fontSize: 12.5, lineHeight: 1.5 }}>{notice}</div>}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 15, marginTop: 16 }}>
                 <Field label="Work email" required value={form.email} onChange={set('email')} placeholder="you@company.com" />
@@ -198,35 +198,35 @@ export default function AuthScreen({ mode: requestedMode }) {
                   <span onClick={() => nav('forgot')} style={{ fontSize: 12, color: AUTH_LINK, fontWeight: 700, cursor: 'pointer' }}>Forgot Password</span>
                   <span style={{ fontSize: 12, color: AUTH_SUB }}>New here? <span onClick={() => nav('signup')} style={{ color: AUTH_LINK, fontWeight: 700, cursor: 'pointer' }}>Sign Up</span></span>
                 </div>
-
+                
               </div>
             </>
           )}
-            {mode === 'signup' && (
-              <>
-                <div style={{ fontSize: 21, fontWeight: 700, letterSpacing: '-.01em', color: AUTH_TEXT }}>Create account</div>
-                <div style={{ fontSize: 13, color: AUTH_SUB, marginTop: 4 }}>Set up your seller workspace</div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 15, marginTop: 22 }}>
-                  <Field label="Your name" required value={form.fullName} onChange={set('fullName')} />
-                  <Field label="Work email" required value={form.email} onChange={set('email')} />
-                  <Field label="Password" required type="password" placeholder="At least 12 characters" value={form.password} onChange={set('password')} />
-                  <Field label="Confirm password" required type="password" value={form.confirmPassword} onChange={set('confirmPassword')} />
-                  <button type="submit" disabled={submitting} style={{ ...PRIMARY_BTN, width: '100%', border: 0, opacity: submitting ? .7 : 1 }}>{submitting ? 'Creating…' : 'Create account'}</button>
-                  <div style={{ textAlign: 'center', fontSize: 12, color: AUTH_SUB }}>Already on NEXGO? <span onClick={() => nav('login')} style={{ color: AUTH_LINK, fontWeight: 700, cursor: 'pointer' }}>Sign in</span></div>
-                </div>
-              </>
-            )}
-            {mode === 'forgot' && (
-              <>
-                <div style={{ fontSize: 21, fontWeight: 700, letterSpacing: '-.01em', color: AUTH_TEXT }}>Reset your password</div>
-                <div style={{ fontSize: 13, color: AUTH_SUB, marginTop: 4, lineHeight: 1.6 }}>Enter your work email and we&apos;ll send a link to reset your password.</div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 15, marginTop: 22 }}>
-                  <Field label="Work email" required value={form.email} onChange={set('email')} />
-                  <button type="submit" disabled={submitting} style={{ ...PRIMARY_BTN, width: '100%', border: 0 }}>{submitting ? 'Sending…' : 'Send reset link'}</button>
-                  <div onClick={() => nav('login')} style={{ textAlign: 'center', fontSize: 12, color: AUTH_SUB, cursor: 'pointer' }}>← Back to sign in</div>
-                </div>
-              </>
-            )}</form>
+          {mode === 'signup' && (
+            <>
+              <div style={{ fontSize: 21, fontWeight: 700, letterSpacing: '-.01em', color: AUTH_TEXT }}>Create account</div>
+              <div style={{ fontSize: 13, color: AUTH_SUB, marginTop: 4 }}>Set up your seller workspace</div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 15, marginTop: 22 }}>
+                <Field label="Your name" required value={form.fullName} onChange={set('fullName')} />
+                <Field label="Work email" required value={form.email} onChange={set('email')} />
+                <Field label="Password" required type="password" placeholder="At least 12 characters" value={form.password} onChange={set('password')} />
+                <Field label="Confirm password" required type="password" value={form.confirmPassword} onChange={set('confirmPassword')} />
+                <button type="submit" disabled={submitting} style={{ ...PRIMARY_BTN, width: '100%', border: 0, opacity: submitting ? .7 : 1 }}>{submitting ? 'Creating…' : 'Create account'}</button>
+                <div style={{ textAlign: 'center', fontSize: 12, color: AUTH_SUB }}>Already on NEXGO? <span onClick={() => nav('login')} style={{ color: AUTH_LINK, fontWeight: 700, cursor: 'pointer' }}>Sign in</span></div>
+              </div>
+            </>
+          )}
+          {mode === 'forgot' && (
+            <>
+              <div style={{ fontSize: 21, fontWeight: 700, letterSpacing: '-.01em', color: AUTH_TEXT }}>Reset your password</div>
+              <div style={{ fontSize: 13, color: AUTH_SUB, marginTop: 4, lineHeight: 1.6 }}>Enter your work email and we&apos;ll send a link to reset your password.</div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 15, marginTop: 22 }}>
+                <Field label="Work email" required value={form.email} onChange={set('email')} />
+                <button type="submit" disabled={submitting} style={{ ...PRIMARY_BTN, width: '100%', border: 0 }}>{submitting ? 'Sending…' : 'Send reset link'}</button>
+                <div onClick={() => nav('login')} style={{ textAlign: 'center', fontSize: 12, color: AUTH_SUB, cursor: 'pointer' }}>← Back to sign in</div>
+              </div>
+            </>
+          )}</form>
           {mode === 'reset' && (
             <form onSubmit={submit}>
               <div style={{ fontSize: 21, fontWeight: 700, letterSpacing: '-.01em', color: AUTH_TEXT }}>Set a new password</div>
@@ -238,7 +238,7 @@ export default function AuthScreen({ mode: requestedMode }) {
               </div>
             </form>
           )}
-
+          
         </div>
       </div>
       <Toast />

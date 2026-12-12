@@ -3,7 +3,7 @@
 //     (LiveBulkOrderImport.saveEditOrder re-runs validate() over the edited row).
 //  2) Track > Needs fixing: Edit a failed order -> details PATCHed, then a courier
 //     is assigned (LiveTrack onSaved -> assignInBatches). The PATCH body shape is
-//     the one lib/failedOrders.toPatch builds (the Excel path) and EditOrderModal sends.
+//     the one lib/failedOrders.toPatch builds (the Excel path) and OrderEditDialog sends.
 // validate() lives inside the component (not exported), so it is copied here and
 // asserted against the component source below: if the component changes, this
 // test fails loudly instead of testing a stale copy.
@@ -186,13 +186,12 @@ test('wiring: Track Needs fixing rows have Edit, save assigns a courier, no dead
   assert.ok(src.includes("r.state === 'failed' && <Btn small primary"), 'failed rows get the Edit button');
   assert.ok(src.includes('const { results } = await assignInBatches([id]);'), 'saving a fixed order assigns a courier');
   assert.ok(!src.includes('>Fix order<'), 'the old tab-jump button is gone');
-  assert.ok(src.includes('onEdit={(s) => setShowEditModal(s)}'), 'detail panel Edit opens the same modal');
+  assert.ok(src.includes('onEdit={setEditOrder}'), 'detail panel Edit opens the same dialog');
 });
 
-test('wiring: EditOrderModal keeps its footer on screen and shows errors inline (no native alert)', () => {
-  const src = readFileSync(new URL('../components/EditOrderModal.jsx', import.meta.url), 'utf8');
-  assert.ok(src.includes("height: 'min(90vh, 640px)'"));
-  assert.ok(src.includes('role="alert"'));
+test('wiring: OrderEditDialog validates with toPatch and saves via PATCH, errors inline (no native alert)', () => {
+  const src = readFileSync(new URL('../components/OrderEditDialog.jsx', import.meta.url), 'utf8');
+  assert.ok(src.includes('toPatch(v)'));
   assert.ok(!src.includes('alert('));
   assert.ok(src.includes("method: 'PATCH'"), 'saves via PATCH /v1/orders/:id/details');
 });

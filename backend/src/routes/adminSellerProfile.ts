@@ -149,7 +149,7 @@ export async function adminSellerProfileRoutes(app: FastifyInstance) {
     const card = await db.query(`SELECT id, name, effective_from FROM rate_cards WHERE seller_id = $1 AND state = 'active' ORDER BY effective_from DESC, created_at DESC LIMIT 1`, [sellerId]);
     if (!card.rows[0]) return { card: null, rates: [] };
     const rates = await db.query(
-      `SELECT cp.name AS provider_name, cs.display_name AS service_name, r.zone_code, r.min_weight_g, r.base_weight_g, r.base_price_paise, r.additional_weight_g, r.additional_price_paise,
+      `SELECT cp.name AS provider_name, cs.display_name AS service_name, r.zone_code, r.min_weight_g, r.overweight_mode, r.base_weight_g, r.base_price_paise, r.additional_weight_g, r.additional_price_paise,
               r.cod_fee_paise, r.cod_percent_bps, r.rto_base_price_paise, r.rto_additional_price_paise
        FROM rate_card_rates r JOIN courier_services cs ON cs.id = r.service_id JOIN courier_providers cp ON cp.id = cs.provider_id
        WHERE r.rate_card_id = $1 ORDER BY cp.name, cs.display_name, r.zone_code, r.min_weight_g`,
@@ -180,25 +180,28 @@ export async function adminSellerProfileRoutes(app: FastifyInstance) {
     if (!seller.rows[0]) return reply.code(404).send({ error: 'SELLER_NOT_FOUND' });
     const services = await db.query(
       `SELECT cs.id, cs.code, cs.display_name AS name, cs.service_type AS type, cp.code AS provider_code, cp.name AS provider_name, cp.aggregator, cp.supports_cod,
-              sca.state AS access_state, sca.cod_enabled
+              (cp.aggregator IS NULL OR cs.external_service_id IS NOT NULL) AS bookable, sca.state AS access_state, sca.cod_enabled
        FROM courier_services cs JOIN courier_providers cp ON cp.id = cs.provider_id AND cp.integration_state = 'live'
        LEFT JOIN seller_courier_access sca ON sca.service_id = cs.id AND sca.seller_id = $1
        WHERE cs.is_active ORDER BY cp.name, cs.display_name`, [sellerId]);
     const card = await db.query(`SELECT id, name, effective_from FROM rate_cards WHERE seller_id = $1 AND state = 'active' ORDER BY effective_from DESC, created_at DESC LIMIT 1`, [sellerId]);
     const rates = card.rows[0] ? (await db.query(
-      `SELECT service_id, zone_code, min_weight_g, base_weight_g, base_price_paise, additional_weight_g, additional_price_paise, cod_fee_paise, cod_percent_bps, fuel_surcharge_bps, rto_base_price_paise, rto_additional_price_paise
+      `SELECT service_id, zone_code, min_weight_g, overweight_mode, base_weight_g, base_price_paise, additional_weight_g, additional_price_paise, cod_fee_paise, cod_percent_bps, fuel_surcharge_bps, rto_base_price_paise, rto_additional_price_paise
        FROM rate_card_rates WHERE rate_card_id = $1 ORDER BY service_id, min_weight_g, zone_code`, [card.rows[0].id])).rows : [];
     return { seller: seller.rows[0], services: services.rows, card: card.rows[0] ?? null, rates };
   });
 
-  // Every active card that can be copied onto a seller (platform courier-cost card excluded).
+  // Every active card that can be copied onto a seller. The platform courier-cost card comes first, marked platform: true (copying it sells at cost).
   app.get('/v1/admin/rate-cards', { preHandler: requirePlatformAdmin }, async () => {
     const result = await db.query(
       `SELECT DISTINCT ON (rc.seller_id) rc.id, rc.name, rc.effective_from, s.legal_name AS seller_name, s.nexgo_code
        FROM rate_cards rc JOIN sellers s ON s.id = rc.seller_id WHERE rc.state = 'active'
        ORDER BY rc.seller_id, rc.effective_from DESC, rc.created_at DESC`,
     );
-    return { items: result.rows };
+    const cost = await db.query(
+      `SELECT id, name, effective_from, true AS platform FROM rate_cards WHERE seller_id IS NULL AND state = 'active' ORDER BY effective_from DESC, created_at DESC LIMIT 1`,
+    );
+    return { items: [...cost.rows, ...result.rows] };
   });
 
   app.post('/v1/admin/sellers/:sellerId/assign-rate-card', { preHandler: [requirePlatformAdmin, requireCommercialAdmin] }, async (request, reply) => {
@@ -208,14 +211,14 @@ export async function adminSellerProfileRoutes(app: FastifyInstance) {
     try {
       await client.query('BEGIN');
       const source = await client.query<{ name: string; seller_id: string | null }>(`SELECT name, seller_id FROM rate_cards WHERE id = $1 AND state = 'active'`, [sourceRateCardId]);
-      if (!source.rows[0] || source.rows[0].seller_id === null) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'RATE_CARD_NOT_FOUND' }); }
+      if (!source.rows[0]) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'RATE_CARD_NOT_FOUND' }); }
       // A new immutable card: in-flight shipments keep the price they were booked at.
       const card = await client.query<{ id: string }>(
         `INSERT INTO rate_cards (seller_id, name, state, effective_from, created_by) VALUES ($1, $2, 'active', now(), $3) RETURNING id`,
         [sellerId, `${source.rows[0].name} (assigned)`, request.adminPrincipal!.userId]);
       await client.query(
-        `INSERT INTO rate_card_rates (rate_card_id, service_id, zone_code, min_weight_g, base_weight_g, base_price_paise, additional_weight_g, additional_price_paise, cod_fee_paise, fuel_surcharge_bps, cod_percent_bps, rto_base_price_paise, rto_additional_price_paise)
-         SELECT $1, service_id, zone_code, min_weight_g, base_weight_g, base_price_paise, additional_weight_g, additional_price_paise, cod_fee_paise, fuel_surcharge_bps, cod_percent_bps, rto_base_price_paise, rto_additional_price_paise
+        `INSERT INTO rate_card_rates (rate_card_id, service_id, zone_code, min_weight_g, base_weight_g, base_price_paise, additional_weight_g, additional_price_paise, cod_fee_paise, fuel_surcharge_bps, cod_percent_bps, rto_base_price_paise, rto_additional_price_paise, overweight_mode)
+         SELECT $1, service_id, zone_code, min_weight_g, base_weight_g, base_price_paise, additional_weight_g, additional_price_paise, cod_fee_paise, fuel_surcharge_bps, cod_percent_bps, rto_base_price_paise, rto_additional_price_paise, overweight_mode
          FROM rate_card_rates WHERE rate_card_id = $2`,
         [card.rows[0].id, sourceRateCardId]);
       await client.query(

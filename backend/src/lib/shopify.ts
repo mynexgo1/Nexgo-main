@@ -40,6 +40,21 @@ export function validWebhookHmac(raw: string, header: string | undefined): boole
   if (!header) return false;
   return [config.SHOPIFY_CLIENT_SECRET, config.SHOPIFY_PREVIOUS_CLIENT_SECRET].some((secret) => !!secret && safeEqual(createHmac('sha256', secret).update(raw).digest('base64'), header));
 }
+/** Webhooks from a store connected with the seller's OWN app are signed with that app's secret: try NEXGO's app secrets first, then the
+ *  secret stored (encrypted) with that shop's connection. */
+export async function validShopWebhook(raw: string, header: string | undefined, shop: string | null): Promise<boolean> {
+  if (validWebhookHmac(raw, header)) return true;
+  if (!header || !shop) return false;
+  const rows = await db.query<{ encrypted_credentials: Buffer | null; key_reference: string | null }>(
+    "SELECT encrypted_credentials, key_reference FROM channel_connections WHERE provider='shopify' AND lower(store_url)=$1 AND encrypted_credentials IS NOT NULL", [`https://${shop}`]);
+  for (const r of rows.rows) {
+    try {
+      const c = decodeCredentials(decryptSecret(r.encrypted_credentials!, r.key_reference!));
+      if (c.grant === 'client_credentials' && c.clientSecret && safeEqual(createHmac('sha256', c.clientSecret).update(raw).digest('base64'), header)) return true;
+    } catch { /* undecryptable: not this one */ }
+  }
+  return false;
+}
 // The state ties the install to one seller, one shop and one browser (the nonce is also kept in a cookie).
 export function signState(sellerId: string, shop: string, nonce: string) {
   const body = Buffer.from(JSON.stringify({ s: sellerId, h: shop, n: nonce, e: Date.now() + 10 * 60_000 })).toString('base64url');
@@ -79,7 +94,10 @@ export async function gql(shop: string, token: string, query: string, variables:
 
 /** What is stored (encrypted) for a connected store. Older rows hold only the bare token string. Expiring offline tokens (required for public
  *  apps) last 1 hour and come with a 90-day refresh token that rotates on every refresh; clientId says which app issued them. */
-export type ShopifyCredentials = { accessToken: string; refreshToken?: string; expiresAt?: number; refreshExpiresAt?: number; clientId?: string };
+export type ShopifyCredentials = { accessToken: string; refreshToken?: string; expiresAt?: number; refreshExpiresAt?: number; clientId?: string;
+  /** 'client_credentials' = the seller's OWN Dev Dashboard app (see ownAppToken): its secret is kept here (encrypted with the token) to renew the
+   *  24-hour token and to check that app's webhook signatures. Absent = NEXGO's own app (authorization code grant). */
+  grant?: 'client_credentials'; clientSecret?: string };
 export const encodeCredentials = (c: ShopifyCredentials) => encryptSecret(JSON.stringify(c));
 export function decodeCredentials(plain: string): ShopifyCredentials {
   if (plain.startsWith('{')) { const c = JSON.parse(plain) as ShopifyCredentials; if (c.accessToken) return c; }
@@ -113,7 +131,26 @@ function appKeysFor(c: ShopifyCredentials): { id: string; secret: string } | nul
   return null;
 }
 const REFRESH_EARLY_MS = 5 * 60_000;
-const needsRefresh = (c: ShopifyCredentials) => !!c.expiresAt && !!c.refreshToken && c.expiresAt - Date.now() < REFRESH_EARLY_MS;
+const ownApp = (c: ShopifyCredentials) => c.grant === 'client_credentials' && !!c.clientId && !!c.clientSecret;
+const needsRefresh = (c: ShopifyCredentials) => !!c.expiresAt && (!!c.refreshToken || ownApp(c)) && c.expiresAt - Date.now() < REFRESH_EARLY_MS;
+
+/**
+ * The seller's OWN app ("Connect with your own app keys"): a merchant creates an app in their own Shopify Dev Dashboard, installs it on their
+ * store and gives NEXGO its Client ID + Client secret. Shopify's client credentials grant then issues a 24-hour Admin API token. It only works
+ * when the app and the store are in the same Shopify organisation (Shopify answers shop_not_permitted otherwise). Used while NEXGO's own app is
+ * not public; no Shopify review is needed. Errors are worded for the seller.
+ */
+export async function ownAppToken(shop: string, clientId: string, clientSecret: string): Promise<ShopifyCredentials> {
+  let r: { status: number; json: TokenAnswer & { error?: string; error_description?: string; errors?: string } };
+  try { r = await tokenRequest(shop, { grant_type: 'client_credentials', client_id: clientId, client_secret: clientSecret }) as typeof r; }
+  catch { throw new ShopifyError('Shopify did not respond. Check the store address and try again.'); }
+  if (r.status < 300 && r.json.access_token) return { ...toCredentials(r.json, clientId), grant: 'client_credentials', clientSecret };
+  const why = `${r.json.error ?? ''} ${r.json.error_description ?? ''} ${typeof r.json.errors === 'string' ? r.json.errors : ''}`.toLowerCase();
+  if (/shop_not_permitted|not permitted/.test(why)) throw new ShopifyError('Shopify refused: this app is not in the same Shopify organisation as the store. Create the app from the Dev Dashboard of the account that owns this store.', 'auth');
+  if (/application_cannot_be_found|invalid_client/.test(why) || r.status === 401) throw new ShopifyError('Shopify did not accept the Client ID / Client secret. Copy both again from the Settings page of the app, and make sure the app is installed on this store.', 'auth');
+  if (r.status === 404) throw new ShopifyError('No Shopify store at this address. Use the address ending in .myshopify.com.', 'auth');
+  throw new ShopifyError(`Shopify refused the keys (${r.status}${why.trim() ? `: ${why.trim().slice(0, 120)}` : ''}).`, 'auth');
+}
 const markReconnect = (client: PoolClient, channelId: string, why: string) => client.query("UPDATE channel_connections SET state='error', last_error=$2, updated_at=now() WHERE id=$1", [channelId, why]);
 
 /** Refreshes one store's token, one process at a time (row lock: Shopify rotates the refresh token, so two parallel refreshes would leave one
@@ -128,6 +165,18 @@ async function refreshChannel(channelId: string): Promise<ShopifyCredentials | n
     const current = decodeCredentials(decryptSecret(row.encrypted_credentials, row.key_reference));
     if (!needsRefresh(current)) { await client.query('COMMIT'); return current; } // another process refreshed it while we waited
     const stillValid = () => (current.expiresAt ?? 0) > Date.now() ? current : null;
+    if (ownApp(current)) { // seller's own app: ask for a new 24-hour token with its keys (there is no refresh token)
+      let next: ShopifyCredentials;
+      try { next = await ownAppToken(row.store_url.replace(/^https?:\/\//, ''), current.clientId!, current.clientSecret!); }
+      catch (e) {
+        if (e instanceof ShopifyError && e.kind === 'auth') { await markReconnect(client, channelId, `${e.message} Then connect the store again.`.slice(0, 500)); await client.query('COMMIT'); return null; }
+        await client.query('ROLLBACK'); return stillValid();
+      }
+      const enc = encodeCredentials(next);
+      await client.query("UPDATE channel_connections SET encrypted_credentials=$2, key_reference=$3, state='connected', last_error=NULL, updated_at=now() WHERE id=$1", [channelId, enc.ciphertext, enc.keyReference]);
+      await client.query('COMMIT');
+      return next;
+    }
     const keys = appKeysFor(current);
     if (!keys) { await markReconnect(client, channelId, 'This store was connected through a Shopify app whose keys are no longer on the server. Reconnect it with Shopify.'); await client.query('COMMIT'); return stillValid(); }
     let r: { status: number; json: TokenAnswer };

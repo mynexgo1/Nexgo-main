@@ -5,11 +5,13 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { adminApi, apiFetch, ApiError } from '@/lib/api';
 import { useAppState } from '@/lib/AppStateContext';
+import CourierPicker from '@/components/CourierPicker';
 import { ZONES, toPaise, kgToG, slabsFromRates, blankSlab, nextSlabStartKg, validateSlabs, buildRatePayload } from '@/lib/rateConfig';
 
 const CARD = { background: 'var(--ops-surface)', border: '1px solid var(--ops-border)', borderRadius: 12, boxShadow: 'var(--ops-shadow)' };
 const FIELD = { height: 34, boxSizing: 'border-box', border: '1px solid var(--ops-border)', borderRadius: 8, padding: '0 9px', background: 'var(--ops-surface)', color: 'var(--ops-text)', fontSize: 13, width: '100%' };
 const TH = { padding: '8px 10px', textAlign: 'center', fontSize: 11, fontWeight: 760, letterSpacing: '.05em', textTransform: 'uppercase', color: 'var(--ops-muted)', background: 'var(--ops-surface-2, #f6f8fc)' };
+const COURIER_COL = 220; // fixed: a long courier name must never widen the column or the configuration card
 const dateOnly = (v) => (v ? new Date(v).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '');
 const errText = (e, fallback) => (e instanceof ApiError ? e.message : fallback);
 
@@ -33,6 +35,7 @@ export default function AdminRateAssign({ sellerId, mode, mobile }) {
   const [cardName, setCardName] = useState('');
   const [busy, setBusy] = useState(false);
   const [copyFrom, setCopyFrom] = useState(''); const [cards, setCards] = useState([]);
+  const [fetching, setFetching] = useState(false);
 
   const load = useCallback(async () => {
     setError(null);
@@ -47,6 +50,31 @@ export default function AdminRateAssign({ sellerId, mode, mobile }) {
     } catch (e) { setError(e); }
   }, [sellerId]);
   useEffect(() => { load(); }, [load]); // eslint-disable-line react-hooks/set-state-in-effect -- async fetch; state is set after the await
+  // Fetch couriers: asks every connected aggregator (Shiprocket, Lorrigo, ...) which courier services it offers and adds the missing ones
+  // (POST /v1/admin/aggregators/:id/import-couriers, same as Admin > Integrations). Only the courier list is refreshed afterwards, so the
+  // configurations being edited here are kept.
+  const fetchCouriers = async () => {
+    setFetching(true);
+    const notes = [];
+    try {
+      const list = (await adminApi.aggregators()).items ?? [];
+      const usable = list.filter((a) => a.configured && a.capabilities?.listServices);
+      if (!usable.length) { showToast('No courier aggregator is connected. Add its keys on Admin > Integrations first.'); return; }
+      for (const a of usable) {
+        try {
+          const r = await apiFetch(`/v1/admin/aggregators/${a.id}/import-couriers`, { method: 'POST', body: {} });
+          notes.push(`${a.label}: ${r.offered} offered, ${r.newServices} new`);
+        } catch (e) { notes.push(`${a.label}: ${e instanceof ApiError ? e.message : 'could not be read'}`); }
+      }
+      const x = await apiFetch(`/v1/admin/sellers/${sellerId}/rate-setup`);
+      setSetup((old) => (old ? { ...old, services: x.services } : x));
+      setOffered((old) => ({ ...Object.fromEntries(x.services.map((sv) => [sv.id, { on: sv.access_state === 'enabled', cod: !!sv.cod_enabled }])), ...old }));
+      showToast(`Couriers refreshed. ${notes.join(' · ')}`);
+    } catch (e) {
+      showToast(e instanceof ApiError ? e.message : 'Couriers could not be fetched.');
+    } finally { setFetching(false); }
+  };
+
   useEffect(() => { if (assign) apiFetch('/v1/admin/rate-cards').then((d) => setCards(d.items || [])).catch(() => {}); }, [assign]);
 
   const byProvider = useMemo(() => {
@@ -75,7 +103,7 @@ export default function AdminRateAssign({ sellerId, mode, mobile }) {
   };
 
   const copyCard = async () => {
-    if (!copyFrom || !(await askConfirm({ title: 'Are you sure?', message: 'Copy that seller\'s rate card onto this seller? It replaces the card shown here (shipments already booked keep their price).', confirmLabel: 'Yes, continue', danger: true }))) return;
+    if (!copyFrom || !(await askConfirm({ title: 'Are you sure?', message: cards.find((c) => c.id === copyFrom)?.platform ? 'Copy the courier COST prices onto this seller? Until you raise them and save, the seller is charged exactly what the courier charges NEXGO (no margin). It replaces the card shown here.' : 'Copy that seller’s rate card onto this seller? It replaces the card shown here (shipments already booked keep their price).', confirmLabel: 'Yes, continue', danger: true }))) return;
     setBusy(true);
     try { await apiFetch(`/v1/admin/sellers/${sellerId}/assign-rate-card`, { method: 'POST', body: { sourceRateCardId: copyFrom } }); showToast('Rate card copied.'); setCopyFrom(''); await load(); }
     catch (e) { showToast(errText(e, 'Rate card could not be copied'), 'error'); } finally { setBusy(false); }
@@ -130,7 +158,7 @@ export default function AdminRateAssign({ sellerId, mode, mobile }) {
   }
 
   // ---------- assign: editor (same layout as SwiftCourier's "Shipping Rate Configuration") ----------
-  const IN = { ...FIELD, height: 46, textAlign: 'center', padding: '0 6px', minWidth: 64, borderRadius: 12 };
+  const IN = { ...FIELD, height: 46, textAlign: 'center', padding: '0 6px', minWidth: 56, borderRadius: 12 };
   const SUB = { padding: '10px 4px 0', textAlign: 'center', fontSize: 12.5, color: 'var(--ops-muted)', fontWeight: 500 };
   const services = setup.services;
   const addConfig = () => setSlabs((all) => [...all, blankSlab('')]);
@@ -152,7 +180,10 @@ export default function AdminRateAssign({ sellerId, mode, mobile }) {
         <div style={{ padding: '26px 30px 30px' }}>
           <div style={{ display: 'flex', gap: 12, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', marginBottom: 20 }}>
             <h2 style={{ margin: 0, fontSize: 26, color: 'var(--ops-heading)' }}>Shipping Rate Configuration</h2>
+            <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
             <button type="button" onClick={addConfig} style={{ height: 46, padding: '0 24px', borderRadius: 12, border: '2px solid var(--ac, #3877fc)', background: 'transparent', color: 'var(--ac, #3877fc)', fontWeight: 740, fontSize: 15, cursor: 'pointer' }}>+&nbsp; Add New Configuration</button>
+            <Btn disabled={fetching} onClick={fetchCouriers}>{fetching ? 'Fetching couriers…' : '⟳ Fetch couriers'}</Btn>
+            </div>
           </div>
 
           <div style={{ fontSize: 12.5, color: 'var(--ops-muted)', lineHeight: 1.6 }}>Need a special rate for a weight band such as 2 kg? Add another configuration for the same courier, set <b>Weight (kg)</b> to 2, and open <b>COD charges and weight slab start</b> to choose from which weight that band begins (for example 1.5 kg). Parcels at or above that start weight use this configuration; lighter parcels keep using the earlier one.</div>
@@ -166,28 +197,25 @@ export default function AdminRateAssign({ sellerId, mode, mobile }) {
                   <button type="button" aria-label={`Remove configuration ${n + 1}`} onClick={() => setSlabs((all) => all.filter((x) => x.key !== s.key))} style={{ width: 36, height: 36, borderRadius: '50%', border: 'none', background: '#FDECEC', color: '#D93636', fontSize: 15, fontWeight: 800, cursor: 'pointer' }}>✕</button>
                 </div>
                 <div style={{ overflowX: 'auto' }}>
-                  <table style={{ borderCollapse: 'collapse', minWidth: 1100, width: '100%' }}>
+                  <table style={{ borderCollapse: 'collapse', minWidth: 1060, width: '100%' }}>
                     <thead>
                       <tr>
-                        <th style={{ ...TH, textAlign: 'left', minWidth: 190 }}>Courier</th><th style={{ ...TH, minWidth: 80 }}>Mode</th><th style={{ ...TH, minWidth: 130 }}>Weight (kg)</th>
+                        <th style={{ ...TH, textAlign: 'left', width: COURIER_COL, minWidth: COURIER_COL, maxWidth: COURIER_COL }}>Courier</th><th style={{ ...TH, minWidth: 80 }}>Mode</th><th style={{ ...TH, minWidth: 100 }}>Weight (kg)</th>
                         {ZONES.map(([z, zl]) => <th key={z} colSpan={2} style={TH}>{zoneHead(zl)}</th>)}
                       </tr>
                     </thead>
                     <tbody>
                       <tr><td colSpan={3} />{ZONES.map(([z]) => [<td key={`${z}f`} style={SUB}>Fwd</td>, <td key={`${z}r`} style={SUB}>RTO</td>])}</tr>
                       <tr>
-                        <td style={{ padding: '6px 10px 4px' }}>
-                          <select style={{ ...IN, textAlign: 'left', width: '100%' }} value={s.serviceId} onChange={(e) => pickCourier(s.key, e.target.value)}>
-                            <option value="">Courier</option>
-                            {services.filter((x) => !modeBy[s.key] || x.type === modeBy[s.key] || x.id === s.serviceId).map((x) => <option key={x.id} value={x.id}>{x.provider_name} · {x.name}{x.aggregator ? ` · via ${x.aggregator}` : ""}</option>)}
-                          </select>
+                        <td style={{ padding: '6px 10px 4px', width: COURIER_COL, minWidth: COURIER_COL, maxWidth: COURIER_COL }}>
+                          <CourierPicker services={services.filter((x) => !modeBy[s.key] || x.type === modeBy[s.key] || x.id === s.serviceId)} value={s.serviceId} onChange={(id) => pickCourier(s.key, id)} />
                           {/* Kept next to the courier (it used to sit in the collapsed section below, so couriers were saved as prepaid only by mistake). */}
                           {svc && (svc.supports_cod
                             ? <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12, marginTop: 6, cursor: 'pointer', fontWeight: 700, color: offered[svc.id]?.cod ? '#137D50' : '#9B6500' }}><input type="checkbox" checked={!!offered[svc.id]?.cod} onChange={(e) => setOffered((o) => ({ ...o, [svc.id]: { ...o[svc.id], on: true, cod: e.target.checked } }))} /> {offered[svc.id]?.cod ? 'COD allowed' : 'Prepaid only: tick to allow COD'}</label>
                             : <small style={{ display: 'block', marginTop: 6, fontSize: 11.5, color: '#9B6500' }}>This courier does not take COD (prepaid only)</small>)}
                         </td>
                         <td rowSpan={2} style={{ padding: '6px 10px', verticalAlign: 'middle' }}><select aria-label="Air or surface" title="Pick Air or Surface to narrow the courier list" style={{ ...IN, fontSize: 12, width: 92, margin: '0 auto', display: 'block' }} value={modeBy[s.key] ?? svc?.type ?? ''} onChange={(e) => setModeBy((m) => ({ ...m, [s.key]: e.target.value }))}><option value="">All modes</option>{[...new Set(['surface', 'air', ...services.map((x) => x.type)])].map((t) => <option key={t} value={t}>{String(t).replace(/^./, (c) => c.toUpperCase())}</option>)}</select></td>
-                        <td rowSpan={2} style={{ padding: '6px 10px', verticalAlign: 'middle' }}><input aria-label="Weight in kg" style={{ ...IN, width: 110, margin: '0 auto', display: 'block' }} inputMode="decimal" value={s.baseKg} onChange={(e) => patchSlab(s.key, { baseKg: e.target.value })} /></td>
+                        <td rowSpan={2} style={{ padding: '6px 10px', verticalAlign: 'middle' }}><input aria-label="Weight in kg" style={{ ...IN, width: 84, margin: '0 auto', display: 'block' }} inputMode="decimal" value={s.baseKg} onChange={(e) => patchSlab(s.key, { baseKg: e.target.value })} /></td>
                         {ZONES.map(([z, zl]) => [
                           <td key={`${z}f`} style={{ padding: '6px 4px 4px' }}><input aria-label={`${zl} forward first weight`} style={IN} inputMode="decimal" value={s.zones[z].fwdBase} onChange={(e) => patchCell(s.key, z, 'fwdBase', e.target.value)} /></td>,
                           <td key={`${z}r`} style={{ padding: '6px 4px 4px' }}><input aria-label={`${zl} RTO first weight`} style={IN} inputMode="decimal" value={s.zones[z].rtoBase} onChange={(e) => patchCell(s.key, z, 'rtoBase', e.target.value)} /></td>,
@@ -204,12 +232,19 @@ export default function AdminRateAssign({ sellerId, mode, mobile }) {
                   </table>
                 </div>
                 <details style={{ borderTop: '1px solid var(--ops-border)', padding: '10px 20px' }}>
-                  <summary style={{ cursor: 'pointer', fontSize: 13, color: 'var(--ops-muted)' }}>COD charges and weight slab start</summary>
+                  <summary style={{ cursor: 'pointer', fontSize: 13, color: 'var(--ops-muted)' }}>COD charges, weight slab start and heavier parcels{s.overweight === 'split' ? ' (shipped in parts)' : ''}</summary>
                   <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', padding: '12px 0 4px', alignItems: 'end' }}>
                     <Label>COD charge (₹)<input style={{ ...FIELD, width: 110 }} inputMode="decimal" value={s.codFee} onChange={(e) => patchSlab(s.key, { codFee: e.target.value })} /></Label>
                     <Label>COD (% of order value)<input style={{ ...FIELD, width: 150 }} inputMode="decimal" value={s.codPct} onChange={(e) => patchSlab(s.key, { codPct: e.target.value })} /></Label>
                     <Label>Slab starts at (kg)<input style={{ ...FIELD, width: 110 }} inputMode="decimal" value={s.fromKg} onChange={(e) => patchSlab(s.key, { fromKg: e.target.value })} /></Label>
+                    <Label>Parcel heavier than the weight above
+                      <select style={{ ...FIELD, width: 330 }} value={s.overweight || 'step'} onChange={(e) => patchSlab(s.key, { overweight: e.target.value })}>
+                        <option value="step">One parcel: charge the additional weight steps</option>
+                        <option value="split">Ship in parts of the weight above, charge each part</option>
+                      </select>
+                    </Label>
                   </div>
+                  <div style={{ fontSize: 12, color: 'var(--ops-muted)', paddingBottom: 6 }}>Courier products work differently. With the second choice, a 350 g parcel on a 250 g courier becomes two orders (250 g and 100 g) that are booked and charged one by one, with the same Book / Choose courier buttons.</div>
                 </details>
               </div>
             );
@@ -221,7 +256,7 @@ export default function AdminRateAssign({ sellerId, mode, mobile }) {
         <Btn primary disabled={busy} onClick={save}>{busy ? 'Saving…' : 'Save rates'}</Btn>
         <Btn disabled={busy} onClick={() => router.push('/admin/rate-cards')}>Cancel</Btn>
         <span style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
-          <select aria-label="Copy another seller's rate card" style={{ ...FIELD, width: 260 }} value={copyFrom} onChange={(e) => setCopyFrom(e.target.value)}><option value="">Copy another seller&apos;s rates…</option>{cards.filter((c) => c.seller_name !== setup.seller.legal_name).map((c) => <option key={c.id} value={c.id}>{c.seller_name} ({c.nexgo_code}) · {c.name}</option>)}</select>
+          <select aria-label="Copy a rate card" style={{ ...FIELD, width: 260 }} value={copyFrom} onChange={(e) => setCopyFrom(e.target.value)}><option value="">Copy rates from…</option>{cards.filter((c) => c.seller_name !== setup.seller.legal_name).map((c) => <option key={c.id} value={c.id}>{c.platform ? 'Courier cost prices (no margin)' : `${c.seller_name} (${c.nexgo_code}) · ${c.name}`}</option>)}</select>
           <Btn disabled={!copyFrom || busy} onClick={copyCard}>Copy</Btn>
         </span>
       </div>

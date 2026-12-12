@@ -1,4 +1,5 @@
 import { maskCustomerRows } from '../lib/permissions.js';
+import { splitOrder } from './operations.js';
 import { deliveryWindow, type PincodeInfo } from '../lib/serviceability.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -15,6 +16,7 @@ import { laneRefusalOf, rememberLaneRefusals, type LaneRefusal } from '../lib/la
 import { storage, STORAGE_NOT_CONNECTED } from '../lib/storage.js';
 import { config } from '../config.js';
 import { courierAdapter } from '../couriers/registry.js';
+import { inBackground } from '../couriers/aggregatorLimiter.js';
 import { sellerSafeMessage, BOOKING_PAUSED } from '../lib/sellerSafeError.js';
 import { READY_SQL, assertOrderReady } from '../lib/orderReadiness.js';
 import { assertNoOpenBooking, beginAttempt, bookingInProgress, bookingOutcomeUnknown, bookingUnconfirmed, isAmbiguous, markAccepted, settleAttempt, waitWhileBusy, type Attempt } from '../lib/bookingAttempts.js';
@@ -28,7 +30,7 @@ const uuid = z.string().uuid();
 const bookingInput = z.object({ orderId: uuid, providerCode: z.string().regex(/^[a-z0-9-]{2,64}$/), serviceCode: z.string().regex(/^[a-z0-9-]{2,64}$/) });
 function principal(request: FastifyRequest) { if (!request.principal) throw Object.assign(new Error('Authentication required'), { statusCode: 401 }); return request.principal; }
 
-type Rate = { provider_id: string; provider_code: string; aggregator: string | null; provider_name: string; service_id: string; service_code: string; service_name: string; base_weight_g: number; base_price_paise: number; additional_weight_g: number; additional_price_paise: number; cod_fee_paise: number; fuel_surcharge_bps: number; cod_percent_bps: number; rto_base_price_paise: number | null; rto_additional_price_paise: number | null; payment_mode: 'prepaid' | 'cod'; cod_amount_paise: number; total_weight_g: number; destination_pincode: string };
+type Rate = { overweight_mode: string; provider_id: string; provider_code: string; aggregator: string | null; provider_name: string; service_id: string; service_code: string; service_name: string; base_weight_g: number; base_price_paise: number; additional_weight_g: number; additional_price_paise: number; cod_fee_paise: number; fuel_surcharge_bps: number; cod_percent_bps: number; rto_base_price_paise: number | null; rto_additional_price_paise: number | null; payment_mode: 'prepaid' | 'cod'; cod_amount_paise: number; total_weight_g: number; destination_pincode: string };
 
 // Best effort: tells Shopify the order shipped (AWB + courier) once the booking has committed. Never fails the booking.
 export async function pushTrackingForShipment(sellerId: string, orderId: string, awb: string) {
@@ -65,8 +67,8 @@ export type BookingContext = { input: z.infer<typeof bookingInput>; key: string;
 
 /** The plain reason a courier cannot be used for an order (the same rules as the query in prepareBooking, asked one by one). Only runs when booking was refused. */
 async function whyNotBookable(client: PoolClient, sellerId: string, input: z.infer<typeof bookingInput>, zone: string): Promise<string> {
-  const r = (await client.query<{ order_state: string; payment_mode: string; weight: number; courier: string; active: boolean; supports_cod: boolean; access: string | null; cod_enabled: boolean | null; blocked: boolean; has_card: boolean; has_rate: boolean }>(
-    `SELECT o.state::text AS order_state, o.payment_mode::text AS payment_mode, GREATEST(o.total_weight_g,o.volumetric_weight_g) AS weight, cp.name AS courier, (cs.is_active AND cp.integration_state='live') AS active, cp.supports_cod, sca.state::text AS access, sca.cod_enabled,
+  const r = (await client.query<{ order_state: string; payment_mode: string; weight: number; courier: string; active: boolean; mapped: boolean; supports_cod: boolean; access: string | null; cod_enabled: boolean | null; blocked: boolean; has_card: boolean; has_rate: boolean }>(
+    `SELECT o.state::text AS order_state, o.payment_mode::text AS payment_mode, GREATEST(o.total_weight_g,o.volumetric_weight_g) AS weight, cp.name AS courier, (cs.is_active AND cp.integration_state='live') AS active, (cp.aggregator IS NULL OR cs.external_service_id IS NOT NULL) AS mapped, cp.supports_cod, sca.state::text AS access, sca.cod_enabled,
             (EXISTS (SELECT 1 FROM seller_pincode_blocks sb WHERE sb.seller_id=o.seller_id AND (sb.service_id IS NULL OR sb.service_id=cs.id) AND sb.pincode=c.pincode) OR EXISTS (SELECT 1 FROM platform_pincode_blocks pb WHERE pb.pincode=c.pincode)
               OR EXISTS (SELECT 1 FROM courier_pincode_rules b WHERE b.service_id=cs.id AND b.rule_type='blocked' AND c.pincode LIKE b.destination_prefix || '%')
               OR (EXISTS (SELECT 1 FROM courier_pincode_rules w WHERE w.service_id=cs.id AND w.rule_type='allowed') AND NOT EXISTS (SELECT 1 FROM courier_pincode_rules w WHERE w.service_id=cs.id AND w.rule_type='allowed' AND c.pincode LIKE w.destination_prefix || '%'))) AS blocked,
@@ -77,6 +79,7 @@ async function whyNotBookable(client: PoolClient, sellerId: string, input: z.inf
   if (!r) return 'This courier was not found. Choose another courier.';
   if (r.order_state !== 'ready_to_ship') return r.order_state === 'booked' ? 'This order already has a courier.' : `This order is ${r.order_state.replace(/_/g, ' ')}, so it cannot be booked.`;
   if (!r.active) return `${r.courier} is switched off right now. Choose another courier.`;
+  if (!r.mapped) return `${r.courier} is not set up for booking yet (no courier id from the courier network). Choose another courier.`;
   if (r.access !== 'enabled') return `${r.courier} is not enabled for your account. Choose another courier or contact support.`;
   if (r.payment_mode === 'cod' && !(r.supports_cod && r.cod_enabled)) return `${r.courier} does not take cash on delivery for your account. Switch the order to prepaid or choose another courier.`;
   if (r.blocked) return `${r.courier} does not deliver to this pincode. Choose another courier.`;
@@ -98,8 +101,14 @@ export async function prepareBooking(client: PoolClient, p: ReturnType<typeof pr
     await assertOrderReady(client, p.sellerId, input.orderId); // BEFORE any quote, wallet check or courier call (ORD-004, BOOK-010)
     const lane = await client.query<{ wc: string; ws: string; cc: string; cs: string }>(`SELECT COALESCE(wp.city, w.city) AS wc, COALESCE(wp.state, w.state) AS ws, COALESCE(p.city, c.city) AS cc, COALESCE(p.state, c.state) AS cs FROM orders o JOIN warehouses w ON w.id=o.warehouse_id JOIN customers c ON c.id=o.customer_id LEFT JOIN pincodes p ON p.pincode=c.pincode LEFT JOIN pincodes wp ON wp.pincode=w.pincode WHERE o.id=$1 AND o.seller_id=$2`, [input.orderId, p.sellerId]);
     const zone = lane.rows[0] ? laneZone({ city: lane.rows[0].wc, state: lane.rows[0].ws }, { city: lane.rows[0].cc, state: lane.rows[0].cs }) : 'rest_of_india';
-    const rate = await client.query<Rate>(`SELECT cp.id AS provider_id,cp.code AS provider_code,cp.aggregator,cp.name AS provider_name,cs.id AS service_id,cs.code AS service_code,cs.display_name AS service_name,rcr.base_weight_g,rcr.base_price_paise,rcr.additional_weight_g,rcr.additional_price_paise,rcr.cod_fee_paise,rcr.fuel_surcharge_bps,rcr.cod_percent_bps,rcr.rto_base_price_paise,rcr.rto_additional_price_paise,o.payment_mode,o.cod_amount_paise,GREATEST(o.total_weight_g,o.volumetric_weight_g) AS total_weight_g,c.pincode AS destination_pincode FROM orders o JOIN customers c ON c.id=o.customer_id JOIN seller_courier_access sca ON sca.seller_id=o.seller_id AND sca.state='enabled' JOIN courier_services cs ON cs.id=sca.service_id AND cs.is_active JOIN courier_providers cp ON cp.id=cs.provider_id AND cp.integration_state='live' JOIN LATERAL (SELECT id FROM rate_cards WHERE seller_id=o.seller_id AND state='active' AND effective_from<=now() AND (effective_to IS NULL OR effective_to>now()) ORDER BY effective_from DESC LIMIT 1) card ON true JOIN rate_card_rates rcr ON rcr.rate_card_id=card.id AND rcr.service_id=cs.id AND rcr.zone_code IN ($5,'national') AND rcr.min_weight_g<=GREATEST(o.total_weight_g,o.volumetric_weight_g) WHERE o.id=$1 AND o.seller_id=$2 AND o.state='ready_to_ship' AND cp.code=$3 AND cs.code=$4 AND (o.payment_mode='prepaid' OR (sca.cod_enabled=true AND cp.supports_cod)) AND NOT EXISTS (SELECT 1 FROM seller_pincode_blocks sb WHERE sb.seller_id=o.seller_id AND (sb.service_id IS NULL OR sb.service_id=cs.id) AND sb.pincode=c.pincode) AND NOT EXISTS (SELECT 1 FROM platform_pincode_blocks pb WHERE pb.pincode=c.pincode) AND NOT EXISTS (SELECT 1 FROM courier_pincode_rules blocked WHERE blocked.service_id=cs.id AND blocked.rule_type='blocked' AND c.pincode LIKE blocked.destination_prefix || '%') AND (NOT EXISTS (SELECT 1 FROM courier_pincode_rules allowed WHERE allowed.service_id=cs.id AND allowed.rule_type='allowed') OR EXISTS (SELECT 1 FROM courier_pincode_rules allowed WHERE allowed.service_id=cs.id AND allowed.rule_type='allowed' AND c.pincode LIKE allowed.destination_prefix || '%')) ORDER BY (rcr.zone_code=$5) DESC, rcr.min_weight_g DESC LIMIT 1`, [input.orderId, p.sellerId, input.providerCode, input.serviceCode, zone]);
+    const rate = await client.query<Rate>(`SELECT cp.id AS provider_id,cp.code AS provider_code,cp.aggregator,cp.name AS provider_name,cs.id AS service_id,cs.code AS service_code,cs.display_name AS service_name,rcr.overweight_mode,rcr.base_weight_g,rcr.base_price_paise,rcr.additional_weight_g,rcr.additional_price_paise,rcr.cod_fee_paise,rcr.fuel_surcharge_bps,rcr.cod_percent_bps,rcr.rto_base_price_paise,rcr.rto_additional_price_paise,o.payment_mode,o.cod_amount_paise,GREATEST(o.total_weight_g,o.volumetric_weight_g) AS total_weight_g,c.pincode AS destination_pincode FROM orders o JOIN customers c ON c.id=o.customer_id JOIN seller_courier_access sca ON sca.seller_id=o.seller_id AND sca.state='enabled' JOIN courier_services cs ON cs.id=sca.service_id AND cs.is_active JOIN courier_providers cp ON cp.id=cs.provider_id AND cp.integration_state='live' AND (cp.aggregator IS NULL OR cs.external_service_id IS NOT NULL) JOIN LATERAL (SELECT id FROM rate_cards WHERE seller_id=o.seller_id AND state='active' AND effective_from<=now() AND (effective_to IS NULL OR effective_to>now()) ORDER BY effective_from DESC LIMIT 1) card ON true JOIN rate_card_rates rcr ON rcr.rate_card_id=card.id AND rcr.service_id=cs.id AND rcr.zone_code IN ($5,'national') AND rcr.min_weight_g<=GREATEST(o.total_weight_g,o.volumetric_weight_g) WHERE o.id=$1 AND o.seller_id=$2 AND o.state='ready_to_ship' AND cp.code=$3 AND cs.code=$4 AND (o.payment_mode='prepaid' OR (sca.cod_enabled=true AND cp.supports_cod)) AND NOT EXISTS (SELECT 1 FROM seller_pincode_blocks sb WHERE sb.seller_id=o.seller_id AND (sb.service_id IS NULL OR sb.service_id=cs.id) AND sb.pincode=c.pincode) AND NOT EXISTS (SELECT 1 FROM platform_pincode_blocks pb WHERE pb.pincode=c.pincode) AND NOT EXISTS (SELECT 1 FROM courier_pincode_rules blocked WHERE blocked.service_id=cs.id AND blocked.rule_type='blocked' AND c.pincode LIKE blocked.destination_prefix || '%') AND (NOT EXISTS (SELECT 1 FROM courier_pincode_rules allowed WHERE allowed.service_id=cs.id AND allowed.rule_type='allowed') OR EXISTS (SELECT 1 FROM courier_pincode_rules allowed WHERE allowed.service_id=cs.id AND allowed.rule_type='allowed' AND c.pincode LIKE allowed.destination_prefix || '%')) ORDER BY (rcr.zone_code=$5) DESC, rcr.min_weight_g DESC LIMIT 1`, [input.orderId, p.sellerId, input.providerCode, input.serviceCode, zone]);
     const selection = rate.rows[0]; if (!selection) throw Object.assign(new Error(await whyNotBookable(client, p.sellerId, input, zone)), { statusCode: 422 });
+    // The rate card of this courier says heavier parcels ship in parts of the base weight: nothing is booked here, the caller splits the order and books each part.
+    if (selection.overweight_mode === 'split' && selection.total_weight_g > selection.base_weight_g) {
+      const dead = Number((await client.query<{ w: number }>('SELECT total_weight_g AS w FROM orders WHERE id=$1', [input.orderId])).rows[0]?.w) || 0;
+      if (dead > selection.base_weight_g) throw Object.assign(new Error(`${selection.provider_name} ships parcels heavier than ${selection.base_weight_g} g in parts.`), { statusCode: 409, code: 'SPLIT_REQUIRED', maxPartG: selection.base_weight_g });
+      // otherwise the box size (volumetric weight), not the contents, makes it heavy: it cannot be split and is billed by the card as usual
+    }
     const pinLane = (await client.query<{ is_oda: boolean; cod_available: boolean; serves_oda: boolean; zone: string | null; city: string | null; state: string | null; is_active: boolean | null; typical_delivery_days: number | null; max_delivery_days: number | null }>(`SELECT p.is_oda, p.cod_available, cs.serves_oda, p.zone, p.city, p.state, p.is_active, cs.typical_delivery_days, cs.max_delivery_days FROM courier_services cs LEFT JOIN pincodes p ON p.pincode=$1 WHERE cs.id=$2`, [selection.destination_pincode, selection.service_id])).rows[0];
     const promisedDays = 1 + deliveryWindow({ typical: pinLane?.typical_delivery_days ?? null, max: pinLane?.max_delivery_days ?? null }, pinLane?.zone ? { pincode: selection.destination_pincode, city: pinLane.city ?? '', state: pinLane.state ?? '', zone: pinLane.zone as PincodeInfo['zone'], cod_available: pinLane.cod_available, is_oda: pinLane.is_oda, is_active: pinLane.is_active ?? true } : null, null).maxDays;
     if (pinLane?.is_active === false) throw Object.assign(new Error('This pincode is currently suspended. No courier delivers there right now.'), { statusCode: 422 }); // the same rule as the quote
@@ -135,19 +144,21 @@ export async function completeBooking(client: PoolClient, p: ReturnType<typeof p
     const existing = (await client.query('SELECT * FROM shipments WHERE order_id=$1 AND seller_id=$2', [input.orderId, p.sellerId])).rows[0];
     if (existing && existing.awb === providerBooking.awb) { await settleAttempt(attemptId, 'recorded', undefined, client); return { shipment: existing, replay: true }; } // already recorded
     if (existing || !order || order.state !== 'ready_to_ship') throw mustUndo(Object.assign(new Error('The order changed while the courier was booking it, so that booking is being undone. Nothing was charged.'), { statusCode: 409, code: 'ORDER_CHANGED' }));
-    // The courier has answered: only now take the wallet lock, so two concurrent bookings cannot both spend the same balance.
-    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))', [`wallet:${p.sellerId}`]);
-    const stillShort = await fundsShort(client, p.sellerId, price.totalPaise);
-    if (stillShort) throw mustUndo(noFunds(stillShort)); // another booking used the money while this one was with the courier: nothing may ship unpaid
     const shipment = await client.query(`INSERT INTO shipments (seller_id,order_id,provider_id,service_id,awb,chargeable_weight_g,shipping_charge_paise,quote_snapshot,idempotency_key,destination_pincode,destination_city,promised_delivery_at,pickup_deadline_at) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,cu.pincode,cu.city,now()+make_interval(days => $10::int),now()+interval '24 hours' FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE o.id=$2 RETURNING *`, [p.sellerId, input.orderId, selection.provider_id, selection.service_id, providerBooking.awb, Math.max(selection.total_weight_g, 1), price.totalPaise, JSON.stringify({ zone, provider: selection.provider_code, providerShipmentId: providerBooking.providerShipmentId, service: selection.service_code, destinationPincode: selection.destination_pincode, paymentMode: selection.payment_mode, price }), key, promisedDays]);
     await client.query('UPDATE shipments SET provider_shipment_id=$1, routing_code=$3 WHERE id=$2', [providerBooking.providerShipmentId, shipment.rows[0].id, providerBooking.routingCode ?? null]);
     if (providerBooking.pickupHubId) await client.query('INSERT INTO courier_pickup_hubs (warehouse_id,aggregator,seller_id,external_hub_id) SELECT o.warehouse_id,$2,$3,$4 FROM orders o WHERE o.id=$1 ON CONFLICT (warehouse_id, aggregator) DO UPDATE SET external_hub_id=EXCLUDED.external_hub_id', [input.orderId, selection.aggregator, p.sellerId, providerBooking.pickupHubId]);
     await client.query("UPDATE orders SET state='booked',updated_at=now() WHERE id=$1", [input.orderId]);
     await client.query("INSERT INTO shipment_events (shipment_id,state,occurred_at,description,source) VALUES ($1,'booked',now(),'Shipment booked successfully','booking')", [shipment.rows[0].id]);
-    await client.query(`INSERT INTO wallet_entries (seller_id,entry_type,amount_paise,reference_type,reference_id,idempotency_key,description)
-      VALUES ($1,'debit',$2,'shipment',$3,$4,$5)`, [p.sellerId, price.totalPaise, shipment.rows[0].id, `shipment-booking:${key}`, `Shipping charge for ${shipment.rows[0].awb}`]);
     await audit(client, { sellerId: p.sellerId, actorUserId: p.userId, action: 'shipment.booked', targetType: 'shipment', targetId: shipment.rows[0].id, requestId, metadata: { orderId: input.orderId, awb: shipment.rows[0].awb, amount: paiseToAmount(price.totalPaise) } });
     await settleAttempt(attemptId, 'recorded', undefined, client); // in the same transaction as the shipment and the debit
+    // The wallet lock comes LAST: it is held until COMMIT and every booking of this seller queues on it, so only the funds check and the debit run
+    // under it (it used to be taken before all the inserts above, and a 1,000-order batch spent most of its database time waiting for it).
+    // Two concurrent bookings still cannot both spend the same balance: each re-reads it under the lock.
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))', [`wallet:${p.sellerId}`]);
+    const stillShort = await fundsShort(client, p.sellerId, price.totalPaise);
+    if (stillShort) throw mustUndo(noFunds(stillShort)); // another booking used the money while this one was with the courier: nothing may ship unpaid (all of the above rolls back)
+    await client.query(`INSERT INTO wallet_entries (seller_id,entry_type,amount_paise,reference_type,reference_id,idempotency_key,description)
+      VALUES ($1,'debit',$2,'shipment',$3,$4,$5)`, [p.sellerId, price.totalPaise, shipment.rows[0].id, `shipment-booking:${key}`, `Shipping charge for ${shipment.rows[0].awb}`]);
     return { shipment: shipment.rows[0], replay: false };
 }
 
@@ -158,7 +169,7 @@ export async function recordBooking(p: ReturnType<typeof principal>, requestId: 
     invalidateMetrics(p.sellerId); // the new booking shows in this seller's figures at once
     // The label's routing code is fetched AFTER the booking is answered (one courier call fewer while the seller waits); the label page also fills it if this misses.
     const shipmentId = (done as { shipment?: { id?: string } })?.shipment?.id;
-    if (!booking.routingCode && shipmentId) void fillRoutingCodes(p.sellerId, [shipmentId]);
+    if (!booking.routingCode && shipmentId) void inBackground(() => fillRoutingCodes(p.sellerId, [shipmentId], 0)); // background lane: never slows the next bookings of a batch
     return done;
   } catch (e) {
     if ((e as { undoCourier?: boolean }).undoCourier) {
@@ -171,6 +182,7 @@ export async function recordBooking(p: ReturnType<typeof principal>, requestId: 
 
 /** One booking with no connection held during the courier call, so many run at once. Safe to retry: the key makes it idempotent and one order has one open attempt. */
 async function bookDetachedInner(p: ReturnType<typeof principal>, requestId: string, input: z.infer<typeof bookingInput>, key: string, resolveOpen = true): Promise<{ shipment: Record<string, unknown>; replay: boolean }> {
+  const t0 = Date.now();
   const prep = await withSellerTransaction(p.sellerId, async (client) => {
     const ready = await prepareBooking(client, p, input, key);
     if (ready.replay) return ready;
@@ -197,6 +209,7 @@ async function bookDetachedInner(p: ReturnType<typeof principal>, requestId: str
   }
   if (begun.kind === 'resume') return recordBooking(p, requestId, begun.attempt.context as unknown as BookingContext, begun.attempt.id, attemptBooking(begun.attempt));
   let booking: CourierBookingResult;
+  const t1 = Date.now();
   try { booking = await callCourier(ctx); }
   catch (e) {
     if (!isAmbiguous(e)) { await settleAttempt(begun.id, 'refused', (e as Error).message); throw e; }
@@ -204,8 +217,12 @@ async function bookDetachedInner(p: ReturnType<typeof principal>, requestId: str
     console.error(JSON.stringify({ evt: 'booking.outcome_unknown', orderId: input.orderId, reason: ((e as { detail?: string }).detail ?? (e as Error).message).slice(0, 200) }));
     throw bookingOutcomeUnknown(); // neither failed nor booked: the reconciler finds out
   }
+  const t2 = Date.now();
   await markAccepted(begun.id, booking);
-  return recordBooking(p, requestId, ctx, begun.id, booking);
+  const done = await recordBooking(p, requestId, ctx, begun.id, booking);
+  // Where a booking's time goes: our side before the courier, the courier, our side after it. Read with: docker compose logs worker | grep booking.timing
+  console.log(JSON.stringify({ evt: 'booking.timing', prepareMs: t1 - t0, courierMs: t2 - t1, recordMs: Date.now() - t2 }));
+  return done;
 }
 const attemptBooking = (a: Attempt): CourierBookingResult => ({ awb: a.awb!, providerShipmentId: a.provider_shipment_id ?? a.awb!, labelAvailable: true, routingCode: a.routing_code ?? undefined, pickupHubId: a.pickup_hub_id ?? undefined });
 async function alreadyBooked(sellerId: string, orderId: string) {
@@ -238,7 +255,24 @@ export async function loadCourierRank(sellerId: string): Promise<CourierRank> {
     return (name: string, code: string) => { const key = `${name}${code}`.toLowerCase().replace(/[^a-z]/g, ''); const i = priority.findIndex((x) => key.includes(x) || (x === 'xb' && key.includes('xpressbees'))); return i < 0 ? priority.length : i; };
 }
 
-export type AssignOutcome = { ok: boolean; awb?: string; courier?: string; error?: string; ms: number; pending?: boolean; already?: boolean };
+/** The chosen courier's rate card says heavier parcels ship in parts: split the order, then book each part with that same courier (each is its own shipment and charge). */
+async function bookSplit(p: { userId: string; sellerId: string; role: string; permissions: string[] | null }, requestId: string, orderId: string, maxPartG: number, courier: { pcode: string; scode: string; pname: string }, rank: CourierRank): Promise<AssignOutcome> {
+  const started = Date.now();
+  let parts: { id: string; orderNumber: string }[];
+  try { parts = await splitOrder(p as Parameters<typeof splitOrder>[0], requestId, orderId, maxPartG); }
+  catch (e) { return { ok: false, error: sellerSafeMessage((e as Error).message), ms: Date.now() - started }; }
+  const done: { orderNumber: string; awb?: string; error?: string }[] = [];
+  for (const part of parts) {
+    const r = await assignOneOrder(p, requestId, part.id, { providerCode: courier.pcode, serviceCode: courier.scode, rank });
+    done.push({ orderNumber: part.orderNumber, awb: r.awb, error: r.ok ? undefined : r.error });
+  }
+  const failed = done.filter((x) => !x.awb);
+  const awbs = done.filter((x) => x.awb).map((x) => x.awb).join(', ');
+  if (!failed.length) return { ok: true, awb: awbs, courier: `${courier.pname} (${parts.length} parcels)`, ms: Date.now() - started, split: done };
+  return { ok: false, awb: awbs || undefined, error: `Split into ${parts.length} parcels (${parts.map((x) => x.orderNumber).join(', ')}): ${done.length - failed.length} booked, ${failed.length} not: ${failed[0].error}. The parcels not booked wait in Ready to ship.`, ms: Date.now() - started, split: done };
+}
+
+export type AssignOutcome = { ok: boolean; awb?: string; courier?: string; error?: string; ms: number; pending?: boolean; already?: boolean; split?: { orderNumber: string; awb?: string; error?: string }[] };
 
 /**
  * Books ONE order: tries the seller's couriers in priority order (or only the chosen one) and stops at the first that books.
@@ -263,7 +297,7 @@ export async function assignOneOrder(p: { userId: string; sellerId: string; role
       try { await assertOrderReady(client, p.sellerId, orderId); } catch (e) { return { ok: false as const, error: sellerSafeMessage((e as Error).message) }; }
       if (order.rows[0].state === 'new') await client.query(`UPDATE orders SET state = 'ready_to_ship', updated_at = now() WHERE id = $1`, [orderId]);
       const services = await client.query<{ pcode: string; pname: string; scode: string; agg: string | null }>(
-        `SELECT cp.code AS pcode, cp.name AS pname, cs.code AS scode, cp.aggregator AS agg FROM seller_courier_access sca JOIN courier_services cs ON cs.id = sca.service_id AND cs.is_active JOIN courier_providers cp ON cp.id = cs.provider_id AND cp.integration_state = 'live' WHERE sca.seller_id = $1 ORDER BY cp.name, cs.display_name`, [p.sellerId]);
+        `SELECT cp.code AS pcode, cp.name AS pname, cs.code AS scode, cp.aggregator AS agg FROM seller_courier_access sca JOIN courier_services cs ON cs.id = sca.service_id AND cs.is_active JOIN courier_providers cp ON cp.id = cs.provider_id AND cp.integration_state = 'live' AND (cp.aggregator IS NULL OR cs.external_service_id IS NOT NULL) WHERE sca.seller_id = $1 ORDER BY cp.name, cs.display_name`, [p.sellerId]);
       const ordered = services.rows.filter((c) => !providerCode || (c.pcode === providerCode && (!serviceCode || c.scode === serviceCode))).sort((a, b) => rank(a.pname, a.pcode) - rank(b.pname, b.pcode));
       if (!ordered.length) return { ok: false as const, error: providerCode ? 'The courier you chose is not enabled for this account' : 'No courier is enabled for this account' };
       return { ok: true as const, ordered };
@@ -290,6 +324,7 @@ export async function assignOneOrder(p: { userId: string; sellerId: string; role
         console.log(JSON.stringify({ evt: 'assign.done', ms: Date.now() - started, courier: c.pcode }));
         return { ok: true, awb, courier: c.pname, ms: Date.now() - started };
       } catch (e) {
+        if ((e as { code?: string }).code === 'SPLIT_REQUIRED') return await bookSplit(p, requestId, orderId, Number((e as { maxPartG?: number }).maxPartG), { pcode: c.pcode, scode: c.scode, pname: c.pname }, rank);
         const status = (e as { statusCode?: number }).statusCode;
         lastError = sellerSafeMessage((e as Error).message || lastError);
         const lane = laneRefusalOf(e); if (lane) refusals.push({ lane, reason: lastError });
@@ -342,16 +377,15 @@ export const cancelShipment = async (p: ReturnType<typeof principal>, shipmentId
 };
 
 /** Shipments booked before routing codes were stored (or whose booking answer had none): ask the aggregator once and remember the answer. Best effort, bounded to 6 s. */
-async function fillRoutingCodes(sellerId: string, shipmentIds: string[]): Promise<void> {
+/** waitMs > 0: give up after that long (the label page is waiting); 0: take as long as it takes (background, after a booking). */
+async function fillRoutingCodes(sellerId: string, shipmentIds: string[], waitMs = 6000): Promise<void> {
   try {
     const missing = await withSellerTransaction(sellerId, async (client) => (await client.query<{ id: string; psid: string; aggregator: string; code: string }>(
       `SELECT s.id, s.provider_shipment_id AS psid, cp.aggregator, cp.code FROM shipments s JOIN courier_providers cp ON cp.id = s.provider_id
        WHERE s.seller_id = $1 AND s.id = ANY($2::uuid[]) AND s.routing_code IS NULL AND s.provider_shipment_id IS NOT NULL AND cp.aggregator IS NOT NULL AND s.state <> 'cancelled' LIMIT 50`, [sellerId, shipmentIds])).rows);
     if (!missing.length) return;
-    const found = await Promise.race([
-      Promise.all(missing.map(async (m) => ({ id: m.id, code: await courierAdapter(m.aggregator, m.code).routingCode?.(m.psid).catch(() => null) ?? null }))),
-      new Promise<{ id: string; code: string | null }[]>((resolve) => setTimeout(() => resolve([]), 6000)),
-    ]);
+    const lookups = Promise.all(missing.map(async (m) => ({ id: m.id, code: await courierAdapter(m.aggregator, m.code).routingCode?.(m.psid).catch(() => null) ?? null })));
+    const found = waitMs > 0 ? await Promise.race([lookups, new Promise<{ id: string; code: string | null }[]>((resolve) => setTimeout(() => resolve([]), waitMs))]) : await lookups;
     const hits = found.filter((f) => f.code);
     if (hits.length) await withSellerTransaction(sellerId, async (client) => { for (const h of hits) await client.query('UPDATE shipments SET routing_code = $2 WHERE id = $1 AND seller_id = $3 AND routing_code IS NULL', [h.id, h.code, sellerId]); });
   } catch (e) { console.error('routing code lookup failed', e); }
@@ -382,7 +416,6 @@ export async function shipmentRoutes(app: FastifyInstance) {
               o.package_length_mm, o.package_width_mm, o.package_height_mm,
               c.full_name AS customer_name, c.phone AS customer_phone, c.city AS customer_city, c.pincode AS customer_pincode,
               c.address_line_1 AS customer_address1, c.address_line_2 AS customer_address2, c.landmark AS customer_landmark, c.state AS customer_state, c.email AS customer_email,
-              c.company_name AS customer_company_name, c.alternate_phone AS customer_alternate_phone,
               w.name AS warehouse_name, w.pincode AS warehouse_pincode, w.city AS warehouse_city,
               it.quantity, it.product_names,
               ${READY_SQL} AS ready
@@ -442,7 +475,6 @@ export async function shipmentRoutes(app: FastifyInstance) {
                 o.shipping_charges_paise, o.transaction_charges_paise, o.gift_wrap_paise, o.other_charges_paise, o.discount_paise, o.total_weight_g,
                 o.package_length_mm, o.package_width_mm, o.package_height_mm,
                 c.full_name AS customer_name, c.phone AS customer_phone, c.address_line_1, c.address_line_2, c.landmark, c.city AS customer_city, c.state AS customer_state, c.pincode AS customer_pincode,
-                c.company_name AS customer_company_name, c.alternate_phone AS customer_alternate_phone,
                 w.name AS warehouse_name, w.contact_name, w.phone AS warehouse_phone, w.email AS warehouse_email, w.address_line_1 AS wh_line_1, w.address_line_2 AS wh_line_2, w.city AS wh_city, w.state AS wh_state, w.pincode AS wh_pincode,
                 sl.legal_name AS seller_name, k.gstin AS seller_gstin, k.registered_address AS seller_address,
                 (SELECT COALESCE(json_agg(json_build_object('sku', i.sku, 'name', i.name, 'hsn', i.hsn_code, 'quantity', i.quantity, 'unitPricePaise', i.unit_price_paise) ORDER BY i.created_at), '[]'::json) FROM order_items i WHERE i.order_id = o.id) AS items
@@ -475,10 +507,21 @@ export async function shipmentRoutes(app: FastifyInstance) {
   app.post('/v1/shipments/book', { preHandler: [requireSeller, requireOnboarded('ship')] }, async (request, reply) => {
     const input = bookingInput.parse(request.body); const p = principal(request); const key = request.headers['idempotency-key'];
     if (typeof key !== 'string' || key.length < 16 || key.length > 200) throw Object.assign(new Error('A 16-200 character Idempotency-Key header is required'), { statusCode: 400 });
+    let split: AssignOutcome | null = null;
     const result = await bookDetached(p, request.id, input, key).catch(async (e) => {
+      if ((e as { code?: string }).code === 'SPLIT_REQUIRED') { // this courier's rate card ships a parcel this heavy in parts: split the order, book every part with the same courier
+        const names = (await withSellerTransaction(p.sellerId, (client) => client.query<{ pname: string }>('SELECT cp.name AS pname FROM courier_providers cp WHERE cp.code=$1', [input.providerCode]))).rows[0];
+        split = await bookSplit(p, request.id, input.orderId, Number((e as { maxPartG?: number }).maxPartG), { pcode: input.providerCode, scode: input.serviceCode, pname: names?.pname ?? 'Courier' }, await loadCourierRank(p.sellerId));
+        return null;
+      }
       const lane = laneRefusalOf(e); if (lane) await rememberLaneRefusals([{ lane, reason: (e as Error).message }]);
       throw e;
     });
+    if (!result) {
+      const out = split as unknown as AssignOutcome;
+      if (!out.ok) throw Object.assign(new Error(out.error ?? 'Could not book the split parcels'), { statusCode: out.awb ? 409 : 422 });
+      return reply.code(201).send({ replay: false, split: out.split, shipment: { awb: out.awb } });
+    }
     if (!result.replay) await pushTrackingForShipment(p.sellerId, result.shipment.order_id as string, result.shipment.awb as string);
     return reply.code(result.replay ? 200 : 201).send({ ...result, shipment: publicShipment(result.shipment) });
   });

@@ -8,6 +8,7 @@ import { PLUGINS } from './couriers/aggregators/index.js';
 import { credentialsFor, isConfigured, startCredentialRefresh } from './couriers/credentials.js';
 import { LorrigoAdapter } from './couriers/lorrigo.js';
 import type { NormalizedUpdate } from './couriers/aggregators/types.js';
+import { COURIER_ACTION } from './lib/ndrCourier.js';
 
 const only = process.argv[2];
 const line = (s = '') => console.log(s);
@@ -56,17 +57,18 @@ async function main() {
 
       const ndr = await a.ndrOrders();
       const ndrAwbs = ndr.map((n) => String(n.awb ?? '')).filter(Boolean);
-      const cases = (await db.query<{ awb: string; state: string; courier_sync: string | null; ship_state: string }>(
-        `SELECT s.awb, n.state::text AS state, n.courier_sync::text AS courier_sync, s.state::text AS ship_state FROM ndr_cases n JOIN shipments s ON s.id = n.shipment_id WHERE s.awb = ANY($1::text[])`, [ndrAwbs])).rows;
+      const cases = (await db.query<{ awb: string; state: string; courier_sync: string | null; ship_state: string; action: string | null }>(
+        `SELECT s.awb, n.state::text AS state, n.courier_sync::text AS courier_sync, s.state::text AS ship_state, n.resolution_action::text AS action FROM ndr_cases n JOIN shipments s ON s.id = n.shipment_id WHERE s.awb = ANY($1::text[])`, [ndrAwbs])).rows;
       const caseBy = new Map(cases.map((c) => [c.awb, c]));
       const live = ndr.filter((n) => !n.delivered_date);
       const noCase = live.filter((n) => byAwb.has(String(n.awb)) && !caseBy.has(String(n.awb))).map((n) => String(n.awb));
       const closedHere = live.filter((n) => caseBy.get(String(n.awb))?.state === 'resolved').map((n) => String(n.awb));
-      const answeredNotThere = live.filter((n) => !n.action_taken && ['reattempt_requested', 'rto_requested'].includes(caseBy.get(String(n.awb))?.state ?? '')).map((n) => `${n.awb}(${caseBy.get(String(n.awb))?.courier_sync ?? '-'})`);
+      const answeredNotThere = live.filter((n) => { const c = caseBy.get(String(n.awb)); return !n.action_taken && !!c && ['reattempt_requested', 'rto_requested'].includes(c.state) && !!COURIER_ACTION[c.action ?? ''] && c.courier_sync !== 'manual'; }).map((n) => `${n.awb}(${caseBy.get(String(n.awb))?.courier_sync ?? '-'})`);
       line(`Lorrigo NDR list: ${ndr.length} (${live.length} not delivered, ${ndr.filter((n) => n.action_taken).length} with an action taken on Lorrigo)`);
       line(`  NDR on Lorrigo, NEXGO parcel but NO NDR case in NEXGO: ${noCase.length}${noCase.length ? `   e.g. ${sample(noCase)}` : ''}`);
       line(`  NDR on Lorrigo, NEXGO case already resolved: ${closedHere.length}${closedHere.length ? `   e.g. ${sample(closedHere)}` : ''}`);
-      line(`  Seller answered in NEXGO, Lorrigo shows no action (courier sync state in brackets): ${answeredNotThere.length}${answeredNotThere.length ? `   e.g. ${sample(answeredNotThere)}` : ''}`);
+      line(`  Seller answered in NEXGO, Lorrigo shows no action (courier sync state in brackets): ${answeredNotThere.length}${answeredNotThere.length ? `   e.g. ${sample(answeredNotThere)}
+    -> list / re-send them: node dist/ndrResend.js  (add --apply to send)` : ''}`);
 
       const rem = await a.remittances();
       const total = rem.reduce((s, r) => s + (Number(r.final_payout_amount ?? r.amount) || 0), 0);

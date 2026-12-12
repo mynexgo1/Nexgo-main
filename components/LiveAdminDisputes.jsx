@@ -35,7 +35,7 @@ export default function LiveAdminDisputes({ mobile }) {
     setBusy(true);
     try {
       const r = await apiFetch('/v1/admin/weight-disputes/sync', { method: 'POST', body: {} });
-      showToast(`Read ${r.read} courier disputes: ${r.created} new, ${r.settled} settled${r.unmatched ? `, ${r.unmatched} not matched to a NEXGO shipment` : ''}.`);
+      showToast(`Read ${r.read} courier disputes: ${r.created} new, ${r.settled} settled${r.unmatched ? `, ${r.unmatched} not matched to a NEXGO shipment` : ''}.${r.courierOnlyCount ? ` ${r.courierOnlyCount} disputes (${inr(r.courierOnlyPaise)}) cost NEXGO itself: the seller's rate card has no price for the extra weight. Raise them on the courier's dashboard.` : ''}`);
       setTick((t) => t + 1);
     } catch (e) { showToast(e instanceof ApiError ? e.message : 'Could not sync weight disputes', 'error'); } finally { setBusy(false); }
   };

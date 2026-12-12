@@ -53,7 +53,7 @@ export async function adminDisputeRoutes(app: FastifyInstance) {
   // Pull the couriers' weight disputes now (the worker also does it every WEIGHT_DISPUTE_SYNC_MINUTES).
   app.post('/v1/admin/weight-disputes/sync', { preHandler: [requirePlatformAdmin, requireAccountAdmin] }, async (request) => {
     const r = await syncWeightDisputes({ error: (o, m) => request.log.error(o, m), info: (m) => request.log.info(m) });
-    return { ...r, unmatched: r.unmatched.length, unmatchedAwbs: r.unmatched.slice(0, 50) };
+    return { ...r, unmatched: r.unmatched.length, unmatchedAwbs: r.unmatched.slice(0, 50), courierOnlyCount: r.courierOnly.count, courierOnlyPaise: r.courierOnly.paise };
   });
 
   app.get('/v1/admin/tds', { preHandler: requirePlatformAdmin }, async (request) => pageWithTotal((t, v) => db.query(t, v), 'SELECT t.*, s.legal_name AS seller_name FROM tds_entries t JOIN sellers s ON s.id = t.seller_id ORDER BY t.created_at DESC, t.id', [], pageOf(request.query)));

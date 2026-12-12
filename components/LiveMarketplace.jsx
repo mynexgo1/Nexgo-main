@@ -14,6 +14,15 @@ const PROVIDERS = {
   amazon: { api: 'amazon', name: 'Amazon.in', color: '#FF9900', blurb: 'Bring Amazon seller orders into NEXGO and ship them with your preferred courier.', urlHint: 'https://sellercentral.amazon.in (optional)', nameHint: 'e.g. amazon-in-main' },
 };
 const STATE = { connected: ['Connected', T.GREEN], disconnected: ['Awaiting authorization', T.AMBER], error: ['Needs attention', T.RED], disabled: ['Disabled', T.TEXT_MUTED] };
+// Scopes the seller's own app needs (same list NEXGO's app asks for: orders, customers, products, locations, fulfilment).
+const OWN_APP_SCOPES = 'read_orders,write_orders,read_customers,read_products,read_locations,read_fulfillments,write_fulfillments,read_merchant_managed_fulfillment_orders,write_merchant_managed_fulfillment_orders,read_assigned_fulfillment_orders,write_assigned_fulfillment_orders,read_third_party_fulfillment_orders,write_third_party_fulfillment_orders';
+const OWN_APP_STEPS = [
+  ['Open the Shopify Dev Dashboard', <>Sign in at <b>dev.shopify.com</b> with the Shopify account that <b>owns this store</b> (not a staff or collaborator login).</>],
+  ['Create an app', <>Apps &gt; <b>Create app</b>, name it e.g. <b>NEXGO connector</b>.</>],
+  ['Set its permissions', <>In the app version, paste the scopes below into <b>Access scopes</b>, leave &quot;Embed app in Shopify admin&quot; off, then <b>Release</b>.</>],
+  ['Install it on your store', <>On the app&apos;s overview, click <b>Install app</b> and choose this store.</>],
+  ['Copy the keys', <>Open the app&apos;s <b>Settings</b> and copy the <b>Client ID</b> and <b>Client secret</b> into the form here.</>],
+];
 const STEPS = [['Connect your store', 'Enter your store address and continue to the provider.'], ['Authorize access', 'NEXGO gets read access to orders through the secure provider hand-off.'], ['Orders sync automatically', 'New orders appear in Orders, ready to ship.']];
 
 export default function LiveMarketplace({ id, mobile }) {
@@ -22,6 +31,7 @@ export default function LiveMarketplace({ id, mobile }) {
   const [items, setItems] = useState(null); const [error, setError] = useState('');
   const [form, setForm] = useState({ name: '', url: '' }); const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(''); const [syncing, setSyncing] = useState('');
+  const [own, setOwn] = useState({ shop: '', clientId: '', clientSecret: '' }); const [ownOpen, setOwnOpen] = useState(false); const [ownBusy, setOwnBusy] = useState(false);
 
   const load = useCallback(() => apiFetch('/v1/channels').then((x) => { setItems(x.items || []); setError(''); }).catch((e) => { setItems([]); setError(e.status === 401 ? 'Sign in to manage marketplace connections.' : e.message || 'Connections could not be loaded.'); }), []);
   useEffect(() => { load(); }, [load]);
@@ -35,6 +45,21 @@ export default function LiveMarketplace({ id, mobile }) {
   // Full-page navigation to the API: the OAuth hand-off must leave the SPA (it redirects to Shopify and back).
   const shopifyConnect = (e) => { e.preventDefault(); const shop = form.url.trim(); // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- API route, not a Next page
     if (shop) window.location.assign(`${API_BASE}/v1/channels/shopify/install?shop=${encodeURIComponent(shop)}`); };
+
+  // Seller's own Shopify app: the keys are checked with Shopify by the API before anything is saved.
+  const ownReady = own.shop.trim() && own.clientId.trim().length >= 16 && own.clientSecret.trim().length >= 16;
+  const connectOwn = async (e) => {
+    e.preventDefault(); if (!ownReady || ownBusy) return;
+    setOwnBusy(true);
+    try {
+      const r = await apiFetch('/v1/channels/shopify/connect-keys', { method: 'POST', body: { shop: own.shop.trim(), clientId: own.clientId.trim(), clientSecret: own.clientSecret.trim() } });
+      setOwn({ shop: '', clientId: '', clientSecret: '' }); setOwnOpen(false);
+      showToast(r?.lastError ? `Store connected, with a warning: ${r.lastError}` : 'Shopify store connected with your app. Orders are being imported.', r?.lastError ? 'error' : undefined);
+      load();
+    } catch (x) { showToast(x instanceof ApiError ? x.message : 'Could not connect the store.', 'error'); }
+    finally { setOwnBusy(false); }
+  };
+  const copyScopes = () => { navigator.clipboard?.writeText(OWN_APP_SCOPES).then(() => showToast('Scopes copied.'), () => showToast('Copy failed: select the text and copy it.', 'error')); };
 
   const mine = (items || []).filter((c) => c.provider === cfg.api);
   const nameOk = form.name.trim().length >= 2; const urlOk = !form.url.trim() || /^https?:\/\/\S+$/i.test(form.url.trim());
@@ -69,8 +94,33 @@ export default function LiveMarketplace({ id, mobile }) {
             <label style={{ fontSize: 12.5, fontWeight: 650, color: T.TEXT_LABEL }}>Shopify store address <span style={{ color: T.RED }}>*</span><input style={{ ...FIELD, width: '100%', height: 42, marginTop: 6 }} value={form.url} onChange={(e) => setForm({ ...form, url: e.target.value })} placeholder="your-store.myshopify.com" /></label>
             <Btn primary type="submit" disabled={!form.url.trim()} style={{ height: 42 }}>Connect with Shopify</Btn>
           </div>
-          <small style={{ display: 'block', marginTop: 10, color: T.TEXT_MUTED }}>You will approve access on Shopify. NEXGO never sees your Shopify password, and you can disconnect at any time.</small>
+          <small style={{ display: 'block', marginTop: 10, color: T.TEXT_MUTED }}>You will approve access on Shopify. NEXGO never sees your Shopify password, and you can disconnect at any time. If Shopify says &quot;The installation link for this app is invalid&quot;, this one-click option is not open to your store yet: use &quot;Connect with your own app keys&quot; below instead. To reconnect a store, remove it from the list first, then connect it again.</small>
         </form>
+      )}
+
+      {cfg.api === 'shopify' && (
+        <section style={{ ...CARD, padding: 18, marginBottom: 14 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span><b style={{ color: T.TEXT, fontSize: 15 }}>Or connect with your own app keys</b><small style={{ display: 'block', marginTop: 3, color: T.TEXT_MUTED, fontSize: 12.5 }}>Use this if Shopify says &quot;The installation link for this app is invalid&quot;. You create a small app in your own Shopify account and paste its keys here.</small></span>
+            <Btn onClick={() => setOwnOpen((v) => !v)}>{ownOpen ? 'Hide' : 'Show steps'}</Btn>
+          </div>
+          {ownOpen && <>
+            <ol style={{ margin: '14px 0 0', paddingLeft: 20, color: T.TEXT_SECONDARY, fontSize: 13, lineHeight: 1.6 }}>
+              {OWN_APP_STEPS.map(([t, d]) => <li key={t} style={{ marginBottom: 6 }}><b style={{ color: T.TEXT }}>{t}.</b> {d}</li>)}
+            </ol>
+            <div style={{ marginTop: 6, padding: 10, borderRadius: 8, background: T.SURFACE_SOFT, border: `1px solid ${T.BORDER}`, display: 'flex', gap: 10, alignItems: 'flex-start' }}>
+              <code style={{ flex: 1, fontSize: 11.5, wordBreak: 'break-all', color: T.TEXT_SECONDARY }}>{OWN_APP_SCOPES}</code>
+              <Btn onClick={copyScopes}>Copy</Btn>
+            </div>
+            <form onSubmit={connectOwn} style={{ marginTop: 14, display: 'grid', gridTemplateColumns: mobile ? '1fr' : '1fr 1fr 1fr auto', gap: 12, alignItems: 'end' }}>
+              <label style={{ fontSize: 12.5, fontWeight: 650, color: T.TEXT_LABEL }}>Store address <span style={{ color: T.RED }}>*</span><input style={{ ...FIELD, width: '100%', height: 42, marginTop: 6 }} value={own.shop} onChange={(e) => setOwn({ ...own, shop: e.target.value })} placeholder="your-store.myshopify.com" autoComplete="off" /></label>
+              <label style={{ fontSize: 12.5, fontWeight: 650, color: T.TEXT_LABEL }}>Client ID <span style={{ color: T.RED }}>*</span><input style={{ ...FIELD, width: '100%', height: 42, marginTop: 6 }} value={own.clientId} onChange={(e) => setOwn({ ...own, clientId: e.target.value })} autoComplete="off" spellCheck={false} /></label>
+              <label style={{ fontSize: 12.5, fontWeight: 650, color: T.TEXT_LABEL }}>Client secret <span style={{ color: T.RED }}>*</span><input type="password" style={{ ...FIELD, width: '100%', height: 42, marginTop: 6 }} value={own.clientSecret} onChange={(e) => setOwn({ ...own, clientSecret: e.target.value })} autoComplete="new-password" spellCheck={false} /></label>
+              <Btn primary type="submit" disabled={!ownReady || ownBusy} style={{ height: 42 }}>{ownBusy ? 'Checking with Shopify…' : 'Connect store'}</Btn>
+            </form>
+            <small style={{ display: 'block', marginTop: 10, color: T.TEXT_MUTED }}>NEXGO checks the keys with Shopify before saving them, and stores them encrypted. Removing the store here, or uninstalling the app in Shopify, ends the connection.</small>
+          </>}
+        </section>
       )}
 
       {cfg.api !== 'shopify' && <form onSubmit={connect} style={{ ...CARD, padding: 18, marginBottom: 14 }}>

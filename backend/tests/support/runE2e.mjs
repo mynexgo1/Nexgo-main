@@ -27,8 +27,8 @@ const SUITES = {
   readiness: { env: LORRIGO }, orders: { env: LORRIGO }, concurrency: { env: LORRIGO }, reconcile: { env: { ...LORRIGO, RECONCILE_AFTER_SECONDS: '2', BOOKING_STALE_SECONDS: '10', BOOKING_RELEASE_SECONDS: '10', BOOKING_REVIEW_SECONDS: '45' } }, heartbeat: { env: { ...LORRIGO, QUEUES_IN_API: 'false', RECONCILE_AFTER_SECONDS: '2', BOOKING_STALE_SECONDS: '10' } }, tenancy: { env: { ...LORRIGO, TRUST_PROXY: 'true', STORAGE_ENABLED: 'true', AWS_ENDPOINT_URL_S3: 'http://127.0.0.1:9', AWS_REGION: 'auto', AWS_ACCESS_KEY_ID: 'x', AWS_SECRET_ACCESS_KEY: 'x' } },
   speed: { env: LORRIGO }, cancel: { env: LORRIGO }, actions: { env: LORRIGO }, tracking: { env: LORRIGO }, notifications: { env: LORRIGO }, webhooks: { env: { ...LORRIGO, ...SHIPROCKET } },
   shiprocket: { env: SHIPROCKET }, failover: { env: { ...LORRIGO, ...SHIPROCKET } },
-  weight: { env: { ...LORRIGO, WEIGHT_DISPUTE_SYNC_MINUTES: '0' } },
-  shopify: { env: { SHOPIFY_CLIENT_ID: 'new-app-id', SHOPIFY_CLIENT_SECRET: 'new-app-secret-0123456789', SHOPIFY_PREVIOUS_CLIENT_ID: 'old-app-id', SHOPIFY_PREVIOUS_CLIENT_SECRET: 'old-app-secret-0123456789', SHOPIFY_TEST_BASE: 'http://127.0.0.1:4566' } }, cod: { env: LORRIGO }, metrics: { env: LORRIGO }, manifests: { env: LORRIGO }, 'states-otp': { env: LORRIGO }, lazy: { env: LORRIGO }, adminLists: { env: LORRIGO, after: 'lazy' }, limits: { env: LORRIGO }, platform: { env: LORRIGO, after: 'cancel' },
+  weight: { env: { ...LORRIGO, WEIGHT_DISPUTE_SYNC_MINUTES: '0' } }, schedules: { env: LORRIGO },
+  shopify: { env: { SHOPIFY_CLIENT_ID: 'new-app-id', SHOPIFY_CLIENT_SECRET: 'new-app-secret-0123456789', SHOPIFY_PREVIOUS_CLIENT_ID: 'old-app-id', SHOPIFY_PREVIOUS_CLIENT_SECRET: 'old-app-secret-0123456789', SHOPIFY_TEST_BASE: 'http://127.0.0.1:4566' } }, cod: { env: LORRIGO }, metrics: { env: LORRIGO }, manifests: { env: LORRIGO }, 'states-otp': { env: LORRIGO }, lazy: { env: LORRIGO }, adminLists: { env: LORRIGO, after: 'lazy' }, limits: { env: LORRIGO }, bulkspeed: { env: LORRIGO }, 'bulkspeed-sr': { file: 'bulkspeed', env: { ...SHIPROCKET, BULK_AGGREGATOR: 'shiprocket' } }, 'bulkspeed-lorrigo-limited': { file: 'bulkspeed', env: { ...LORRIGO, BULK_LORRIGO_PER_SECOND: '15', BULK_ORDERS: '300', BULK_LATENCY_MS: '500' } }, platform: { env: LORRIGO, after: 'cancel' },
 };
 const BASE = {
   NODE_ENV: 'development', PORT: '4011', FRONTEND_ORIGIN: 'http://localhost:3021', COOKIE_SECURE: 'false',
@@ -67,10 +67,11 @@ console.log(`migrations on an empty database: ${(migrated.stdout.match(/Applied/
 const wanted = process.argv.slice(2).filter((a) => SUITES[a]); const names = wanted.length ? wanted : Object.keys(SUITES);
 let bad = 0;
 for (const name of names) {
-  const suite = SUITES[name]; const file = join(backend, 'tests', 'e2e', `${name}.mjs`);
+  const suite = SUITES[name]; const file = join(backend, 'tests', 'e2e', `${suite.file ?? name}.mjs`);
   const dbName = suite.after ? `nxe2e_${suite.after}`.toLowerCase().replace(/-/g, '_') : `nxe2e_${name}`.toLowerCase().replace(/-/g, '_');
   const url = `${SERVER}/${dbName}`;
-  const env = { ...BASE, ...suite.env, DATABASE_URL: url, E2E_DATABASE_URL: url };
+  // E2E_EXTRA_ENV='{"DB_POOL_MAX":"48"}' tries a setting without editing this file (benchmarks).
+  const env = { ...BASE, ...suite.env, ...(process.env.E2E_EXTRA_ENV ? JSON.parse(process.env.E2E_EXTRA_ENV) : {}), DATABASE_URL: url, E2E_DATABASE_URL: url };
   let api; const t0 = Date.now();
   try {
     if (!suite.after) { await dropDb(dbName); await admin(`CREATE DATABASE ${dbName} TEMPLATE ${TEMPLATE}`); }
@@ -80,6 +81,7 @@ for (const name of names) {
     const crashed = run.status !== 0 && !fail.length; const ok = pass > 0 && !fail.length && !crashed;
     if (!ok) bad += 1;
     console.log(`${ok ? 'ok  ' : 'BAD '} ${name.padEnd(14)} ${pass} passed, ${fail.length} failed${crashed ? `, CRASHED (${run.status ?? run.error?.code})` : ''}  ${Math.round((Date.now() - t0) / 1000)}s`);
+    for (const l of text.split('\n').filter((x) => x.startsWith('METRIC '))) console.log('       ' + l);
     if (!ok) console.log(text.split('\n').filter((l) => l.startsWith('FAIL ')).slice(0, 12).map((l) => '       ' + l.slice(0, 1600)).join('\n') || ('       ' + text.trim().slice(-900)));
   } catch (e) { bad += 1; console.log(`BAD  ${name.padEnd(14)} ${String(e.message).slice(0, 700)}`); }
   finally { await stop(api); }

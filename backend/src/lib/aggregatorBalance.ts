@@ -4,6 +4,7 @@ import { sendMail } from './mailer.js';
 import { allPlugins, isConfigured } from '../couriers/credentials.js';
 import { aggregatorAdapter } from '../couriers/registry.js';
 import { refusingAggregators } from './aggregatorRefusals.js';
+import { inBackground } from '../couriers/aggregatorLimiter.js';
 
 /**
  * The platform's prepaid wallet with each courier aggregator pays for EVERY booking of EVERY seller. Its balance is shown to admins (with a warning when it is
@@ -102,7 +103,7 @@ export async function allBookingPaused(): Promise<boolean> {
 
 /** For the worker: say it loudly in the logs while an aggregator refuses or its balance is low, and e-mail the admins. */
 export async function logLowBalances(log: (m: string) => void): Promise<void> {
-  for (const b of await aggregatorBalances(true).catch(() => [])) {
+  for (const b of await inBackground(() => aggregatorBalances(true)).catch(() => [])) { // the worker's check waits behind bookings
     if (b.status === 'refusing') log(`${b.label} is REFUSING bookings (balance ${b.balance}): every seller's orders are on hold until it accepts again (top up or raise the limit).`);
     else if (b.status === 'low') log(`${b.label} balance is low (${b.balance}, warning below ${config.AGGREGATOR_LOW_BALANCE}): bookings still go through, top it up soon.`);
     await alertAdmins(b);

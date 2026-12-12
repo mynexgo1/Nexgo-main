@@ -83,7 +83,7 @@ T('Decisions: pickups waiting now 2', (await dash()).queue.pickup.pending === 2)
 const dec = async (tag, state, extra = '') => {
   const orderId = await mk(tag);
   const sh = await db.query(`INSERT INTO shipments (seller_id,order_id,provider_id,service_id,awb,provider_shipment_id,chargeable_weight_g,shipping_charge_paise,quote_snapshot,idempotency_key,destination_pincode,destination_city,state,booked_at,created_at,delivered_at,promised_delivery_at)
-    VALUES ($1,$2,$3,$4,$5,$6,500,10000,'{"zone":"within_city"}',$7,'400002','Mumbai',$8::shipment_state, now() - interval '3 days', now() - interval '3 days', ${state === 'delivered' ? "now() - interval '1 hour'" : 'NULL'}, now() + interval '2 days') RETURNING id`, [sellerId, orderId, prov.pid, prov.sid, `AC${stamp}${tag}`, 'ps-' + tag, `act-key-${stamp}${tag}-padding-padding`, state]);
+    VALUES ($1,$2,$3,$4,$5,$6,500,10000,'{"zone":"within_city"}',$7,'400002','Mumbai',$8::shipment_state, now() - interval '3 days', now() - interval '3 days', ${state === 'delivered' ? "GREATEST(now() - interval '1 hour', (date_trunc('day', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata') + interval '1 second')" : 'NULL'}, now() + interval '2 days') RETURNING id`, [sellerId, orderId, prov.pid, prov.sid, `AC${stamp}${tag}`, 'ps-' + tag, `act-key-${stamp}${tag}-padding-padding`, state]);
   await db.query("UPDATE orders SET state = 'booked' WHERE id = $1", [orderId]);
   await db.query("INSERT INTO wallet_entries (seller_id,entry_type,amount_paise,reference_type,reference_id,idempotency_key,description) VALUES ($1,'debit',10000,'shipment',$2,$3,'Shipping charge')", [sellerId, sh.rows[0].id, 'act-debit-' + sh.rows[0].id]);
   void extra; return { orderId, shipmentId: sh.rows[0].id };
