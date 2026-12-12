@@ -2,7 +2,7 @@
 
 import { assignInBatches } from '@/lib/assignBatches';
 import { applyAssignmentResults, bookingSentence, summarizeBulk } from '@/lib/bulkOutcome';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { apiFetch, ApiError, isFundsMessage } from '@/lib/api';
 import { useClientPages } from '@/lib/useClientPages';
@@ -219,6 +219,52 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
   const { nav, showToast } = useAppState();
   const inputRef = useRef(null);
   const [orders, setOrders] = useState([]);
+
+  // Inline editing state for failed orders
+  const [editingOrder, setEditingOrder] = useState(null);
+  const [editError, setEditError] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editForm, setEditForm] = useState({
+    customerName: '',
+    phone: '',
+    alternatePhone: '',
+    address: '',
+    address2: '',
+    landmark: '',
+    city: '',
+    state: '',
+    pincode: '',
+    weight: '',
+    length: '',
+    width: '',
+    height: '',
+    paymentMode: 'prepaid',
+    codAmount: ''
+  });
+
+  // Load order data into edit form
+  const loadOrderForEdit = useCallback((order) => {
+    setEditError('');
+    setEditingOrder(order);
+    setEditForm({
+      customerName: order.customerName || '',
+      phone: order.phone || '',
+      alternatePhone: order.alternatePhone || '',
+      address: order.address || '',
+      address2: order.address2 || '',
+      landmark: order.landmark || '',
+      city: order.city || '',
+      state: order.state || '',
+      pincode: order.pincode || '',
+      weight: order.items[0]?.weight || '',
+      length: order.length || '',
+      width: order.width || '',
+      height: order.height || '',
+      paymentMode: order.paymentMode,
+      codAmount: order.codAmount || ''
+    });
+  }, []);
+
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState('');
   // What happens to the orders after they are created: assign by the seller's priority list, leave them in Track > Ready to ship, or one chosen courier.
@@ -364,7 +410,120 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
     const fundsStop = next.find((o) => isFundsMessage(o.failure));
     if (fundsStop) showToast(fundsStop.failure, 'error', 8000); // debit limit reached or wallet empty: said plainly and left on screen longer
     else if (failed) showToast(`${failed} order${failed === 1 ? '' : 's'} not saved. Download “Orders to fix”, correct the cells and upload that file.`, 'error');
+    return next; // callers (the one-click edit-save) read the outcome straight from here, no waiting for a re-render
   };
+
+  // One-click save of a corrected failed order: apply the edits, re-validate the
+  // whole order (phone, pincode, parcel weight from the items, COD value), then
+  // create it right away - the seller should not have to find a separate
+  // "Create orders" button afterwards. If anything still fails the modal stays
+  // open with the reason on screen. This creates the single order directly (the
+  // same payload the bulk path sends) instead of going through createOrders,
+  // whose early returns (e.g. "one courier" mode with no courier picked) would
+  // silently do nothing and leave the seller staring at a generic message.
+  const saveEditOrder = useCallback(async () => {
+    if (!editingOrder || !editingOrder.orderNumber || savingEdit) return;
+    setEditError('');
+    const current = orders.find((o) => o.orderNumber === editingOrder.orderNumber);
+    if (!current) return; // Safety check: order not found in current state
+    const base = { ...current, ...editForm };
+    // The parcel weight that is sent is the first item's weight: put the edited value there too.
+    const items = (base.items || []).map((item, i) => (i === 0 ? { ...item, weight: Number(editForm.weight) || 0 } : item));
+    const fixed = validate({ ...base, items, warehouseId: current.warehouseId, whCode: current.whCode, warehouseCode: current.warehouseCode });
+    if (fixed.errors.length) { setEditError(fixed.errors.join(' · ')); return; }
+    setSavingEdit(true);
+    try {
+      const res = await apiFetchPatient('/v1/orders/bulk', {
+        method: 'POST',
+        body: {
+          orders: [{
+            warehouseId: fixed.warehouseId, orderNumber: fixed.orderNumber, orderFlow: 'forward', channel: 'bulk_upload', notes: 'Created from bulk order upload (edited)',
+            paymentMode: fixed.paymentMode, codAmountPaise: fixed.codAmountPaise,
+            customer: { fullName: fixed.customerName, companyName: fixed.companyName || undefined, email: fixed.email || undefined, phone: fixed.phone, alternatePhone: fixed.alternatePhone || undefined, addressLine1: fixed.address, addressLine2: fixed.address2 || undefined, landmark: fixed.landmark || undefined, city: fixed.city, state: fixed.state, pincode: fixed.pincode },
+            items: fixed.items.map((i) => ({ productId: i.productId, sku: i.sku, name: i.name, hsnCode: i.hsn || undefined, quantity: i.quantity, unitPricePaise: i.pricePaise, weightG: Math.round(i.weight) })),
+            package: { weightG: fixed.weightG, ...(fixed.dims ? { lengthMm: fixed.dims[0], widthMm: fixed.dims[1], heightMm: fixed.dims[2] } : {}) },
+          }],
+        },
+      });
+      const r = (res.results || []).find((x) => x.index === 0);
+      if (!r || !r.ok) {
+        const reason = r?.error || 'This order could not be created.';
+        setOrders((prev) => prev.map((o) => (o.orderNumber === editingOrder.orderNumber ? { ...fixed, created: false, failure: reason, retry: false } : o)));
+        setEditError(reason);
+        return;
+      }
+      // Created (or already existed under this number): update the order with proper outcome state.
+      // We must clear all error/failure state and set created=true so the order moves out of "Not saved".
+      setOrders((prev) => {
+        const idx = prev.findIndex((o) => o.orderNumber === editingOrder.orderNumber);
+        if (idx === -1) return prev; // Order no longer exists in state
+        const updated = {
+          ...prev[idx],
+          orderNumber: fixed.orderNumber,
+          customerName: fixed.customerName,
+          phone: fixed.phone,
+          alternatePhone: fixed.alternatePhone || '',
+          address: fixed.address,
+          address2: fixed.address2 || '',
+          landmark: fixed.landmark || '',
+          city: fixed.city,
+          state: fixed.state,
+          pincode: fixed.pincode,
+          paymentMode: fixed.paymentMode,
+          codAmountPaise: fixed.codAmountPaise,
+          weightG: fixed.weightG,
+          dims: fixed.dims,
+          items: fixed.items,
+          created: true,
+          orderId: r.id,
+          existing: !!r.existing,
+          failure: undefined,
+          retry: false,
+          errors: [],
+          unassigned: undefined,
+          queued: undefined,
+          awb: undefined
+        };
+        const next = [...prev];
+        next[idx] = updated;
+        return next;
+      });
+      setEditingOrder(null); setEditError('');
+      showToast(r.existing ? 'This order number already exists in NEXGO (already created).' : 'Order created. Find it in Track > Ready to ship.');
+    } catch (e) {
+      const reason = e instanceof ApiError ? e.message : 'This order could not be created. Please try again.';
+      setOrders((prev) => {
+        const idx = prev.findIndex((o) => o.orderNumber === editingOrder.orderNumber);
+        if (idx === -1) return prev;
+        const current = prev[idx];
+        const next = [...prev];
+        next[idx] = {
+          ...current,
+          orderNumber: fixed.orderNumber,
+          customerName: editForm.customerName,
+          phone: editForm.phone,
+          alternatePhone: editForm.alternatePhone || '',
+          address: editForm.address,
+          address2: editForm.address2 || '',
+          landmark: editForm.landmark || '',
+          city: editForm.city,
+          state: editForm.state,
+          pincode: editForm.pincode,
+          weightG: fixed.weightG,
+          dims: fixed.dims,
+          items: fixed.items,
+          created: false,
+          failure: reason,
+          retry: true,
+          errors: []
+        };
+        return next;
+      });
+      setEditError(reason);
+    } finally {
+      setSavingEdit(false);
+    }
+  }, [editingOrder, editForm, savingEdit, orders]); // eslint-disable-line react-hooks/exhaustive-deps -- apiFetchPatient/showToast are stable helpers
 
   const onDrop = (e) => { e.preventDefault(); setDragging(false); importFile(e.dataTransfer.files?.[0]); };
   const failedCount = orders.filter((o) => isFailed(o) && !o.retry).length; const noCourier = orders.filter(needsCourier); const savedCount = orders.filter((o) => o.created).length; const alreadyCount = orders.filter((o) => o.existing).length;
@@ -404,7 +563,7 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
           <SummaryCard label="Not saved (fix the sheet)" value={failedCount + validOrders.length} tone="#EF4444" icon="×" />
         </div>
 
-        {!!orders.length && validOrders.length > 0 && !creating && !loading && <div style={{ marginTop: 14, padding: '10px 13px', borderRadius: 9, background: `${T.GREEN}12`, color: T.TEXT, fontSize: 13, lineHeight: 1.5 }}><b>{validOrders.length} order{validOrders.length === 1 ? ' was' : 's were'} not created.</b> Click “Create {validOrders.length} order{validOrders.length === 1 ? '' : 's'}” to try again.</div>}
+        {!!orders.length && validOrders.length > 0 && !creating && !loading && <div style={{ marginTop: 14, padding: '10px 13px', borderRadius: 9, background: `${T.GREEN}12`, color: T.TEXT, fontSize: 13, lineHeight: 1.5 }}><b>{validOrders.length} order{validOrders.length === 1 ? ' was' : 's were'} not created.</b> Orders with problems have an <b>Edit</b> button — fixing there saves and creates the order in one step. Or click “Create {validOrders.length} order{validOrders.length === 1 ? '' : 's'}” above to try again.</div>}
         {(result?.queued || 0) > 0 && <div role="status" style={{ marginTop: 12, padding: '10px 13px', borderRadius: 9, background: '#FFF7E0', border: '1px solid #E0B24A', color: '#6B4A00', fontSize: 12.5, lineHeight: 1.6 }}><b>{result.queued} order{result.queued === 1 ? ' is' : 's are'} saved but NOT booked yet.</b> Courier booking is paused or still running. They stay in the queue and book automatically; you do not need to upload again. {result.booked} of {result.created} created order{result.created === 1 ? ' is' : 's are'} booked so far. Check Track for the AWBs.</div>}
         {failedCount > 0 && <div style={{ marginTop: 12, padding: '10px 13px', borderRadius: 9, background: `${T.RED}0D`, fontSize: 12.5, lineHeight: 1.6 }}><b style={{ color: T.RED }}>Why {failedCount} order{failedCount === 1 ? ' was' : 's were'} not saved</b>{reasons.map(([text, n]) => <div key={text} style={{ color: T.TEXT_SECONDARY }}><b style={{ color: T.TEXT }}>{n}</b> × {text}</div>)}</div>}
         {noCourier.length > 0 && <div role="status" style={{ marginTop: 12, padding: '10px 13px', borderRadius: 9, background: '#FFF7E0', border: '1px solid #E0B24A', color: '#6B4A00', fontSize: 12.5, lineHeight: 1.6 }}><b>{noCourier.length} order{noCourier.length === 1 ? ' is' : 's are'} saved but no courier took {noCourier.length === 1 ? 'it' : 'them'}.</b> Do not upload {noCourier.length === 1 ? 'it' : 'them'} again: assign a courier in Track &gt; Ready to ship.{[...noCourier.reduce((m, o) => { const k = o.failure.replace('Order saved, but no courier yet: ', ''); return m.set(k, (m.get(k) || 0) + 1); }, new Map())].sort((x, y) => y[1] - x[1]).slice(0, 4).map(([text, n]) => <div key={text}><b>{n}</b> × {text}</div>)}</div>}
@@ -483,13 +642,81 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
                       {o.created && !o.unassigned && !bad && <div style={{ marginTop: 3, color: o.awb ? T.GREEN : o.queued ? '#8A5A00' : T.TEXT_MUTED, fontSize: 11.5 }}>{o.awb ? `Booked · ${o.courier} · ${o.awb}` : o.queued ? 'Saved · waiting for courier booking (books automatically)' : 'In Track > Ready to ship'}</div>}
                     </div>
                   </div>
-                  {bad && <div style={{ marginTop: 10, padding: '9px 11px', borderRadius: 9, background: `${T.RED}0D`, color: T.RED, fontSize: 12.5, lineHeight: 1.5 }}>{o.failure || o.errors.join(' · ')}</div>}
+                  {bad && <><div style={{ marginTop: 10, padding: '9px 11px', borderRadius: 9, background: `${T.RED}0D`, color: T.RED, fontSize: 12.5, lineHeight: 1.5 }}>{o.failure || o.errors.join(' · ')}</div><button onClick={() => loadOrderForEdit(o)} style={{ marginTop: 8, padding: '6px 12px', borderRadius: 6, border: '1px solid var(--nx-border)', background: 'var(--nx-surface)', color: T.ACCENT, fontSize: 12, cursor: 'pointer' }}>Edit</button></>}
                 </div>
               );
             })}
           </div>
           <div style={{ ...CARD, marginTop: 10 }}><Pagination {...pager} noun="orders" /></div>
         </>
+      )}
+      {editingOrder && (
+        <div style={{
+          position: 'fixed', inset: 0, zIndex: 100,
+          background: 'rgba(0,0,0,0.5)', display: 'flex',
+          alignItems: 'center', justifyContent: 'center', padding: 20
+        }}>
+          <div style={{
+            background: 'var(--nx-surface)', border: '1px solid var(--nx-border)', borderRadius: 12,
+            width: 'min(480px, 100%)', height: 'min(90vh, 640px)', display: 'flex', flexDirection: 'column', overflow: 'hidden'
+          }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '16px 20px', borderBottom: '1px solid var(--nx-border)', flexShrink: 0 }}>
+              <h3 style={{ margin: 0, color: 'var(--nx-text)', fontSize: 16 }}>Edit Order: {editingOrder.orderNumber}</h3>
+              <button onClick={() => { if (!savingEdit) { setEditingOrder(null); setEditError(''); } }} style={{ border: 0, background: 'transparent', color: 'var(--nx-text-muted)', fontSize: 20, cursor: 'pointer' }}>×</button>
+            </div>
+            <div style={{ padding: '16px 20px', overflowY: 'auto', flex: 1, minHeight: 0 }}>
+            {editError && <div role="alert" style={{ marginBottom: 12, padding: '9px 11px', borderRadius: 9, background: `${T.RED}0D`, color: T.RED, fontSize: 12.5, lineHeight: 1.5 }}>{editError}</div>}
+            <div style={{ display: 'grid', gap: 10 }}>
+              <div><label style={{ fontSize: 12, color: 'var(--nx-text-muted)' }}>Customer Name *</label>
+                <input style={{ width: '100%', padding: '8px', border: '1px solid var(--nx-border)', borderRadius: 6 }} value={editForm.customerName} onChange={(e) => setEditForm({...editForm, customerName: e.target.value})} /></div>
+              <div><label style={{ fontSize: 12, color: 'var(--nx-text-muted)' }}>Phone *</label>
+                <input style={{ width: '100%', padding: '8px', border: '1px solid var(--nx-border)', borderRadius: 6 }} value={editForm.phone} onChange={(e) => setEditForm({...editForm, phone: e.target.value})} /></div>
+              <div><label style={{ fontSize: 12, color: 'var(--nx-text-muted)' }}>Alternate Phone</label>
+                <input style={{ width: '100%', padding: '8px', border: '1px solid var(--nx-border)', borderRadius: 6 }} value={editForm.alternatePhone} onChange={(e) => setEditForm({...editForm, alternatePhone: e.target.value})} /></div>
+              <div><label style={{ fontSize: 12, color: 'var(--nx-text-muted)' }}>Address Line 1 *</label>
+                <input style={{ width: '100%', padding: '8px', border: '1px solid var(--nx-border)', borderRadius: 6 }} value={editForm.address} onChange={(e) => setEditForm({...editForm, address: e.target.value})} /></div>
+              <div><label style={{ fontSize: 12, color: 'var(--nx-text-muted)' }}>Address Line 2 / Area</label>
+                <input style={{ width: '100%', padding: '8px', border: '1px solid var(--nx-border)', borderRadius: 6 }} value={editForm.address2} onChange={(e) => setEditForm({...editForm, address2: e.target.value})} /></div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <div><label style={{ fontSize: 12, color: 'var(--nx-text-muted)' }}>Pincode *</label>
+                  <input style={{ width: '100%', padding: '8px', border: '1px solid var(--nx-border)', borderRadius: 6 }} value={editForm.pincode} onChange={(e) => setEditForm({...editForm, pincode: e.target.value})} maxLength={6} /></div>
+                <div><label style={{ fontSize: 12, color: 'var(--nx-text-muted)' }}>City *</label>
+                  <input style={{ width: '100%', padding: '8px', border: '1px solid var(--nx-border)', borderRadius: 6 }} value={editForm.city} onChange={(e) => setEditForm({...editForm, city: e.target.value})} /></div>
+              </div>
+              <div><label style={{ fontSize: 12, color: 'var(--nx-text-muted)' }}>State *</label>
+                <input style={{ width: '100%', padding: '8px', border: '1px solid var(--nx-border)', borderRadius: 6 }} value={editForm.state} onChange={(e) => setEditForm({...editForm, state: e.target.value})} /></div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <div><label style={{ fontSize: 12, color: 'var(--nx-text-muted)' }}>Landmark</label>
+                  <input style={{ width: '100%', padding: '8px', border: '1px solid var(--nx-border)', borderRadius: 6 }} value={editForm.landmark} onChange={(e) => setEditForm({...editForm, landmark: e.target.value})} /></div>
+                <div><label style={{ fontSize: 12, color: 'var(--nx-text-muted)' }}>Payment Mode</label>
+                  <select style={{ width: '100%', padding: '8px', border: '1px solid var(--nx-border)', borderRadius: 6 }} value={editForm.paymentMode} onChange={(e) => setEditForm({...editForm, paymentMode: e.target.value, codAmount: ''})}>
+                    <option value="prepaid">Prepaid</option>
+                    <option value="cod">COD</option>
+                  </select>
+                </div>
+              </div>
+              {editForm.paymentMode === 'cod' && <div><label style={{ fontSize: 12, color: 'var(--nx-text-muted)' }}>COD Amount (₹)</label>
+                <input style={{ width: '100%', padding: '8px', border: '1px solid var(--nx-border)', borderRadius: 6 }} type="number" value={editForm.codAmount} onChange={(e) => setEditForm({...editForm, codAmount: e.target.value})} /></div>}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <div><label style={{ fontSize: 12, color: 'var(--nx-text-muted)' }}>Weight (g) *</label>
+                  <input style={{ width: '100%', padding: '8px', border: '1px solid var(--nx-border)', borderRadius: 6 }} type="number" value={editForm.weight} onChange={(e) => setEditForm({...editForm, weight: e.target.value})} /></div>
+                <div><label style={{ fontSize: 12, color: 'var(--nx-text-muted)' }}>Length (cm) *</label>
+                  <input style={{ width: '100%', padding: '8px', border: '1px solid var(--nx-border)', borderRadius: 6 }} type="number" value={editForm.length} onChange={(e) => setEditForm({...editForm, length: e.target.value})} /></div>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <div><label style={{ fontSize: 12, color: 'var(--nx-text-muted)' }}>Width (cm) *</label>
+                  <input style={{ width: '100%', padding: '8px', border: '1px solid var(--nx-border)', borderRadius: 6 }} type="number" value={editForm.width} onChange={(e) => setEditForm({...editForm, width: e.target.value})} /></div>
+                <div><label style={{ fontSize: 12, color: 'var(--nx-text-muted)' }}>Height (cm) *</label>
+                  <input style={{ width: '100%', padding: '8px', border: '1px solid var(--nx-border)', borderRadius: 6 }} type="number" value={editForm.height} onChange={(e) => setEditForm({...editForm, height: e.target.value})} /></div>
+              </div>
+            </div>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 10, padding: '14px 20px', borderTop: '1px solid var(--nx-border)', flexShrink: 0 }}>
+              <button onClick={() => { setEditingOrder(null); setEditError(''); }} disabled={savingEdit} style={{ padding: '8px 16px', border: '1px solid var(--nx-border)', borderRadius: 6, background: 'var(--nx-surface)', color: 'var(--nx-text)', cursor: savingEdit ? 'not-allowed' : 'pointer' }}>Cancel</button>
+              <button onClick={saveEditOrder} disabled={savingEdit} style={{ padding: '8px 16px', border: '0', borderRadius: 6, background: 'var(--nx-brand-grad)', color: '#fff', cursor: savingEdit ? 'not-allowed' : 'pointer', opacity: savingEdit ? 0.65 : 1, display: 'inline-flex', alignItems: 'center', gap: 8 }}>{savingEdit ? <><Spinner size={13} />Saving…</> : 'Save & Create Order'}</button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
