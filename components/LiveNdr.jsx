@@ -28,13 +28,13 @@ function Btn({ children, onClick, primary, danger, disabled, small }) {
   return <button type="button" disabled={disabled} onClick={onClick} style={{ height: small ? 32 : 38, padding: `0 ${small ? 12 : 16}px`, borderRadius: 8, border: `1px solid ${primary ? '#3877fc' : danger ? T.RED : T.BORDER}`, background: primary ? '#3877fc' : danger ? T.RED : T.SURFACE, color: primary || danger ? '#fff' : T.TEXT, fontWeight: 700, fontSize: small ? 12.5 : 13.5, cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.55 : 1 }}>{children}</button>;
 }
 
-// What the courier was told about the seller's answer. Saved here and confirmed by the courier are different things.
-const syncText = (c) => (c?.status === 'sent' ? 'Saved and sent to the courier.' : c?.status === 'manual' ? `Saved here, but the courier was NOT told: ${c.message || 'give this instruction in the courier\'s own portal.'}` : c?.status === 'failed' ? `Saved here. The courier could not be told yet (${c.message || 'no answer'}); it is retried automatically, or press Retry.` : 'Saved.');
+// The seller only needs to know the answer was saved; whether the courier was told is shown on the row (and retried there).
+const DONE = { reattempt: 'Reattempt successfully submitted', delivery_rescheduled: 'Reattempt successfully submitted', address_update: 'Address update successfully submitted', rto: 'RTO request successfully submitted', customer_contact: 'Saved', cancelled: 'Saved' };
 const SYNC = { sent: ['Courier informed', T.GREEN], pending: ['Sending to courier…', '#B45309'], sending: ['Sending to courier…', '#B45309'], failed: ['Courier not told yet: retrying', '#B23A2B'], manual: ['Tell the courier in its portal', '#B23A2B'] };
 function CourierSync({ row, onDone }) {
   const { showToast } = useAppState(); const [busy, setBusy] = useState(false);
   const s = SYNC[row.courier_sync]; if (!s) return null;
-  const retry = async () => { setBusy(true); try { const r = await apiFetch(`/v1/ndr/cases/${row.id}/courier-retry`, { method: 'POST', body: {} }); showToast(syncText(r.courier), r.courier?.status === 'sent' ? 'success' : 'error'); onDone(); } catch (e) { showToast(e.message || 'Could not retry', 'error'); } finally { setBusy(false); } };
+  const retry = async () => { setBusy(true); try { const r = await apiFetch(`/v1/ndr/cases/${row.id}/courier-retry`, { method: 'POST', body: {} }); showToast(r.courier?.status === 'sent' ? 'Sent to the courier' : 'Saved. The courier is retried automatically.', r.courier?.status === 'sent' ? 'success' : 'error'); onDone(); } catch (e) { showToast(e.message || 'Could not retry', 'error'); } finally { setBusy(false); } };
   return <small title={row.courier_sync_error || ''} style={{ display: 'block', marginTop: 4, color: s[1], fontSize: 11, fontWeight: 700 }}>{s[0]}{(row.courier_sync === 'failed' || row.courier_sync === 'manual') && <button type="button" disabled={busy} onClick={retry} style={{ marginLeft: 6, border: 0, background: 'transparent', color: '#3877fc', fontWeight: 750, cursor: 'pointer', fontSize: 11 }}>{busy ? 'Sending…' : 'Retry'}</button>}</small>;
 }
 
@@ -57,7 +57,7 @@ function CaseDialog({ row, initialAction, onClose, onDone }) {
       if (action === 'delivery_rescheduled') body.scheduledDeliveryDate = new Date(`${date}T10:00:00`).toISOString();
       if (action === 'address_update') body.newAddress = { addressLine1: addr.line1.trim(), addressLine2: addr.line2.trim() || undefined, city: city.trim(), pincode: addr.pincode, landmark: addr.landmark.trim() || undefined };
       const r = await apiFetch(`/v1/ndr/cases/${row.id}/resolve`, { method: 'POST', body });
-      showToast(syncText(r?.courier), r?.courier?.status === 'sent' || r?.courier?.status === 'not_applicable' ? 'success' : 'error', r?.courier?.status === 'sent' ? undefined : 9000);
+      showToast(DONE[action] || 'Saved');
       onDone();
     } catch (e) { showToast(e instanceof ApiError ? (e.body?.details ? 'Check the details entered' : e.message) : 'Action failed', 'error'); setBusy(false); }
   };
@@ -152,8 +152,8 @@ export default function LiveNdr({ mobile }) {
     setBusy(true);
     try {
       const r = await apiFetch('/v1/ndr/cases/bulk-resolve', { method: 'POST', body: { caseIds: openSelected.map((x) => x.id), resolutionAction: action } });
-      const unsent = r.summary.courierNotNotified ?? 0; const manual = r.summary.courierManual ?? 0;
-      showToast(`${label}: ${r.summary.succeeded} saved${r.summary.failed ? `, ${r.summary.failed} skipped (already answered or not found)` : ''}${unsent ? `, ${unsent} not sent to the courier yet (retried automatically)` : ''}${manual ? `, ${manual} must be given in the courier's portal` : ''}`, r.summary.failed || unsent || manual ? 'error' : 'success', unsent || manual ? 9000 : undefined); refresh();
+      const ok = r.summary.succeeded; const skipped = r.summary.failed;
+      showToast(ok ? `${label}: ${ok} successfully submitted${skipped ? ` (${skipped} skipped: already answered)` : ''}` : 'Nothing submitted: the selected NDRs were already answered.', ok ? 'success' : 'error'); refresh();
     } catch (e) { showToast(e.message || 'Bulk action failed', 'error'); } finally { setBusy(false); }
   };
   const exportReport = async () => {
@@ -190,7 +190,7 @@ export default function LiveNdr({ mobile }) {
           </div>
           {panel && <ShipmentFilters key={JSON.stringify(filters)} value={filters} onApply={applyFilters} couriers={stats?.couriers || []} mobile={mobile} />}
 
-          {selectedRows.length > 0 && <div style={{ margin: '0 14px 10px', padding: '8px 12px', borderRadius: 8, background: '#3877fc0d', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 13 }}><b style={{ color: T.TEXT }}>{selectedRows.length} selected</b><Btn small disabled={busy} onClick={() => bulk('reattempt', 'Redelivery requested')}>Request reattempt</Btn><Btn small danger disabled={busy} onClick={() => bulk('rto', 'Marked as RTO')}>Mark as RTO</Btn><Btn small onClick={() => setSelected(new Set())}>Clear</Btn></div>}
+          {selectedRows.length > 0 && <div style={{ margin: '0 14px 10px', padding: '8px 12px', borderRadius: 8, background: '#3877fc0d', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 13 }}><b style={{ color: T.TEXT }}>{selectedRows.length} selected</b><Btn small disabled={busy} onClick={() => bulk('reattempt', 'Reattempt')}>Request reattempt</Btn><Btn small danger disabled={busy} onClick={() => bulk('rto', 'RTO request')}>Mark as RTO</Btn><Btn small onClick={() => setSelected(new Set())}>Clear</Btn></div>}
 
           {data.error ? <div style={{ padding: 24, color: T.RED, fontSize: 13 }}>{data.error}</div> : (
             <div style={{ overflowX: 'auto' }}>

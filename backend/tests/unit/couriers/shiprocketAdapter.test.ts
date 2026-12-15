@@ -52,7 +52,7 @@ describe('Shiprocket adapter: booking', () => {
     expect(out.providerShipmentId).toBe('5001'); // the ORDER id: that is what cancel needs
     expect(out.pickupHubId).toMatch(/^NX-/);
     await vi.waitFor(() => expect(calls.some((c) => c.path === '/courier/generate/pickup')).toBe(true)); // the pickup request follows the booking in the background lane
-    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(['POST /auth/login', 'GET /settings/company/pickup', 'POST /settings/company/addpickup', 'POST /orders/create/adhoc', 'GET /courier/serviceability/', 'POST /courier/assign/awb', 'POST /courier/generate/pickup']);
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(['POST /auth/login', 'GET /settings/company/pickup', 'POST /settings/company/addpickup', 'GET /courier/serviceability/', 'POST /orders/create/adhoc', 'POST /courier/assign/awb', 'POST /courier/generate/pickup']);
     const order = calls.find((c) => c.path === '/orders/create/adhoc')!.body as Record<string, unknown>;
     expect(order).toMatchObject({ payment_method: 'COD', sub_total: 899, weight: 0.5, length: 20, breadth: 15, height: 10, billing_pincode: '400001', billing_phone: '9876543211', shipping_is_billing: true, billing_country: 'India', pickup_location: out.pickupHubId });
     expect((order.order_items as { selling_price: number; units: number }[])[0]).toMatchObject({ selling_price: 400, units: 2 });

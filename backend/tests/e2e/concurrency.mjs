@@ -91,7 +91,7 @@ const manyRs = await Promise.all(many.map((o) => book(o, key('many'))));
 const rows = (await db.query('SELECT count(*)::int AS n, count(DISTINCT awb)::int AS awbs, count(DISTINCT order_id)::int AS orders FROM shipments WHERE order_id = ANY($1::uuid[])', [many])).rows[0];
 T('12 different orders booked at once: 12 shipments, 12 different AWBs, 12 orders, all answered cleanly', rows.n === 12 && rows.awbs === 12 && rows.orders === 12 && clean(manyRs), JSON.stringify({ ...rows, codes: [...new Set(manyRs.map((r) => r.s))] }));
 const walletOk = Number((await db.query(`SELECT COALESCE(SUM(CASE WHEN entry_type IN ('credit','release') THEN amount_paise ELSE -amount_paise END),0)::bigint AS b FROM wallet_entries WHERE seller_id = $1`, [sellerId])).rows[0].b);
-const charged = Number((await db.query(`SELECT COALESCE(sum(shipping_charge_paise),0)::bigint AS c FROM shipments WHERE seller_id = $1 AND state <> 'cancelled'`, [sellerId])).rows[0].c);
+const charged = Number((await db.query(`SELECT COALESCE(sum(shipping_charge_paise + round(shipping_charge_paise * 0.18)),0)::bigint AS c FROM shipments WHERE seller_id = $1 AND state <> 'cancelled'`, [sellerId])).rows[0].c);
 T('The wallet equals the start minus the charges of the shipments that exist (no double charge, no free shipment)', walletOk === 5000000 - charged, JSON.stringify({ wallet: walletOk, expected: 5000000 - charged }));
 
 console.log(out.join('\n'));

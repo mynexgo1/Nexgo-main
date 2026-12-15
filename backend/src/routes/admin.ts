@@ -292,6 +292,11 @@ If you did not ask for this, ignore this email.`);
             [sellerId, a.serviceId, a.codEnabled],
           );
         }
+        // The editor sends the whole card: a courier left out of it is no longer assigned to this seller.
+        if (input.replaceAll) {
+          await client.query(`UPDATE seller_courier_access SET state = 'disabled', updated_at = now() WHERE seller_id = $1 AND state = 'enabled' AND NOT (service_id = ANY($2::uuid[]))`,
+            [sellerId, input.access.map((a) => a.serviceId)]);
+        }
       }
       await client.query(
         `INSERT INTO audit_events (seller_id, actor_user_id, action, target_type, target_id, request_id, metadata)

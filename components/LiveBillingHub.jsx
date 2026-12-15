@@ -22,6 +22,7 @@ const TAB_FOR_ID = { billing: 'cod', cod: 'cod', wallet: 'wallet', recharges: 'w
 const CODE_STATUS = { remitted: ['Paid', T.GREEN], approved: ['Approved', '#3877fc'], pending: ['Pending', T.AMBER] };
 const SHIP_STATUS_COLOR = (s) => (s === 'delivered' ? T.GREEN : s === 'cancelled' ? T.RED : s === 'ndr' || s === 'rto' ? T.AMBER : '#3877fc');
 const dash = <span style={{ color: T.TEXT_MUTED }}>–</span>;
+const gst18 = (paise) => Math.round(Number(paise || 0) * 0.18); // same rounding as the server's gstOn
 const money = (paise) => (Number(paise) ? inr(paise) : dash);
 // Statement / invoice downloads: Excel and CSV are built from the API's line data (always available); the PDF copy is used when the server has one.
 const rupee = (paise) => Math.round(Number(paise || 0)) / 100;
@@ -107,12 +108,12 @@ function WalletTab() {
       toolbar={<Btn primary onClick={() => nav('recharges')}>+ Recharge wallet</Btn>}
       columns={[
         { h: 'Date', cell: (r) => dateTime(r.created_at) }, { h: 'Txn type', cell: (r) => r.txn_type }, { h: 'Ref no#', cell: (r) => <span style={{ fontFamily: T.MONO, color: BLUE }}>{r.ref_no}</span> },
-        { h: 'Transaction ID', cell: (r) => `#${r.txn_id}` }, { h: 'Credit (₹)', cell: (r) => (Number(r.credit_paise) ? <b style={{ color: T.GREEN }}>{inr(r.credit_paise)}</b> : dash) },
+        { h: 'Transaction ID', cell: (r) => `#${r.txn_id}` }, { h: 'Charge excl. GST (₹)', cell: (r) => (r.gst_paise != null ? inr(Number(r.credit_paise || r.debit_paise) - Number(r.gst_paise)) : dash) }, { h: 'GST 18% (₹)', cell: (r) => (r.gst_paise != null ? inr(r.gst_paise) : dash) }, { h: 'Credit (₹)', cell: (r) => (Number(r.credit_paise) ? <b style={{ color: T.GREEN }}>{inr(r.credit_paise)}</b> : dash) },
         { h: 'Debit (₹)', cell: (r) => (Number(r.debit_paise) ? <b>{inr(r.debit_paise)}</b> : dash) }, { h: 'Closing balance (₹)', cell: (r) => inr(r.closing_paise) }, { h: 'Description', wrap: true, cell: (r) => r.description },
       ]}
       exportColumns={[
         { h: 'Date', value: (r) => r.created_at?.slice(0, 19).replace('T', ' ') }, { h: 'Txn type', value: (r) => r.txn_type }, { h: 'Ref no', value: (r) => r.ref_no }, { h: 'Transaction ID', value: (r) => r.txn_id },
-        { h: 'Credit INR', value: (r) => r.credit_paise / 100 }, { h: 'Debit INR', value: (r) => r.debit_paise / 100 }, { h: 'Closing balance INR', value: (r) => r.closing_paise / 100 }, { h: 'Description', value: (r) => r.description },
+        { h: 'Charge excl. GST INR', value: (r) => (r.gst_paise != null ? (Number(r.credit_paise || r.debit_paise) - Number(r.gst_paise)) / 100 : '') }, { h: 'GST 18% INR', value: (r) => (r.gst_paise != null ? Number(r.gst_paise) / 100 : '') }, { h: 'Credit INR', value: (r) => r.credit_paise / 100 }, { h: 'Debit INR', value: (r) => r.debit_paise / 100 }, { h: 'Closing balance INR', value: (r) => r.closing_paise / 100 }, { h: 'Description', value: (r) => r.description },
       ]}
     >
       {(d) => <div style={{ margin: '0 0 12px', fontSize: 14, color: T.TEXT_SECONDARY }}>Wallet Balance: <b style={{ color: T.TEXT, fontSize: 18 }}>{d.balancePaise === undefined ? '—' : inr(d.balancePaise)}</b></div>}
@@ -124,19 +125,19 @@ function ChargesTab() {
   const { nav, setTrackFocus } = useAppState();
   return (
     <ListTab
-      path="/v1/billing/shipping-charges" filters={['q']} exportName="shipping-charges" empty="No shipments in this period." minWidth={1180}
+      path="/v1/billing/shipping-charges" filters={['q']} exportName="shipping-charges" empty="No shipments in this period." minWidth={1380}
       columns={[
         { h: 'Shipment created', cell: (r) => dateTime(r.booked_at) }, { h: 'Courier', cell: (r) => <span><b>{r.courier_name}</b><small style={{ display: 'block', color: T.TEXT_MUTED }}>{r.service_name}</small></span> },
         { h: 'AWB number', cell: (r) => <span style={{ fontFamily: T.MONO, color: BLUE }}>{r.awb}</span> }, { h: 'Status', cell: (r) => <Pill color={SHIP_STATUS_COLOR(r.state)}>{titleCase(r.state)}</Pill> },
         { h: 'Freight charges (₹)', cell: (r) => inr(r.freight_paise) }, { h: 'COD charges (₹)', cell: (r) => money(r.cod_fee_paise) }, { h: 'Entered wgt (kg)', cell: (r) => kg(r.entered_weight_g).replace(' kg', '') },
         { h: 'Applied wgt (kg)', cell: (r) => kg(r.applied_weight_g).replace(' kg', '') }, { h: 'Extra wgt charges (₹)', cell: (r) => money(r.extra_weight_paise) }, { h: 'RTO charges', cell: () => dash },
-        { h: 'COD charge reversed', cell: (r) => money(r.cod_reversed_paise) }, { h: 'Total charges (₹)', cell: (r) => <b>{inr(r.total_paise)}</b> },
+        { h: 'COD charge reversed', cell: (r) => money(r.cod_reversed_paise) }, { h: 'Total excl. GST (₹)', cell: (r) => inr(r.total_paise) }, { h: 'GST 18% (₹)', cell: (r) => inr(gst18(r.total_paise)) }, { h: 'Total incl. GST (₹)', cell: (r) => <b>{inr(Number(r.total_paise) + gst18(r.total_paise))}</b> },
         { h: 'Action', cell: (r) => <Btn small onClick={() => { if (r.awb) setTrackFocus(r.awb); nav('shipments'); }}>View</Btn> },
       ]}
       exportColumns={[
         { h: 'Shipment created', value: (r) => r.booked_at?.slice(0, 19).replace('T', ' ') }, { h: 'Courier', value: (r) => r.courier_name }, { h: 'Service', value: (r) => r.service_name }, { h: 'AWB', value: (r) => r.awb }, { h: 'Status', value: (r) => r.state },
         { h: 'Freight INR', value: (r) => r.freight_paise / 100 }, { h: 'COD charges INR', value: (r) => r.cod_fee_paise / 100 }, { h: 'Entered weight kg', value: (r) => r.entered_weight_g / 1000 }, { h: 'Applied weight kg', value: (r) => r.applied_weight_g / 1000 },
-        { h: 'Extra weight charges INR', value: (r) => r.extra_weight_paise / 100 }, { h: 'COD charge reversed INR', value: (r) => r.cod_reversed_paise / 100 }, { h: 'Total charges INR', value: (r) => r.total_paise / 100 },
+        { h: 'Extra weight charges INR', value: (r) => r.extra_weight_paise / 100 }, { h: 'COD charge reversed INR', value: (r) => r.cod_reversed_paise / 100 }, { h: 'Total excl. GST INR', value: (r) => r.total_paise / 100 }, { h: 'GST 18% INR', value: (r) => gst18(r.total_paise) / 100 }, { h: 'Total incl. GST INR', value: (r) => (Number(r.total_paise) + gst18(r.total_paise)) / 100 },
       ]}
     >
       {(d) => d.totalChargesPaise !== undefined && <div style={{ margin: '0 0 12px', fontSize: 14, color: T.TEXT_SECONDARY }}>Total charges for this selection: <b style={{ color: T.TEXT, fontSize: 18 }}>{inr(d.totalChargesPaise)}</b></div>}

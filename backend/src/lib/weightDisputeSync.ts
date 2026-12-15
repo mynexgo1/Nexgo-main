@@ -5,7 +5,7 @@ import { config } from '../config.js';
 import { PLUGINS } from '../couriers/aggregators/index.js';
 import type { CourierWeightDispute } from '../couriers/aggregators/types.js';
 import { credentialsFor, isConfigured } from '../couriers/credentials.js';
-import { calculateRate, type RateRow } from './money.js';
+import { calculateRate, gstOn, type RateRow } from './money.js';
 import { notify } from './notify.js';
 import { sendMail } from './mailer.js';
 
@@ -105,19 +105,20 @@ async function settle(client: PoolClient, id: string, sellerId: string, from: st
   if (outcome === 'lost' && extraPaise > 0) await debitOnce(client, sellerId, id, extraPaise, `Weight dispute lost (AWB ${d.awb}): extra freight for ${d.chargedWeightG} g`);
 }
 
-/** The one debit of a weight dispute's extra charge. Same key on every path (seller accept, bulk accept, admin "lost", courier "lost"). */
+/** The one debit of a weight dispute's extra charge (pre-GST amount in, + 18% GST debited). Same key on every path (seller accept, bulk accept, admin "lost", courier "lost"). */
 export async function debitOnce(client: PoolClient, sellerId: string, disputeId: string, amountPaise: number, description: string) {
   await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))', [`wallet:${sellerId}`]);
+  const gst = gstOn(amountPaise);
   await client.query(
-    `INSERT INTO wallet_entries (seller_id, entry_type, amount_paise, reference_type, reference_id, idempotency_key, description)
-     VALUES ($1, 'debit', $2, 'weight_dispute', $3, $4, $5) ON CONFLICT (seller_id, idempotency_key) DO NOTHING`,
-    [sellerId, amountPaise, disputeId, `weight-dispute-${disputeId}`, description]);
+    `INSERT INTO wallet_entries (seller_id, entry_type, amount_paise, gst_paise, reference_type, reference_id, idempotency_key, description)
+     VALUES ($1, 'debit', $2, $6, 'weight_dispute', $3, $4, $5) ON CONFLICT (seller_id, idempotency_key) DO NOTHING`,
+    [sellerId, amountPaise + gst, disputeId, `weight-dispute-${disputeId}`, description, gst]);
 }
 
 const settledNote = (sellerId: string, id: string, outcome: 'won' | 'lost', extraPaise: number, awb: string) => ({
   sellerId, kind: 'weight' as const, screen: 'weight', entityId: id, dedupeKey: `weight-dispute:${id}`,
   title: outcome === 'won' ? 'Weight dispute won' : 'Weight dispute lost',
-  body: outcome === 'won' ? `The courier dropped the extra weight charge on AWB ${awb}. Nothing was charged.` : `The courier upheld its weight on AWB ${awb}. ${rupees(extraPaise)} was debited from your wallet.`,
+  body: outcome === 'won' ? `The courier dropped the extra weight charge on AWB ${awb}. Nothing was charged.` : `The courier upheld its weight on AWB ${awb}. ${rupees(extraPaise + gstOn(extraPaise))} (incl. 18% GST) was debited from your wallet.`,
 });
 
 /** Reads every aggregator that reports disputes and applies them. Notifications go out after each dispute's transaction commits. */

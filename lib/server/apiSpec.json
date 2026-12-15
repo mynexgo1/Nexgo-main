@@ -3,7 +3,7 @@
  "info": {
   "title": "NEXGO API",
   "version": "1",
-  "description": "282 endpoints, generated from the backend source (`npm run api-spec`). Requests go to this site's `/v1` proxy with your own session cookie, so they act on REAL data: prefer GET calls, and test changes on a test seller."
+  "description": "283 endpoints, generated from the backend source (`npm run api-spec`). Requests go to this site's `/v1` proxy with your own session cookie, so they act on REAL data: prefer GET calls, and test changes on a test seller."
  },
  "servers": [
   {
@@ -620,7 +620,7 @@
      "Admin · Analytics"
     ],
     "summary": "GET /v1/admin/analytics/dashboard",
-    "description": "Needs a **platform admin** session (you are signed in as one on this page).\n\nThe input has extra cross-field checks in code (refine).\n\nSource: `backend/src/routes/analytics.ts:205`",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page).\n\nThe input has extra cross-field checks in code (refine).\n\nSource: `backend/src/routes/analytics.ts:208`",
     "operationId": "get_v1_admin_analytics_dashboard",
     "x-auth": "admin",
     "x-roles": [
@@ -3112,7 +3112,7 @@
      "Admin · Invoices"
     ],
     "summary": "GET /v1/admin/invoices",
-    "description": "Needs a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/invoices.ts:102`",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/invoices.ts:59`",
     "operationId": "get_v1_admin_invoices",
     "x-auth": "admin",
     "x-roles": [
@@ -3208,7 +3208,7 @@
      "Admin · Invoices"
     ],
     "summary": "POST /v1/admin/invoices/generate",
-    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/invoices.ts:24`",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/invoices.ts:14`",
     "operationId": "post_v1_admin_invoices_generate",
     "x-auth": "admin",
     "x-roles": [
@@ -3257,12 +3257,52 @@
      },
      "403": {
       "description": "Not allowed, or the CSRF token is missing"
+     }
+    }
+   }
+  },
+  "/v1/admin/invoices/generate-month": {
+   "post": {
+    "tags": [
+     "Admin · Invoices"
+    ],
+    "summary": "The monthly run by hand: invoices for every seller that shipped in a month (default: last month). Same as the worker does on the 1st.",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/invoices.ts:22`",
+    "operationId": "post_v1_admin_invoices_generate_month",
+    "x-auth": "admin",
+    "x-roles": [
+     "super_admin",
+     "operations_admin",
+     "finance_admin"
+    ],
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "month": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}$"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Success"
      },
-     "409": {
-      "description": "Conflict with the current state"
+     "400": {
+      "description": "Invalid input"
      },
-     "422": {
-      "description": "Refused by a business rule"
+     "401": {
+      "description": "Not signed in (or the session expired)"
+     },
+     "403": {
+      "description": "Not allowed, or the CSRF token is missing"
      }
     }
    }
@@ -3273,7 +3313,7 @@
      "Admin · Invoices"
     ],
     "summary": "POST /v1/admin/invoices/{invoiceId}/issue",
-    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/invoices.ts:72`",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/invoices.ts:29`",
     "operationId": "post_v1_admin_invoices_invoiceId_issue",
     "x-auth": "admin",
     "x-roles": [
@@ -7157,7 +7197,7 @@
      "Analytics"
     ],
     "summary": "Figures are shared for a few seconds between tabs; a booking, cancel or tracking update by this seller clears them (invalidateMetrics).",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nThe input has extra cross-field checks in code (refine).\n\nSource: `backend/src/routes/analytics.ts:189`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nThe input has extra cross-field checks in code (refine).\n\nSource: `backend/src/routes/analytics.ts:192`",
     "operationId": "get_v1_analytics_dashboard",
     "x-auth": "seller",
     "parameters": [
@@ -7210,7 +7250,7 @@
      "Analytics"
     ],
     "summary": "Pickup reschedule: every missed pickup gets a fresh pickup window tomorrow. The courier is not contacted from here.",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/analytics.ts:195`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/analytics.ts:198`",
     "operationId": "post_v1_analytics_dashboard_reschedule_pickups",
     "x-auth": "seller",
     "requestBody": {
@@ -9761,7 +9801,7 @@
      "Ndr"
     ],
     "summary": "Board overview for the chosen period (India dates) and courier: cases opened in the period, the reason mix, and the NDR rate. NDR rate = of ",
-    "description": "Board overview for the chosen period (India dates) and courier: cases opened in the period, the reason mix, and the NDR rate. NDR rate = of the parcels BOOKED in the period (cancelled ones left out), the share that hit at least one NDR (same as the dashboard).\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/ndr.ts:323`",
+    "description": "Board overview for the chosen period (India dates) and courier: cases opened in the period, the reason mix, and the NDR rate. NDR rate = of the parcels BOOKED in the period (cancelled ones left out), the share that hit at least one NDR (same as the dashboard).\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/ndr.ts:329`",
     "operationId": "get_v1_ndr_stats",
     "x-auth": "seller",
     "parameters": [
@@ -11546,7 +11586,7 @@
      "Seller"
     ],
     "summary": "GET /v1/seller/invoices",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/invoices.ts:117`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/invoices.ts:74`",
     "operationId": "get_v1_seller_invoices",
     "x-auth": "seller",
     "parameters": [
@@ -11610,7 +11650,7 @@
      "Seller"
     ],
     "summary": "GET /v1/seller/invoices/{invoiceId}/download",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/invoices.ts:152`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/invoices.ts:109`",
     "operationId": "get_v1_seller_invoices_invoiceId_download",
     "x-auth": "seller",
     "parameters": [
@@ -11646,7 +11686,7 @@
      "Seller"
     ],
     "summary": "Everything the monthly tax invoice (print page) and its shipment-wise Excel / CSV annexure need.\r Lines: every shipment booked inside the pe",
-    "description": "Everything the monthly tax invoice (print page) and its shipment-wise Excel / CSV annexure need.\r Lines: every shipment booked inside the period, cancelled ones included at zero (as in the reference annexure); only non-cancelled ones are billed, the same rule the generator uses.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/invoices.ts:124`",
+    "description": "Everything the monthly tax invoice (print page) and its shipment-wise Excel / CSV annexure need.\r Lines: every shipment booked inside the period, cancelled ones included at zero (as in the reference annexure); only non-cancelled ones are billed, the same rule the generator uses.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/invoices.ts:81`",
     "operationId": "get_v1_seller_invoices_invoiceId_lines",
     "x-auth": "seller",
     "parameters": [
@@ -12769,8 +12809,8 @@
     "tags": [
      "Shipments"
     ],
-    "summary": "Courier allocation by the seller's priority list (Settings > Courier rules: priority 1, 2, 3 ...). For each order the first courier service ",
-    "description": "Courier allocation by the seller's priority list (Settings > Courier rules: priority 1, 2, 3 ...). For each order the first courier service that is serviceable and bookable wins; unlisted couriers are tried last. Orders nobody can take come back with the reason.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:530`",
+    "summary": "Courier allocation by the seller's priority list (Settings > Courier rules: priority 1, 2, 3 ...). For each order the first courier\r service",
+    "description": "Courier allocation by the seller's priority list (Settings > Courier rules: priority 1, 2, 3 ...). For each order the first courier\r service that is serviceable and bookable wins; unlisted couriers are tried last. Orders nobody can take come back with the reason.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:530`",
     "operationId": "post_v1_shipments_auto_assign",
     "x-auth": "seller",
     "requestBody": {
@@ -12893,7 +12933,7 @@
      "Shipments"
     ],
     "summary": "Up to 50 at once. Each cancel is its own transaction (a courier refusing one never undoes the others) and they run one after another because",
-    "description": "Up to 50 at once. Each cancel is its own transaction (a courier refusing one never undoes the others) and they run one after another because the wallet lock serialises them anyway; a 22 s budget keeps it inside the 30 s function limit, and whatever is left is reported so it can be retried.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:545`",
+    "description": "Up to 50 at once. Each cancel is its own transaction (a courier refusing one never undoes the others) and they run one after another because the\r wallet lock serialises them anyway; a 22 s budget keeps it inside the 30 s function limit, and whatever is left is reported so it can be retried.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:545`",
     "operationId": "post_v1_shipments_bulk_cancel",
     "x-auth": "seller",
     "requestBody": {
@@ -13047,7 +13087,7 @@
      "Shipments"
     ],
     "summary": "Everything the printable shipping label and tax invoice need, for up to 100 shipments at once (see /documents/label and /documents/invoice).",
-    "description": "Everything the printable shipping label and tax invoice need, for up to 100 shipments at once (see /documents/label and /documents/invoice). Assigns the order's invoice number on first use.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:462`",
+    "description": "Everything the printable shipping label and tax invoice need, for up to 100 shipments at once (see /documents/label and /documents/invoice).\r Assigns the order's invoice number on first use.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:462`",
     "operationId": "get_v1_shipments_documents",
     "x-auth": "seller",
     "parameters": [
@@ -13080,7 +13120,7 @@
      "Shipments"
     ],
     "summary": "GET /v1/shipments/filters",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipmentList.ts:213`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipmentList.ts:214`",
     "operationId": "get_v1_shipments_filters",
     "x-auth": "seller",
     "responses": {
@@ -13099,7 +13139,7 @@
      "Shipments"
     ],
     "summary": "GET /v1/shipments/ids",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipmentList.ts:199`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipmentList.ts:200`",
     "operationId": "get_v1_shipments_ids",
     "x-auth": "seller",
     "parameters": [
@@ -13153,7 +13193,7 @@
      "Shipments"
     ],
     "summary": "GET /v1/shipments/list",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipmentList.ts:127`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipmentList.ts:128`",
     "operationId": "get_v1_shipments_list",
     "x-auth": "seller",
     "parameters": [
@@ -13232,7 +13272,7 @@
      "Shipments"
     ],
     "summary": "GET /v1/shipments/summary",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipmentList.ts:180`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipmentList.ts:181`",
     "operationId": "get_v1_shipments_summary",
     "x-auth": "seller",
     "parameters": [
@@ -13671,7 +13711,7 @@
      "Shipping"
     ],
     "summary": "GET /v1/shipping/courier-options",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipping.ts:94`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipping.ts:97`",
     "operationId": "get_v1_shipping_courier_options",
     "x-auth": "seller",
     "responses": {
@@ -13690,7 +13730,7 @@
      "Shipping"
     ],
     "summary": "Priced, bookable options for one parcel: only couriers that can actually ship it.",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipping.ts:110`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipping.ts:114`",
     "operationId": "post_v1_shipping_quotes",
     "x-auth": "seller",
     "requestBody": {
@@ -13798,7 +13838,7 @@
      "Shipping"
     ],
     "summary": "Coverage view: every enabled courier for a pickup → delivery lane, serviceable or not, with the reason.",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipping.ts:134`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipping.ts:138`",
     "operationId": "post_v1_shipping_serviceability",
     "x-auth": "seller",
     "requestBody": {

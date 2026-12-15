@@ -31,7 +31,7 @@ export async function billingRoutes(app: FastifyInstance) {
       const refs = refList(query.q);
       if (refs.length) add('(s.awb = ANY(?::text[]) OR l.reference_id = ANY(?::text[]))', refs);
       const cte = `WITH ledger AS (
-          SELECT w.id, w.created_at, w.reference_type, w.reference_id, w.description,
+          SELECT w.id, w.created_at, w.reference_type, w.reference_id, w.description, w.gst_paise,
                  CASE WHEN w.entry_type IN ('credit','release','adjustment') THEN w.amount_paise ELSE 0 END AS credit_paise,
                  CASE WHEN w.entry_type IN ('debit','hold') THEN w.amount_paise ELSE 0 END AS debit_paise,
                  SUM(CASE WHEN w.entry_type IN ('debit','hold') THEN -w.amount_paise ELSE w.amount_paise END) OVER (ORDER BY w.created_at, w.id) AS closing_paise
@@ -40,7 +40,7 @@ export async function billingRoutes(app: FastifyInstance) {
       const total = Number((await client.query<{ n: string }>(`${cte} SELECT count(*) AS n ${from}`, params)).rows[0].n);
       const rows = await client.query(
         `${cte} SELECT l.id, l.created_at, CASE l.reference_type WHEN 'shipment' THEN 'Shipping' WHEN 'wallet_recharge' THEN 'Recharge' WHEN 'weight_dispute' THEN 'Weight dispute' WHEN 'shipment_cancel' THEN 'Cancellation refund' WHEN 'shipment_rto' THEN 'RTO charge' WHEN 'cod_remittance' THEN 'COD wallet recovery' ELSE 'Adjustment' END AS txn_type,
-                COALESCE(s.awb, l.reference_id) AS ref_no, upper(substr(replace(l.id::text, '-', ''), 1, 10)) AS txn_id, l.credit_paise, l.debit_paise, l.closing_paise, l.description
+                COALESCE(s.awb, l.reference_id) AS ref_no, upper(substr(replace(l.id::text, '-', ''), 1, 10)) AS txn_id, l.credit_paise, l.debit_paise, l.gst_paise, l.closing_paise, l.description
          ${from} ORDER BY l.created_at DESC, l.id DESC LIMIT ${query.pageSize} OFFSET ${(query.page - 1) * query.pageSize}`, params);
       const balance = await client.query<{ b: string }>(`SELECT COALESCE(SUM(CASE WHEN entry_type IN ('debit','hold') THEN -amount_paise ELSE amount_paise END), 0)::bigint AS b FROM wallet_entries WHERE seller_id = $1`, [p.sellerId]);
       return { items: rows.rows, total, page: query.page, pageSize: query.pageSize, pages: Math.max(1, Math.ceil(total / query.pageSize)), balancePaise: Number(balance.rows[0].b) };
@@ -116,7 +116,7 @@ export async function billingRoutes(app: FastifyInstance) {
       const rows = await client.query(
         `SELECT cp.code AS provider_code, cp.name AS provider_name, cs.code AS service_code, cs.display_name AS service_name, cs.service_type, cs.typical_delivery_days, cs.max_delivery_days, cs.delivery_tagline, sca.cod_enabled,
                 r.zone_code, r.min_weight_g, r.base_weight_g, r.base_price_paise, r.additional_weight_g, r.additional_price_paise, r.cod_fee_paise, r.fuel_surcharge_bps, r.cod_percent_bps, r.rto_base_price_paise, r.rto_additional_price_paise
-         FROM seller_courier_access sca JOIN courier_services cs ON cs.id = sca.service_id AND cs.is_active JOIN courier_providers cp ON cp.id = cs.provider_id AND cp.integration_state = 'live' AND (cp.aggregator IS NULL OR cs.external_service_id IS NOT NULL)
+         FROM seller_courier_access sca JOIN courier_services cs ON cs.id = sca.service_id AND cs.is_active JOIN courier_providers cp ON cp.id = cs.provider_id AND cp.integration_state = 'live'
          JOIN rate_card_rates r ON r.rate_card_id = $2 AND r.service_id = sca.service_id
          WHERE sca.seller_id = $1 AND sca.state = 'enabled' ORDER BY cp.name, cs.display_name, array_position(ARRAY['national','within_city','within_state','metro_to_metro','rest_of_india','ne_jk'], r.zone_code), r.min_weight_g`, [p.sellerId, card.id]);
       const services = new Map<string, Record<string, unknown>>();

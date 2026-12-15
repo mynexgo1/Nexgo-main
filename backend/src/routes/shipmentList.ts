@@ -85,6 +85,7 @@ const ORDER_FROM = `FROM orders o JOIN customers c ON c.id = o.customer_id JOIN 
 
 const SHIPMENT_COLUMNS = `s.*, o.order_number, o.nexgo_order_id, o.channel, o.payment_mode, o.cod_amount_paise, o.subtotal_paise, o.total_weight_g, o.order_flow, o.created_at AS order_created_at,
   c.full_name AS customer_name, c.phone AS customer_phone, c.city AS customer_city, c.pincode AS customer_pincode, cp.name AS courier_name, cs.display_name AS service_name, cs.service_type,
+  c.address_line_1 AS customer_address1, c.address_line_2 AS customer_address2, c.landmark AS customer_landmark, c.state AS customer_state,
   w.name AS warehouse_name, w.pincode AS warehouse_pincode, w.city AS warehouse_city, it.products, it.quantity, it.product_names,
   ev.description AS last_description, ev.location AS last_location, ev.occurred_at AS last_event_at`;
 const ORDER_STATE = `(CASE WHEN o.state = 'cancelled' THEN 'cancelled' WHEN ${READY_SQL} THEN 'ready' ELSE 'failed' END)`;

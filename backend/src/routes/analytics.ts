@@ -7,6 +7,9 @@ import { requirePlatformAdmin } from '../lib/adminAuth.js';
 import { aggregatorBalances } from '../lib/aggregatorBalance.js';
 import { workerHealth } from '../lib/workerHealth.js';
 import { IST, cached, codPending, invalidateMetrics, pct, pickupMissedSql, pickupPendingSql, windowSql } from '../lib/metrics.js';
+import { gstOn } from '../lib/money.js';
+
+const withGst = (paise: number) => paise + gstOn(paise);
 
 function seller(request: FastifyRequest) { if (!request.principal) throw Object.assign(new Error('Authentication required'), { statusCode: 401 }); return request.principal.sellerId; }
 
@@ -137,7 +140,7 @@ const summarize = async (client: Pool | PoolClient, q: Range, sellerId?: string)
       deliveryRate: pct(s.delivered, finished), rtoRate: pct(s.rto, finished), ndrRate: pct(s.ndr_hit, s.shipped),
       avgDeliveryDays: s.avg_days === null ? null : Math.round(Number(s.avg_days) * 10) / 10,
       pickupCompliance: pct(pickups.rows[0].on_time, pickups.rows[0].due),
-      shippingSpendPaise: Number(s.spend), avgShippingPaise: s.shipped ? Math.round(Number(s.spend) / s.shipped) : null,
+      shippingSpendPaise: withGst(Number(s.spend)), avgShippingPaise: s.shipped ? Math.round(withGst(Number(s.spend)) / s.shipped) : null, // incl. 18% GST, as debited
       orderCancelled: o.cancelled,
     },
     rto: { count: s.rto, ratePct: pct(s.rto, finished), forwardFreightPaise: Number(s.rto_forward), returnFreightPaise: Number(rtoCost.rows[0].v) },

@@ -116,7 +116,7 @@ export async function prepareBooking(client: PoolClient, p: ReturnType<typeof pr
     if (selection.payment_mode === 'cod' && pinLane && pinLane.cod_available === false) throw Object.assign(new Error('Cash on delivery is not available at this pincode. Switch the order to prepaid or choose another courier.'), { statusCode: 422 });
     const price = calculateRate(selection, selection.total_weight_g || 1, selection.payment_mode === 'cod', selection.cod_amount_paise || 0);
     // A quick look at the wallet before the (slow) courier call; it is checked again under the wallet lock once the courier has answered.
-    const short = await fundsShort(client, p.sellerId, price.totalPaise);
+    const short = await fundsShort(client, p.sellerId, price.totalWithGstPaise);
     if (short) throw noFunds(short);
     const details = await loadBookingDetails(client, p.sellerId, input.orderId, selection.service_id);
     return { replay: false, ctx: { input, key, zone, selection, price, details, promisedDays } };
@@ -131,7 +131,7 @@ export async function callCourier(ctx: BookingContext) {
     return await courierAdapter(selection.aggregator, selection.provider_code).book(courierRequest(ctx));
   } catch (e) {
       // The aggregator said this courier does not serve the lane: tag the error so the caller can remember it (after the rollback).
-      if ((e as { laneRefusal?: boolean }).laneRefusal) Object.assign(e as object, { lane: { serviceId: selection.service_id, pickup: details.warehouse.pincode, destination: selection.destination_pincode } satisfies LaneRefusal });
+      if ((e as { laneRefusal?: boolean }).laneRefusal) Object.assign(e as object, { lane: { serviceId: selection.service_id, pickup: details.warehouse.pincode, destination: selection.destination_pincode, weightG: details.package.weightG } satisfies LaneRefusal });
       throw e;
     }
 }
@@ -155,10 +155,10 @@ export async function completeBooking(client: PoolClient, p: ReturnType<typeof p
     // under it (it used to be taken before all the inserts above, and a 1,000-order batch spent most of its database time waiting for it).
     // Two concurrent bookings still cannot both spend the same balance: each re-reads it under the lock.
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))', [`wallet:${p.sellerId}`]);
-    const stillShort = await fundsShort(client, p.sellerId, price.totalPaise);
+    const stillShort = await fundsShort(client, p.sellerId, price.totalWithGstPaise);
     if (stillShort) throw mustUndo(noFunds(stillShort)); // another booking used the money while this one was with the courier: nothing may ship unpaid (all of the above rolls back)
-    await client.query(`INSERT INTO wallet_entries (seller_id,entry_type,amount_paise,reference_type,reference_id,idempotency_key,description)
-      VALUES ($1,'debit',$2,'shipment',$3,$4,$5)`, [p.sellerId, price.totalPaise, shipment.rows[0].id, `shipment-booking:${key}`, `Shipping charge for ${shipment.rows[0].awb}`]);
+    await client.query(`INSERT INTO wallet_entries (seller_id,entry_type,amount_paise,gst_paise,reference_type,reference_id,idempotency_key,description)
+      VALUES ($1,'debit',$2,$6,'shipment',$3,$4,$5)`, [p.sellerId, price.totalWithGstPaise, shipment.rows[0].id, `shipment-booking:${key}`, `Shipping charge for ${shipment.rows[0].awb}`, price.gstPaise]);
     return { shipment: shipment.rows[0], replay: false };
 }
 
@@ -363,9 +363,9 @@ export const cancelShipment = async (p: ReturnType<typeof principal>, shipmentId
     await client.query(`UPDATE shipments SET state = 'cancelled', cancelled_at = now(), updated_at = now() WHERE id = $1`, [row.id]);
     await client.query(`UPDATE orders SET state = 'cancelled', updated_at = now() WHERE id = $1`, [row.order_id]);
     await client.query(`INSERT INTO shipment_events (shipment_id, state, occurred_at, description, source) VALUES ($1, 'cancelled', now(), 'Shipment cancelled by seller', 'manual')`, [row.id]);
-    const debit = await client.query<{ amount_paise: string }>(`SELECT COALESCE(SUM(amount_paise), 0)::bigint AS amount_paise FROM wallet_entries WHERE seller_id = $1 AND reference_type = 'shipment' AND reference_id = $2 AND entry_type = 'debit'`, [p.sellerId, row.id]);
-    const refund = Number(debit.rows[0].amount_paise);
-    if (refund > 0) await client.query(`INSERT INTO wallet_entries (seller_id, entry_type, amount_paise, reference_type, reference_id, idempotency_key, description) VALUES ($1, 'credit', $2, 'shipment_cancel', $3, $4, $5) ON CONFLICT DO NOTHING`, [p.sellerId, refund, row.id, `shipment-cancel:${row.id}`, `Refund for cancelled shipment ${row.awb}`]);
+    const debit = await client.query<{ amount_paise: string; gst_paise: string | null }>(`SELECT COALESCE(SUM(amount_paise), 0)::bigint AS amount_paise, SUM(gst_paise)::bigint AS gst_paise FROM wallet_entries WHERE seller_id = $1 AND reference_type = 'shipment' AND reference_id = $2 AND entry_type = 'debit'`, [p.sellerId, row.id]);
+    const refund = Number(debit.rows[0].amount_paise); // the exact debit, GST included when it was charged
+    if (refund > 0) await client.query(`INSERT INTO wallet_entries (seller_id, entry_type, amount_paise, gst_paise, reference_type, reference_id, idempotency_key, description) VALUES ($1, 'credit', $2, $6, 'shipment_cancel', $3, $4, $5) ON CONFLICT DO NOTHING`, [p.sellerId, refund, row.id, `shipment-cancel:${row.id}`, `Refund for cancelled shipment ${row.awb}`, debit.rows[0].gst_paise]);
     await audit(client, { sellerId: p.sellerId, actorUserId: p.userId, action: 'shipment.cancelled', targetType: 'shipment', targetId: row.id, requestId, metadata: { awb: row.awb, refundedPaise: refund } });
     return { id: row.id, state: 'cancelled', refundedPaise: refund };
   });

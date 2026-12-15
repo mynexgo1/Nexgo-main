@@ -4,12 +4,14 @@
 //   mode.balance     what GET /account/details/wallet-balance reports (rupees)
 //   mode.tracking    the tracking_data returned for any AWB (set per test)
 //   mode.perSecond   more calls than this inside any one second answer HTTP 429 (like the real Shiprocket under a big batch); 0 = no limit
+//   mode.shortlist   how many couriers the UNFILTERED price check lists (the real one returns only a few, price-ranked); asking with courier_company_id answers for that courier
+//   mode.maxWeight   { courierId: kg } heaviest declared weight a courier product takes (real: Delhivery 250gm stops at 0.25 kg)
 // Every call is counted in `stats.calls`, so a test can prove how many calls a booking really made.
 import http from 'node:http';
 
 const RUN = Date.now().toString(36).toUpperCase();
 export function startFakeShiprocket({ port = 4666, latencyMs = 100, courierIds = [10], email = 'api@test.example', password = 'pw' } = {}) {
-  const mode = { nobalance: false, balance: 5000, tracking: null, latencyMs, perSecond: 0 };
+  const mode = { nobalance: false, balance: 5000, tracking: null, latencyMs, perSecond: 0, shortlist: Infinity, maxWeight: {} };
   const recent = []; // start times of the calls inside the last second
   const stats = { tooMany: 0, calls: {}, ordersCreated: 0, shipmentsBooked: 0, cancels: [], pickupsRequested: 0, lastOrderBody: null, assignBodies: [] };
   const pickups = new Map(); const orders = new Map(); // id -> { id, shipmentId, ref, awb }
@@ -52,7 +54,15 @@ export function startFakeShiprocket({ port = 4666, latencyMs = 100, courierIds =
       }
       if (method === 'GET' && path === '/courier/serviceability/') {
         count('GET /courier/serviceability/');
-        return send(res, 200, { data: { available_courier_companies: courierIds.map((id) => ({ courier_company_id: id, courier_name: 'Fake Courier ' + id, rate: 60, etd: '3 days' })) } });
+        const q = new URL(req.url, 'http://x').searchParams; const weight = Number(q.get('weight')); const only = q.get('courier_company_id');
+        const fits = (id) => !(mode.maxWeight[id] < weight);
+        const row = (id) => ({ courier_company_id: id, courier_name: 'Fake Courier ' + id, rate: 60, etd: '3 days' });
+        if (only) {
+          if (!courierIds.map(String).includes(only)) return send(res, 404, { status: 404, message: `Selected courier not available between ${q.get('pickup_postcode')} and ${q.get('delivery_postcode')}` });
+          if (!fits(only)) return send(res, 404, { status: 404, message: 'No Courier serviceable for entered pincodes.' });
+          return send(res, 200, { data: { available_courier_companies: [row(Number(only))] } });
+        }
+        return send(res, 200, { data: { available_courier_companies: courierIds.filter(fits).slice(0, mode.shortlist).map(row) } });
       }
       if (method === 'POST' && path === '/courier/assign/awb') {
         count('POST /courier/assign/awb'); stats.assignBodies.push(body);

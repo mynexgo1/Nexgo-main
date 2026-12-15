@@ -4,6 +4,7 @@ import { assignInBatches } from '@/lib/assignBatches';
 import { askConfirm } from '@/lib/dialog';
 import { useSellerSession } from '@/lib/useSellerSession';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { apiFetch, ApiError } from '@/lib/api';
 import { useAppState } from '@/lib/AppStateContext';
 import * as T from '@/lib/theme';
@@ -193,6 +194,52 @@ const HEAD = { padding: '10px 12px', textAlign: 'left', fontSize: 10.5, letterSp
 const CELL = { padding: '12px', borderTop: `1px solid ${T.DIVIDER}`, fontSize: 13, color: T.TEXT, verticalAlign: 'top' };
 const SUB = { display: 'block', marginTop: 3, color: T.TEXT_MUTED, fontSize: 11.5 };
 
+// "⋮" menu at the end of a Track row. Drawn in a portal at the button's position so the table's scroll box cannot clip it.
+function RowMenu({ label, items }) {
+  const [at, setAt] = useState(null);
+  const btn = useRef(null);
+  useEffect(() => {
+    if (!at) return undefined;
+    const close = (e) => { if (!e.target.closest?.('[data-row-menu]')) setAt(null); };
+    const esc = (e) => { if (e.key === 'Escape') { setAt(null); btn.current?.focus(); } };
+    document.addEventListener('mousedown', close); document.addEventListener('keydown', esc); window.addEventListener('scroll', close, true);
+    return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', esc); window.removeEventListener('scroll', close, true); };
+  }, [at]);
+  const toggle = () => { if (at) return setAt(null); const b = btn.current.getBoundingClientRect(); setAt({ top: b.bottom + 4, right: window.innerWidth - b.right }); };
+  return (
+    <>
+      <button ref={btn} type="button" data-row-menu aria-label={label} aria-haspopup="menu" aria-expanded={!!at} onClick={toggle} style={{ height: 32, width: 32, borderRadius: 8, border: `1px solid ${T.BORDER}`, background: T.SURFACE, color: T.TEXT, cursor: 'pointer', fontSize: 18, lineHeight: 1, fontWeight: 700 }}>⋮</button>
+      {at && createPortal(
+        <div role="menu" data-row-menu style={{ position: 'fixed', top: at.top, right: at.right, zIndex: 120, minWidth: 170, padding: 4, borderRadius: 10, background: T.SURFACE, border: `1px solid ${T.BORDER}`, boxShadow: '0 10px 28px rgba(8,16,30,.16)' }}>
+          {items.map((it) => (
+            <button key={it.label} type="button" role="menuitem" disabled={it.disabled} title={it.disabled ? it.hint : undefined} onClick={() => { setAt(null); it.onClick(); }}
+              style={{ display: 'block', width: '100%', textAlign: 'left', padding: '8px 10px', border: 0, borderRadius: 6, background: 'transparent', cursor: it.disabled ? 'not-allowed' : 'pointer', opacity: it.disabled ? 0.45 : 1, color: it.danger ? T.RED : T.TEXT, fontSize: 13, fontWeight: 600 }}>{it.label}</button>
+          ))}
+        </div>, document.body)}
+    </>
+  );
+}
+
+const addressOf = (r) => [r.customer_address1, r.customer_address2, r.customer_landmark].filter(Boolean).join(', ');
+
+// Eye icon next to the customer name: the full address on hover or keyboard focus, so the table stays narrow.
+function AddressPeek({ r }) {
+  const [open, setOpen] = useState(false);
+  const street = addressOf(r);
+  if (!street) return null; // not loaded, or hidden by the member's permissions
+  const full = [street, r.customer_city, r.customer_state, r.customer_pincode].filter(Boolean).join(', ');
+  return (
+    <span style={{ position: 'relative', display: 'inline-block', marginLeft: 6, verticalAlign: 'middle' }} onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)} onClick={(e) => e.stopPropagation()}>
+      <button type="button" aria-label={`Address of ${r.customer_name}: ${full}`} onFocus={() => setOpen(true)} onBlur={() => setOpen(false)} style={{ border: 0, background: 'transparent', padding: 0, cursor: 'help', color: T.TEXT_MUTED, lineHeight: 0 }}>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z" /><circle cx="12" cy="12" r="3" /></svg>
+      </button>
+      {open && <span role="tooltip" style={{ position: 'absolute', zIndex: 30, top: 20, left: -8, width: 260, padding: '10px 12px', borderRadius: 8, background: T.SURFACE, border: `1px solid ${T.BORDER}`, boxShadow: '0 8px 24px rgba(8,16,30,.14)', color: T.TEXT, fontSize: 12.5, fontWeight: 500, lineHeight: 1.45, whiteSpace: 'normal' }}>
+        <b style={{ display: 'block', marginBottom: 2 }}>{r.customer_name}{r.customer_phone ? ` · ${r.customer_phone}` : ''}</b>{full}
+      </span>}
+    </span>
+  );
+}
+
 export default function LiveTrack({ mobile }) {
   const { me } = useSellerSession();
   const allowed = (key) => !me?.permissions || me.role === 'owner' || me.permissions.includes(key);
@@ -346,10 +393,10 @@ export default function LiveTrack({ mobile }) {
   const exportRows = async () => {
     if (!canExport) return showToast('Your account does not have permission to export shipments.', 'error');
     const source = picked.size ? await fullPicked() : await fetchAll();
-    const head = ['Channel', 'Order ID', 'NEXGO order ID', 'Date', 'Payment method', 'COD amount INR', 'Order value INR', 'Customer', 'Phone', 'City', 'Pincode', 'Carrier', 'Service', 'Mode', 'AWB', 'WhatsApp status', 'Status', 'Pickup warehouse', 'Products', 'Qty', 'Dead weight kg', 'Billed weight kg', 'Freight INR', 'Last scan', 'Last scan location', 'Last scan time', 'Expected delivery', 'Delivered', 'Delayed', 'Tags'];
-    const body = source.map((r) => [channelName(r.channel), r.order_number, r.nexgo_order_id, stamp(r.booked_at), r.payment_mode === 'cod' ? 'COD' : 'Prepaid', r.payment_mode === 'cod' ? r.cod_amount_paise / 100 : 0, r.subtotal_paise / 100, r.customer_name, r.customer_phone, r.customer_city, r.customer_pincode, r.courier_name || '', r.service_name || '', r.service_type ? modeOf(r) : '', r.awb || '', WHATSAPP[r.whatsapp_status] || 'Not sent', label(r.state), r.warehouse_name, r.product_names, r.quantity, r.total_weight_g / 1000, r.chargeable_weight_g / 1000, r.shipping_charge_paise / 100, r.last_description || '', r.last_location || '', r.last_event_at ? stamp(r.last_event_at) : '', day(r.promised_delivery_at), r.delivered_at ? stamp(r.delivered_at) : '', isDelayed(r) ? 'Yes' : 'No', (r.tags || []).join(', ')]);
-    // Customer name and phone only leave the app for members with Export Customer Details.
-    const safeBody = canExportCustomer ? body : body.map((row) => row.map((cell, i) => (i === 7 || i === 8 ? '' : cell)));
+    const head = ['Channel', 'Order ID', 'NEXGO order ID', 'Date', 'Payment method', 'COD amount INR', 'Order value INR', 'Customer', 'Phone', 'Address', 'City', 'State', 'Pincode', 'Carrier', 'Service', 'Mode', 'AWB', 'WhatsApp status', 'Status', 'Pickup warehouse', 'Products', 'Qty', 'Dead weight kg', 'Billed weight kg', 'Freight INR', 'Last scan', 'Last scan location', 'Last scan time', 'Expected delivery', 'Delivered', 'Delayed', 'Tags'];
+    const body = source.map((r) => [channelName(r.channel), r.order_number, r.nexgo_order_id, stamp(r.booked_at), r.payment_mode === 'cod' ? 'COD' : 'Prepaid', r.payment_mode === 'cod' ? r.cod_amount_paise / 100 : 0, r.subtotal_paise / 100, r.customer_name, r.customer_phone, addressOf(r), r.customer_city, r.customer_state || '', r.customer_pincode, r.courier_name || '', r.service_name || '', r.service_type ? modeOf(r) : '', r.awb || '', WHATSAPP[r.whatsapp_status] || 'Not sent', label(r.state), r.warehouse_name, r.product_names, r.quantity, r.total_weight_g / 1000, r.chargeable_weight_g / 1000, r.shipping_charge_paise / 100, r.last_description || '', r.last_location || '', r.last_event_at ? stamp(r.last_event_at) : '', day(r.promised_delivery_at), r.delivered_at ? stamp(r.delivered_at) : '', isDelayed(r) ? 'Yes' : 'No', (r.tags || []).join(', ')]);
+    // Customer name, phone and street address only leave the app for members with Export Customer Details.
+    const safeBody = canExportCustomer ? body : body.map((row) => row.map((cell, i) => (i >= 7 && i <= 9 ? '' : cell)));
     await saveRows([head, ...safeBody], `shipments-${isoDay(new Date())}`, exportFormat, 'Shipments');
     showToast(`${source.length} shipments exported (${exportFormat === 'xlsx' ? 'Excel' : 'CSV'})`);
   };
@@ -376,8 +423,9 @@ export default function LiveTrack({ mobile }) {
   // Orders that never got a courier: nothing was booked, so nothing is charged or refunded.
   // Clone = a fresh unshipped copy under a new order number (<number>-C1, -C2 ...); works on any order, shipped or not. Edit = one order that has no courier yet.
   const orderIdOf = (r) => (isUnassigned(r) || r.kind === 'order' ? r.id : r.order_id);
-  const cloneSelected = async () => {
-    const ids = [...new Set((await fullPicked()).map(orderIdOf).filter(Boolean))];
+  const cloneSelected = async () => cloneRows(await fullPicked());
+  const cloneRows = async (rows) => {
+    const ids = [...new Set(rows.map(orderIdOf).filter(Boolean))];
     if (!ids.length) return;
     if (ids.length > 50) return showToast('Clone up to 50 orders at a time.', 'error');
     if (!(await askConfirm({ title: `Clone ${ids.length} order${ids.length === 1 ? '' : 's'}?`, message: 'Each copy is a new order with the same customer, products and parcel, and a new order number ending -C1. It goes to Ready to ship; nothing is booked.', confirmLabel: 'Clone' }))) return;
@@ -390,9 +438,9 @@ export default function LiveTrack({ mobile }) {
     showToast(failed ? `${made.length} cloned, ${failed} failed: ${why}` : `${made.length} order${made.length === 1 ? '' : 's'} cloned: ${made.slice(0, 3).map((m) => m.orderNumber).join(', ')}${made.length > 3 ? '…' : ''}`, failed ? 'error' : undefined);
     load();
   };
-  const editSelected = async () => { const rows = await fullPicked(); if (rows.length === 1 && isUnassigned(rows[0])) setEditOrder(rows[0]); };
-  const cancelOrders = async () => {
-    const chosen = pickedList.filter(isUnassigned);
+  const cancelOrders = async () => cancelOrderRows(pickedList);
+  const cancelOrderRows = async (rows) => {
+    const chosen = rows.filter((r) => isUnassigned(r) && r.state !== 'cancelled');
     if (!chosen.length) return;
     if (!(await askConfirm({ title: 'Are you sure?', message: `Cancel ${chosen.length} order${chosen.length === 1 ? '' : 's'}? Nothing has been booked, so nothing is charged.`, confirmLabel: 'Yes, continue', danger: true }))) return;
     await runCancel({ shipmentIds: [], orderIds: chosen.map((r) => r.id) });
@@ -570,7 +618,6 @@ export default function LiveTrack({ mobile }) {
           <b style={{ fontSize: 13, color: T.TEXT }}>{picked.size} selected</b>
           <Btn small onClick={() => fullPicked().then((rows) => copyText(rows.map((r) => r.awb).filter(Boolean).join('\n'), showToast, 'AWBs copied'))}>Copy AWBs</Btn>
           <Btn small loading={cloning} onClick={cloneSelected}>Clone order{picked.size === 1 ? '' : 's'}</Btn>
-          {picked.size === 1 && pickedList.every(isUnassigned) && <Btn small onClick={editSelected}>Edit order</Btn>}
           {pickedList.some(isUnassigned) && <><Btn small primary onClick={() => setChooser(pickedList.filter(isUnassigned))}>Choose courier</Btn><Btn small loading={!!cancelDlg?.running} onClick={cancelOrders}>Cancel orders</Btn></>}
           {pickedList.some((r) => !isUnassigned(r) && r.kind !== 'order') && <><Btn small onClick={async () => downloadManifest((await fullPicked()).filter((r) => !isUnassigned(r)), 'xlsx')}>Manifest (Excel)</Btn><Btn small onClick={async () => downloadManifest((await fullPicked()).filter((r) => !isUnassigned(r)), 'csv')}>Manifest (CSV)</Btn></>}
           <Btn small onClick={() => printSelected('label')}>Print labels</Btn>
@@ -609,12 +656,16 @@ export default function LiveTrack({ mobile }) {
                             <td style={CELL}><span style={{ fontFamily: T.MONO, fontSize: 12 }}>{r.nexgo_order_id}</span></td>
                             <td style={{ ...CELL, whiteSpace: 'nowrap' }}>{day(r.booked_at)}<small style={SUB}>{new Date(r.booked_at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}</small></td>
                             <td style={{ ...CELL, whiteSpace: 'nowrap' }}>{r.payment_mode === 'cod' ? <><b style={{ color: '#6d28d9' }}>COD</b> {inr0(r.cod_amount_paise)}</> : <><b style={{ color: T.TEXT_SECONDARY }}>Prepaid</b> {inr0(r.subtotal_paise)}</>}</td>
-                            <td style={CELL}><b>{r.customer_name}</b><small style={SUB}>{r.customer_city} · {r.customer_pincode}</small></td>
+                            <td style={CELL}><b>{r.customer_name}</b><AddressPeek r={r} /><small style={SUB}>{r.customer_city} · {r.customer_pincode}</small></td>
                             <td style={CELL}>{r.courier_name ? <><b>{r.courier_name}</b><small style={SUB}>{r.service_name}</small></> : <span style={{ color: T.TEXT_MUTED }}>Not assigned</span>}</td>
                             <td style={CELL}>{r.awb ? <b style={{ fontFamily: T.MONO }}>{r.awb}</b> : <span style={{ color: T.TEXT_MUTED }}>—</span>}</td>
                             <td style={CELL}><span style={{ color: waTone(r.whatsapp_status), fontWeight: 650 }}>{WHATSAPP[r.whatsapp_status] || 'Not sent'}</span></td>
                             <td style={CELL}><Pill state={r.state} />{late && <small style={{ ...SUB, color: T.RED }}>Delayed · due {day(r.promised_delivery_at)}</small>}{(() => { const n = courierNote(r); return n ? <small style={{ ...SUB, color: n.tone, maxWidth: 190, whiteSpace: 'normal' }}>{n.text}</small> : null; })()}</td>
-                            <td style={CELL} onClick={(e) => e.stopPropagation()}><div style={{ display: 'flex', gap: 6 }}>{r.state === 'ready' && <Btn small primary onClick={() => setChooser([r])}>Book now</Btn>}<Btn small onClick={() => setSelectedId(r.id)}>{isUnassigned(r) ? 'Details' : 'Track'}</Btn>{r.awb && <Btn small onClick={() => openDocs('label', [r.id], showToast)}>Label</Btn>}</div></td>
+                            <td style={CELL} onClick={(e) => e.stopPropagation()}><div style={{ display: 'flex', gap: 6 }}>{r.state === 'ready' && <Btn small primary onClick={() => setChooser([r])}>Book now</Btn>}<Btn small onClick={() => setSelectedId(r.id)}>{isUnassigned(r) ? 'Details' : 'Track'}</Btn>{r.awb && <Btn small onClick={() => openDocs('label', [r.id], showToast)}>Label</Btn>}<RowMenu label={`More actions for ${r.order_number}`} items={[
+                              { label: 'Clone order', onClick: () => cloneRows([r]) },
+                              { label: 'Edit order', onClick: () => setEditOrder(r), disabled: !isUnassigned(r) || r.state === 'cancelled', hint: 'Only orders without a courier can be edited' },
+                              { label: 'Delete order', danger: true, onClick: () => cancelOrderRows([r]), disabled: !isUnassigned(r) || r.state === 'cancelled', hint: r.state === 'cancelled' ? 'Already cancelled' : 'Booked: cancel the shipment instead' },
+                            ]} /></div></td>
                           </tr>
                         );
                       })}

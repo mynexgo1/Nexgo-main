@@ -168,5 +168,22 @@ T('11d. Edit changes address, parcel and payment of an order with no courier', r
 const other = await one('SELECT c.full_name n FROM orders o JOIN customers c ON c.id=o.customer_id WHERE o.id=$1', [r2.j.id]);
 T('11e. Editing one order does not change its clone', other.n === 'Asha Rao', other.n);
 
+// 12. Bulk "Request reattempt" on a mixed selection (as on the NDR board): new cases, one already answered, one at its second attempt
+const ndrShips = [];
+for (const n of ['31', '32', '33', '34']) { const id = (await call('POST', '/v1/orders', body(n, { phone: `98222000${n}` }))).j.id; await call('PATCH', `/v1/orders/${id}/state`, { state: 'ready_to_ship' }); await call('POST', '/v1/shipments/book', { orderId: id, providerCode: svc.pcode, serviceCode: svc.code }, key()); const s = await one('SELECT id, awb FROM shipments WHERE order_id = $1', [id]); await hook(s.awb, 'PICKED_UP', t(90)); await hook(s.awb, 'NDR', t(50), 'Customer not available'); ndrShips.push(s); }
+await call('POST', `/v1/ndr/cases/${(await caseOf(ndrShips[0].id)).id}/resolve`, { resolutionAction: 'reattempt' });
+await call('POST', `/v1/ndr/cases/${(await caseOf(ndrShips[1].id)).id}/resolve`, { resolutionAction: 'reattempt' }); await hook(ndrShips[1].awb, 'NDR', t(10), 'Customer refused');
+const mixedIds = (await db.query('SELECT id FROM ndr_cases WHERE shipment_id = ANY($1::uuid[])', [ndrShips.map((s) => s.id)])).rows.map((x) => x.id);
+r = await call('POST', '/v1/ndr/cases/bulk-resolve', { caseIds: mixedIds, resolutionAction: 'reattempt' });
+T('12. Bulk reattempt on a mixed selection answers 200 with a per-case result (no internal error)', r.s === 200 && r.j?.summary?.total === mixedIds.length && r.j.summary.succeeded >= 3, `${r.s} ${JSON.stringify(r.j)}`);
+
+// 13. A courier switched on for the seller but not priced on the current rate card is not offered (the admin removed it from the card)
+const svc2 = await one("SELECT cs.id, cs.code FROM courier_services cs JOIN courier_providers cp ON cp.id = cs.provider_id WHERE cp.aggregator = 'lorrigo' AND cs.is_active AND cs.id <> $1 ORDER BY cs.code LIMIT 1", [svc.id]);
+await db.query(`INSERT INTO seller_courier_access (seller_id, service_id, account_mode, state, cod_enabled, auto_assign_eligible) VALUES ($1,$2,'platform','enabled',true,true) ON CONFLICT (seller_id, service_id) DO UPDATE SET state='enabled'`, [sellerId, svc2.id]);
+const q13 = await call('POST', '/v1/shipping/quotes', { destinationPincode: '400002', pickupPincode: '400001', weightG: 300 });
+const opts13 = await call('GET', '/v1/shipping/courier-options');
+const listed = JSON.stringify([q13.j, opts13.j]);
+T('13. An unpriced courier is neither quoted, listed as unavailable, nor in the courier dropdowns; the priced one still is', q13.s === 200 && !listed.includes(`"${svc2.code}"`) && opts13.j.items.some((x) => x.service_code === svc.code), listed.slice(0, 400));
+
 console.log(out.join('\n')); console.log(`\n${out.filter((x) => x.startsWith('PASS')).length}/${out.length} passed`);
 await db.end(); fake.close(); process.exit(0);

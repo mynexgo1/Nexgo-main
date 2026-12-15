@@ -6,17 +6,7 @@ import { requireAccountAdmin, requireFinanceAdmin, requirePlatformAdmin } from '
 import { requireSeller } from './seller.js';
 import { storage, STORAGE_NOT_CONNECTED } from '../lib/storage.js';
 import { config } from '../config.js';
-
-const GST_BPS = 1800; // 18%, matches the rate already used across the mock UI
-
-// Indian financial year: 01 Apr - 31 Mar. "26-27" for a period starting in
-// or after April 2026. This is what the invoice number's series segment
-// encodes, independent of calendar year.
-function financialYearLabel(periodStart: string): string {
-  const date = new Date(periodStart);
-  const startYear = date.getUTCMonth() >= 3 ? date.getUTCFullYear() : date.getUTCFullYear() - 1;
-  return `${String(startYear).slice(-2)}-${String(startYear + 1).slice(-2)}`;
-}
+import { bookedDaySql, createInvoice, generateMonthlyInvoices, previousMonth } from '../lib/monthlyInvoices.js';
 
 const generateInput = z.object({ sellerId: z.string().uuid(), periodStart: z.string().date(), periodEnd: z.string().date() });
 
@@ -24,49 +14,16 @@ export async function invoiceRoutes(app: FastifyInstance) {
   app.post('/v1/admin/invoices/generate', { preHandler: [requirePlatformAdmin, requireAccountAdmin] }, async (request, reply) => {
     const input = generateInput.parse(request.body);
     if (input.periodEnd < input.periodStart) return reply.code(400).send({ error: 'INVALID_PERIOD' });
-    const invoice = await withTransaction(async (client) => {
-      // One generation per seller at a time, so two concurrent requests cannot both pass the overlap check.
-      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))', [`invoice:${input.sellerId}`]);
-      const overlap = await client.query(`SELECT invoice_number FROM invoices WHERE seller_id=$1 AND status<>'void' AND period_start<=$3::date AND period_end>=$2::date LIMIT 1`, [input.sellerId, input.periodStart, input.periodEnd]);
-      if (overlap.rows[0]) throw Object.assign(new Error(`This period overlaps invoice ${overlap.rows[0].invoice_number}. Choose a period that does not overlap an existing invoice.`), { statusCode: 409 });
-      const charges = await client.query<{ subtotal: string; count: string }>(
-        `SELECT COALESCE(SUM(shipping_charge_paise),0)::bigint AS subtotal, count(*)::int AS count
-         FROM shipments WHERE seller_id = $1 AND state <> 'cancelled' AND booked_at::date BETWEEN $2 AND $3`,
-        [input.sellerId, input.periodStart, input.periodEnd],
-      );
-      const subtotalPaise = BigInt(charges.rows[0].subtotal);
-      const shipmentCount = Number(charges.rows[0].count);
-      if (shipmentCount === 0) throw Object.assign(new Error('No billable shipments in this period'), { statusCode: 422 });
-      const gstPaise = (subtotalPaise * BigInt(GST_BPS)) / 10_000n;
-      const totalPaise = subtotalPaise + gstPaise;
-      // Sequence increment and invoice insert share this transaction — if the
-      // insert fails for any reason, the increment rolls back with it, so the
-      // series never has a gap. First call for a seller inserts the row at its
-      // default (1) and RETURNING hands back that same 1, unincremented, since
-      // the INSERT path never runs the UPDATE; every call after that goes
-      // through the conflict branch, which increments then returns the new
-      // value — so each call already returns exactly the number this invoice
-      // should use, with no separate "peek" query needed.
-      const seq = await client.query<{ next_number: number }>(
-        `INSERT INTO invoice_sequences (seller_id) VALUES ($1)
-         ON CONFLICT (seller_id) DO UPDATE SET next_number = invoice_sequences.next_number + 1
-         RETURNING next_number`,
-        [input.sellerId],
-      );
-      const invoiceNumber = `NX/${financialYearLabel(input.periodStart)}/${String(seq.rows[0].next_number).padStart(6, '0')}`;
-      const result = await client.query(
-        `INSERT INTO invoices (seller_id, invoice_number, period_start, period_end, subtotal_paise, gst_paise, total_paise, shipment_count, status)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'draft') RETURNING *`,
-        [input.sellerId, invoiceNumber, input.periodStart, input.periodEnd, subtotalPaise.toString(), gstPaise.toString(), totalPaise.toString(), shipmentCount],
-      );
-      await client.query(
-        `INSERT INTO audit_events (seller_id, actor_user_id, action, target_type, target_id, request_id, metadata)
-         VALUES ($1,$2,'invoice.generated','invoice',$3,$4,$5)`,
-        [input.sellerId, request.adminPrincipal!.userId, result.rows[0].id, request.id, JSON.stringify({ invoiceNumber, shipmentCount })],
-      );
-      return result.rows[0];
-    });
+    const invoice = await withTransaction((client) => createInvoice(client, { ...input, actorUserId: request.adminPrincipal!.userId, requestId: request.id }));
     return reply.code(201).send(invoice);
+  });
+
+  // The monthly run by hand: invoices for every seller that shipped in a month (default: last month). Same as the worker does on the 1st.
+  app.post('/v1/admin/invoices/generate-month', { preHandler: [requirePlatformAdmin, requireAccountAdmin] }, async (request, reply) => {
+    const q = z.object({ month: z.string().regex(/^\d{4}-\d{2}$/).optional() }).parse(request.body ?? {});
+    if (q.month && q.month > previousMonth().start.slice(0, 7)) return reply.code(400).send({ error: 'Invoices can only be created for a month that has ended.' });
+    const period = q.month ? { start: `${q.month}-01`, end: new Date(Date.UTC(Number(q.month.slice(0, 4)), Number(q.month.slice(5, 7)), 0)).toISOString().slice(0, 10) } : previousMonth();
+    return generateMonthlyInvoices(period, request.adminPrincipal!.userId, request.id);
   });
 
   app.post('/v1/admin/invoices/:invoiceId/issue', { preHandler: [requirePlatformAdmin, requireFinanceAdmin] }, async (request, reply) => {
@@ -140,7 +97,7 @@ export async function invoiceRoutes(app: FastifyInstance) {
                 (SELECT COALESCE(json_agg(json_build_object('sku', i.sku, 'name', i.name, 'quantity', i.quantity) ORDER BY i.created_at), '[]'::json) FROM order_items i WHERE i.order_id=o.id) AS items
            FROM shipments s JOIN orders o ON o.id=s.order_id JOIN customers cu ON cu.id=o.customer_id JOIN warehouses w ON w.id=o.warehouse_id
            JOIN courier_providers cp ON cp.id=s.provider_id JOIN courier_services cs ON cs.id=s.service_id
-          WHERE s.seller_id=$1 AND s.booked_at::date BETWEEN $2 AND $3 ORDER BY s.booked_at, s.awb LIMIT 20000`, [p.sellerId, invoice.period_start, invoice.period_end])).rows;
+          WHERE s.seller_id=$1 AND ${bookedDaySql('s.booked_at')} BETWEEN $2 AND $3 ORDER BY s.booked_at, s.awb LIMIT 20000`, [p.sellerId, invoice.period_start, invoice.period_end])).rows;
       const company = {
         name: config.COMPANY_NAME, address: config.COMPANY_ADDRESS, gstin: config.COMPANY_GSTIN, regdOffice: config.COMPANY_REGD_OFFICE,
         bankAccountName: config.COMPANY_BANK_ACCOUNT_NAME, bank: config.COMPANY_BANK_NAME, accountNo: config.COMPANY_BANK_ACCOUNT_NO, ifsc: config.COMPANY_BANK_IFSC, branch: config.COMPANY_BANK_BRANCH,

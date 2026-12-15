@@ -189,7 +189,7 @@ export async function ndrRoutes(app: FastifyInstance) {
         RETURNING *
       `, [nextState, input.resolutionAction, input.resolutionNotes || null, p.userId, caseId]);
 
-      await client.query(`INSERT INTO shipment_events (shipment_id, state, occurred_at, description, source) SELECT id, state, now(), $2, 'manual' FROM shipments WHERE id = $1`, [current.rows[0].shipment_id, input.resolutionNotes || `Seller requested ${input.resolutionAction}`]);
+      await client.query(`INSERT INTO shipment_events (shipment_id, state, occurred_at, description, source, source_event_id) SELECT id, state, now(), $2, 'manual', 'ndr-answer:' || gen_random_uuid() FROM shipments WHERE id = $1`, [current.rows[0].shipment_id, input.resolutionNotes || `Seller requested ${input.resolutionAction}`]);
 
       // Record in attempt history
       await client.query(`
@@ -247,6 +247,8 @@ export async function ndrRoutes(app: FastifyInstance) {
       const results: { caseId: string; success: boolean; error?: string; courier?: unknown }[] = [];
 
       for (const caseId of input.caseIds) {
+        // One savepoint per case: a failing case must not abort the transaction that holds the others (it used to end in a 500 for the whole selection).
+        await client.query('SAVEPOINT ndr_case');
         try {
           const current = await client.query<{ 
             shipment_id: string; 
@@ -259,6 +261,7 @@ export async function ndrRoutes(app: FastifyInstance) {
           `, [caseId, p.sellerId]);
 
           if (!current.rows[0]) {
+            await client.query('RELEASE SAVEPOINT ndr_case');
             results.push({ caseId, success: false, error: 'Not found or already actioned' });
             continue;
           }
@@ -276,12 +279,15 @@ export async function ndrRoutes(app: FastifyInstance) {
             WHERE id = $5
           `, [nextState, input.resolutionAction, input.resolutionNotes || null, p.userId, caseId]);
 
-          await client.query(`INSERT INTO shipment_events (shipment_id, state, occurred_at, description, source) SELECT id, state, now(), $2, 'manual' FROM shipments WHERE id = $1`, [current.rows[0].shipment_id, input.resolutionNotes || `Seller requested ${input.resolutionAction}`]); // a request: the parcel moves only with the courier's own scan
+          await client.query(`INSERT INTO shipment_events (shipment_id, state, occurred_at, description, source, source_event_id) SELECT id, state, now(), $2, 'manual', 'ndr-answer:' || gen_random_uuid() FROM shipments WHERE id = $1`, [current.rows[0].shipment_id, input.resolutionNotes || `Seller requested ${input.resolutionAction}`]); // a request: the parcel moves only with the courier's own scan
           await markNdrSyncPending(client, caseId, input.resolutionAction, input.resolutionNotes ?? `Seller requested ${input.resolutionAction}`);
+          await client.query('RELEASE SAVEPOINT ndr_case');
           shipmentOf.set(caseId, current.rows[0].shipment_id);
           results.push({ caseId, success: true });
         } catch (error) {
-          results.push({ caseId, success: false, error: (error as Error).message });
+          await client.query('ROLLBACK TO SAVEPOINT ndr_case');
+          request.log.error({ err: error, caseId }, 'NDR bulk resolve: case failed');
+          results.push({ caseId, success: false, error: 'This case could not be saved. Please try it on its own.' });
         }
       }
 

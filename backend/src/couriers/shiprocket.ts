@@ -10,7 +10,7 @@ import type { BookingDetails, CourierAdapter, CourierBookingRequest, CourierBook
 
 // Shiprocket (https://apiv2.shiprocket.in/v1/external), a second courier aggregator next to Lorrigo. Booking:
 //   POST /auth/login (API user e-mail + password -> token, cached)  ->  POST /settings/company/addpickup (once per warehouse)
-//   ->  POST /orders/create/adhoc  ->  GET /courier/serviceability (is the chosen courier_company_id on offer for this lane?)
+//   ->  GET /courier/serviceability?courier_company_id= (can the chosen courier take this parcel on this lane?)  ->  POST /orders/create/adhoc
 //   ->  POST /courier/assign/awb {shipment_id, courier_id}  ->  POST /courier/generate/pickup {shipment_id: [id]} (best effort).
 // Cancel is POST /orders/cancel {ids: [order_id]}; NEXGO keeps the Shiprocket ORDER id as shipments.provider_shipment_id for that.
 // Tracking arrives by webhook and, as a safety net, GET /courier/track/awb/{awb} (see aggregators/shiprocket/index.ts).
@@ -248,13 +248,19 @@ export class ShiprocketAdapter implements CourierAdapter {
     return { orderId, shipmentId, reused: false };
   }
 
-  /** Is the chosen courier on offer for this lane (and payment mode)? Otherwise a 422 lane refusal: the next courier is tried and the refusal is remembered for 24 h. */
+  /**
+   * Can THIS courier take THIS parcel on this lane? Asked for the chosen courier only (courier_company_id): without it Shiprocket returns a short,
+   * price-ranked list, and a courier missing from it was wrongly refused as "cannot serve" when it was merely not among the cheapest.
+   * Shiprocket answers 404 "Selected courier not available between ..." (lane / account) or "No Courier serviceable ..." (this parcel: e.g. a
+   * 250 g product refuses any declared weight above 0.25 kg). Either is a 422 lane refusal: the next courier is tried, the refusal is remembered 24 h.
+   */
   private async assertServiceable(d: BookingDetails, request: CourierBookingRequest, courierId: string): Promise<void> {
+    const weight = kg(d.package.weightG); const cod = request.paymentMode === 'cod';
+    const refuse = () => lane(`This courier does not accept a ${weight} kg${cod ? ' cash-on-delivery' : ''} parcel from this warehouse to ${d.consignee.pincode}. Light-parcel products (such as 250 g ones) take parcels only up to their first slab: choose another courier.`);
     let res: unknown;
-    try { res = await this.call('GET', `/courier/serviceability/?pickup_postcode=${d.warehouse.pincode}&delivery_postcode=${d.consignee.pincode}&weight=${kg(d.package.weightG)}&cod=${request.paymentMode === 'cod' ? 1 : 0}`); }
-    catch (e) { if (e instanceof ShiprocketError && e.statusCode === 422 && /serviceab|courier|pincode/i.test(e.detail)) throw lane(`This courier cannot serve ${d.consignee.pincode} from this warehouse.`); throw e; }
-    const ok = availableCouriers(res).some((c) => String(c.courier_company_id) === courierId);
-    if (!ok) throw lane(`This courier cannot serve ${d.consignee.pincode} from this warehouse for a ${kg(d.package.weightG)} kg parcel${request.paymentMode === 'cod' ? ' with cash on delivery' : ''}. Some courier products take light parcels only: choose another courier.`);
+    try { res = await this.call('GET', `/courier/serviceability/?pickup_postcode=${d.warehouse.pincode}&delivery_postcode=${d.consignee.pincode}&weight=${weight}&cod=${cod ? 1 : 0}&courier_company_id=${courierId}`); }
+    catch (e) { if (e instanceof ShiprocketError && e.statusCode === 422 && /serviceab|courier|pincode|not available/i.test(e.detail)) throw refuse(); throw e; }
+    if (!availableCouriers(res).some((c) => String(c.courier_company_id) === courierId)) throw refuse();
   }
 
   /** A booking that went through also tells the rest of the system that Shiprocket accepts bookings (any earlier refusal for balance is over). */
@@ -270,12 +276,13 @@ export class ShiprocketAdapter implements CourierAdapter {
     if (!d.externalServiceId) throw invalid('This courier service is not mapped to a courier on the courier network.');
     validate(d, request);
     const hub = d.pickupHubId ?? await this.ensureHub(d.warehouse);
+    // Checked BEFORE the Shiprocket order is created: a refused courier used to leave a stray NEW order in the Shiprocket panel.
+    await this.assertServiceable(d, request, d.externalServiceId);
     const order = await this.createOrReuseOrder(d, request, hub);
     const result = (awb: string): CourierBookingResult => ({ providerShipmentId: order.orderId, awb, labelAvailable: true, pickupHubId: hub !== d.pickupHubId ? hub : undefined });
 
     // An earlier attempt may already have shipped this order (our side rolled back, or the answer was lost): reuse it, never ship twice.
     if (order.reused) { const earlier = await this.readAwbStrict(order.orderId); if (earlier) { this.requestPickupLater(order.shipmentId); return result(earlier); } }
-    await this.assertServiceable(d, request, d.externalServiceId);
     let assigned: unknown;
     try { assigned = await this.call('POST', '/courier/assign/awb', { shipment_id: order.shipmentId, courier_id: d.externalServiceId }); }
     catch (e) {

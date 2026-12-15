@@ -29,7 +29,7 @@ type OptionRow = {
   account_mode: 'platform' | 'seller_owned'; cod_enabled: boolean;
   base_weight_g: number | null; base_price_paise: number | null; additional_weight_g: number | null; additional_price_paise: number | null; cod_fee_paise: number | null; fuel_surcharge_bps: number | null;
   cod_percent_bps: number | null; rto_base_price_paise: number | null; rto_additional_price_paise: number | null;
-  blocked: boolean; has_allow: boolean; allow_match: boolean; refused_reason: string | null;
+  not_mapped?: boolean; blocked: boolean; has_allow: boolean; allow_match: boolean; refused_reason: string | null;
 };
 
 async function pincodeInfo(client: PoolClient, code?: string): Promise<PincodeInfo | null> {
@@ -44,12 +44,13 @@ async function loadOptions(client: PoolClient, sellerId: string, destination: st
             cs.typical_delivery_days, cs.max_delivery_days, cs.serves_oda, cs.delivery_tagline, sca.account_mode, sca.cod_enabled,
             rcr.base_weight_g, rcr.base_price_paise, rcr.additional_weight_g, rcr.additional_price_paise, rcr.cod_fee_paise, rcr.fuel_surcharge_bps, rcr.cod_percent_bps, rcr.rto_base_price_paise, rcr.rto_additional_price_paise, rcr.overweight_mode,
             (EXISTS (SELECT 1 FROM courier_pincode_rules r WHERE r.service_id = cs.id AND r.rule_type = 'blocked' AND $4 LIKE r.destination_prefix || '%') OR EXISTS (SELECT 1 FROM seller_pincode_blocks sb WHERE sb.seller_id = sca.seller_id AND (sb.service_id IS NULL OR sb.service_id = cs.id) AND sb.pincode = $4) OR EXISTS (SELECT 1 FROM platform_pincode_blocks pb WHERE pb.pincode = $4)) AS blocked,
-            (SELECT r.reason FROM courier_lane_refusals r WHERE r.service_id = cs.id AND r.destination_pincode = $4 AND r.pickup_pincode = $5 AND r.refused_at > now() - interval '24 hours') AS refused_reason,
+            (SELECT r.reason FROM courier_lane_refusals r WHERE r.service_id = cs.id AND r.destination_pincode = $4 AND r.pickup_pincode = $5 AND r.refused_at > now() - interval '24 hours' AND (r.refused_weight_g IS NULL OR $3 >= r.refused_weight_g)) AS refused_reason,
+            (cp.aggregator IS NOT NULL AND cs.external_service_id IS NULL) AS not_mapped,
             EXISTS (SELECT 1 FROM courier_pincode_rules r WHERE r.service_id = cs.id AND r.rule_type = 'allowed') AS has_allow,
             EXISTS (SELECT 1 FROM courier_pincode_rules r WHERE r.service_id = cs.id AND r.rule_type = 'allowed' AND $4 LIKE r.destination_prefix || '%') AS allow_match
      FROM seller_courier_access sca
      JOIN courier_services cs ON cs.id = sca.service_id AND cs.is_active
-     JOIN courier_providers cp ON cp.id = cs.provider_id AND cp.integration_state = 'live' AND (cp.aggregator IS NULL OR cs.external_service_id IS NOT NULL)
+     JOIN courier_providers cp ON cp.id = cs.provider_id AND cp.integration_state = 'live'
      LEFT JOIN LATERAL (
        SELECT id FROM rate_cards WHERE seller_id = sca.seller_id AND state = 'active' AND effective_from <= now() AND (effective_to IS NULL OR effective_to > now())
        ORDER BY effective_from DESC LIMIT 1
@@ -59,6 +60,8 @@ async function loadOptions(client: PoolClient, sellerId: string, destination: st
        ORDER BY (r.zone_code = $2) DESC, r.min_weight_g DESC LIMIT 1
      ) rcr ON true
      WHERE sca.seller_id = $1 AND sca.state = 'enabled'
+       -- assigned = priced on the seller's current rate card; access left switched on for a courier the admin removed from the card is not an offer
+       AND EXISTS (SELECT 1 FROM rate_card_rates x WHERE x.rate_card_id = card.id AND x.service_id = sca.service_id)
      ORDER BY cp.name, cs.display_name`,
     [sellerId, zoneCode, chargeableG, destination, pickup ?? ''],
   );
@@ -67,7 +70,7 @@ async function loadOptions(client: PoolClient, sellerId: string, destination: st
 
 function describe(row: OptionRow, dest: PincodeInfo | null, pickup: PincodeInfo | null, chargeableG: number, cod: boolean, orderValuePaise = 0) {
   const hasRate = row.base_price_paise !== null;
-  const reason = serviceabilityReason({ blocked: row.blocked, hasAllow: row.has_allow, allowMatch: row.allow_match, servesOda: row.serves_oda, courierCod: row.cod_enabled && row.supports_cod, hasRate }, dest, cod)
+  const reason = (row.not_mapped ? 'Not set up for booking yet. It will be available soon.' : null) ?? serviceabilityReason({ blocked: row.blocked, hasAllow: row.has_allow, allowMatch: row.allow_match, servesOda: row.serves_oda, courierCod: row.cod_enabled && row.supports_cod, hasRate }, dest, cod)
     ?? (row.refused_reason ? 'Not available on this lane right now (the courier network refused it recently)' : null);
   const codAvailable = row.cod_enabled && row.supports_cod && (dest?.cod_available ?? true);
   const pricing = hasRate ? calculateRateForMode(row as unknown as RateRow & { overweight_mode?: string | null }, chargeableG, cod, orderValuePaise) : null;
@@ -101,6 +104,7 @@ export async function shippingRoutes(app: FastifyInstance) {
          JOIN courier_services cs ON cs.id = sca.service_id AND cs.is_active
          JOIN courier_providers cp ON cp.id = cs.provider_id AND cp.integration_state = 'live' AND (cp.aggregator IS NULL OR cs.external_service_id IS NOT NULL)
          WHERE sca.seller_id = $1 AND sca.state = 'enabled'
+           AND EXISTS (SELECT 1 FROM rate_card_rates x WHERE x.service_id = sca.service_id AND x.rate_card_id = (SELECT id FROM rate_cards WHERE seller_id = $1 AND state = 'active' AND effective_from <= now() AND (effective_to IS NULL OR effective_to > now()) ORDER BY effective_from DESC LIMIT 1))
          ORDER BY cp.name, cs.display_name`, [sellerId]);
       return { items: result.rows };
     });

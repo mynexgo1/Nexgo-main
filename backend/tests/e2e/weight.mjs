@@ -9,6 +9,7 @@ const pg = require('pg');
 const API = 'http://127.0.0.1:4011';
 const db = new pg.Client({ connectionString: (process.env.E2E_DATABASE_URL || 'postgresql://nx@127.0.0.1:5544/nxd') }); await db.connect();
 const out = []; const T = (n, ok, d = '') => out.push((ok ? 'PASS ' : 'FAIL ') + n + (d ? ' - ' + d : ''));
+const gross = (p) => p + Math.round((p * 1800) / 10000); // wallet debits carry 18% GST on top of the freight
 const client = () => { let jar = '', csrf = ''; return async (m, p, b) => { const r = await fetch(API + p, { method: m, headers: { 'content-type': 'application/json', ...(jar ? { cookie: jar } : {}), ...(m !== 'GET' && csrf ? { 'x-csrf-token': csrf } : {}) }, body: b ? JSON.stringify(b) : undefined }); const sc = r.headers.getSetCookie?.() ?? []; if (sc.length) { const kv = Object.fromEntries(jar.split('; ').filter(Boolean).map((x) => x.split(/=(.*)/s).slice(0, 2))); for (const c of sc) { const [k, v] = c.split(';')[0].split(/=(.*)/s); kv[k] = v; } jar = Object.entries(kv).map(([k, v]) => `${k}=${v}`).join('; '); csrf = decodeURIComponent(kv.nx_csrf || ''); } let j = null; try { j = await r.json(); } catch { /* empty */ } return { s: r.status, j }; }; };
 
 // ---- fake Lorrigo: only the disputes list
@@ -89,14 +90,14 @@ const eId = (await db.query('SELECT id FROM weight_disputes WHERE shipment_id = 
 const d1 = await seller('POST', `/v1/weight-disputes/${aId}/action`, { action: 'dispute', sellerNotes: 'Packed at 150 g, photo attached' });
 T('Seller disputes A', d1.s === 200 && d1.j.status === 'disputed', JSON.stringify(d1.j).slice(0, 120));
 const d2 = await seller('POST', `/v1/weight-disputes/${eId}/action`, { action: 'accept' });
-T('Seller accepts E and pays Rs 97.35 once', d2.s === 200 && (await debits(E)).paise === 9735 && (await debits(E)).n === 1, JSON.stringify(await debits(E)));
+T('Seller accepts E and pays Rs 97.35 + 18% GST once', d2.s === 200 && (await debits(E)).paise === gross(9735) && (await debits(E)).n === 1, JSON.stringify(await debits(E)));
 
 // 3. the courier settles: A won (back to 500 g), B lost, E lost (already accepted)
 disputes = [dispute('LSW-A', A.awb, 'RESOLVED', 0.5, 0.5), dispute('LSW-B', B.awb, 'CLOSED', 0.5, 1.5, 120, 80), dispute('LSW-E', E.awb, 'CLOSED', 0.5, 1, 97.35), dispute('LSW-F', F.awb, 'CLOSED', 0.25, 1, 97.35)];
 r = await sync();
 a = await row(A); b = await row(B);
 T('A won: nothing debited', a.status === 'won' && (await debits(A)).n === 0, JSON.stringify({ a, d: await debits(A) }));
-T('B lost: Rs 110 debited once', b.status === 'lost' && (await debits(B)).paise === 11000 && (await debits(B)).n === 1, JSON.stringify({ b, d: await debits(B) }));
+T('B lost: Rs 110 + 18% GST debited once', b.status === 'lost' && (await debits(B)).paise === gross(11000) && (await debits(B)).n === 1, JSON.stringify({ b, d: await debits(B) }));
 T('F (Rs 0 on the rate card) lost at the courier: closed, nothing debited', (await row(F)).status === 'lost' && (await debits(F)).n === 0, JSON.stringify({ f: await row(F), d: await debits(F) }));
 T('E stays accepted and is not charged a second time', (await row(E)).status === 'accepted' && (await debits(E)).n === 1, JSON.stringify(await debits(E)));
 await sync();
