@@ -66,7 +66,7 @@ d = await dash();
 T('After pushing 3: 1 order still waiting, 3 pickups pending, 3 shipped', d.pipeline.ready_to_ship === 1 && d.pipeline.pickup_pending === 3 && d.metrics.shipped === 3, JSON.stringify([d.pipeline.ready_to_ship, d.pipeline.pickup_pending, d.metrics.shipped]));
 T('Decisions: pickups waiting 3, none missed', d.queue.pickup.pending === 3 && d.queue.pickup.missed === 0, JSON.stringify(d.queue.pickup));
 T('Wallet is 5,000 - 3 x 100 = 4,700', (await wallet()) === 470000);
-T('Shipping spend = 3 x 100 + 18% GST and average 118', d.metrics.shippingSpendPaise === 35400 && d.metrics.avgShippingPaise === 11800, JSON.stringify([d.metrics.shippingSpendPaise, d.metrics.avgShippingPaise]));
+T('Shipping spend = the 3 x 100 the wallet paid (these debits carry no GST) and average 100', d.metrics.shippingSpendPaise === 30000 && d.metrics.avgShippingPaise === 10000, JSON.stringify([d.metrics.shippingSpendPaise, d.metrics.avgShippingPaise]));
 
 // ---- 4. cancelling one pushed shipment refunds exactly its booking debit, once
 q = await call('POST', '/v1/shipments/cancel-batch', { shipmentIds: [booked[0]] });

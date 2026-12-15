@@ -242,6 +242,37 @@ T('Monthly invoice: last month, only the used (not cancelled) packets, GST 18% o
 const run2 = await adm.c('POST', '/v1/admin/invoices/generate-month', {});
 T('Running the month again creates no second invoice', run2.s === 200 && (await db.query('SELECT count(*)::int n FROM invoices WHERE seller_id = $1', [sellerId])).rows[0].n === 1, JSON.stringify(run2.j));
 
+// ---- The pages show what the wallet really paid: a parcel booked before wallet debits carried GST (gst_paise NULL) shows no GST.
+const old = (await db.query(`SELECT s.id, s.awb, s.shipping_charge_paise::int c FROM shipments s WHERE s.seller_id = $1 AND s.state <> 'cancelled' ORDER BY s.created_at LIMIT 1`, [sellerId])).rows[0];
+await db.query('ALTER TABLE wallet_entries DISABLE TRIGGER USER'); // the ledger is append-only: only this test rewrites one row into its pre-GST form
+await db.query(`UPDATE wallet_entries SET amount_paise = amount_paise - gst_paise, gst_paise = NULL WHERE reference_type = 'shipment' AND reference_id = $1`, [old.id]);
+await db.query('ALTER TABLE wallet_entries ENABLE TRIGGER USER');
+const charges = (await call('GET', '/v1/billing/shipping-charges?pageSize=1000')).j;
+const paid = Number((await db.query(`SELECT COALESCE(SUM(CASE WHEN entry_type = 'debit' THEN amount_paise ELSE -amount_paise END),0)::bigint v FROM wallet_entries WHERE seller_id = $1 AND reference_type IN ('shipment','shipment_cancel','weight_dispute')`, [sellerId])).rows[0].v);
+const oldRow = charges.items.find((r) => r.awb === old.awb);
+T('Shipping charges: a pre-GST parcel shows no GST, the others do', oldRow.gst_paise === null && charges.items.some((r) => Number(r.gst_paise) > 0), JSON.stringify(oldRow));
+T('Shipping charges total = exactly what the wallet paid', charges.totalChargesPaise === paid && charges.items.reduce((n, r) => n + Number(r.total_paise) + Number(r.gst_paise || 0), 0) === paid, JSON.stringify([charges.totalChargesPaise, paid]));
+const dash = (await call('GET', '/v1/analytics/dashboard?days=29')).j;
+T('Dashboard shipping spend = exactly what the wallet paid', dash.metrics.shippingSpendPaise === paid, JSON.stringify([dash.metrics.shippingSpendPaise, paid]));
+
+// ---- GST on old parcels: checking charges nothing; a decision is recorded once, debits exactly its amount, and can never be edited
+const day = (offset) => new Date(Date.now() + 330 * 60_000 + offset * 86_400_000).toISOString().slice(0, 10);
+const gstUrl = `/v1/admin/sellers/${sellerId}/gst-arrears`; const w1 = await wallet(); const due = Math.round(old.c * 0.18);
+const seen = (await adm.c('GET', `${gstUrl}?from=${day(-60)}&to=${day(0)}`)).j;
+T('GST check finds only the pre-GST parcel and debits nothing', seen.parcels === 1 && seen.duePaise === due && (await wallet()) === w1, JSON.stringify(seen));
+const decision = { from: day(-60), to: day(0), expectedDuePaise: due, alreadyCollectedPaise: 200, chargePaise: due - 300, reason: 'Test: part collected by hand, 1 rupee waived', approvedBy: 'Test Owner' };
+const over = await adm.c('POST', gstUrl, { ...decision, chargePaise: due }); const stale = await adm.c('POST', gstUrl, { ...decision, expectedDuePaise: due + 1 }); const noReason = await adm.c('POST', gstUrl, { ...decision, reason: '' });
+T('Refused: more than the GST due, a stale figure, no reason', over.s === 422 && stale.s === 409 && noReason.s === 400 && (await wallet()) === w1, JSON.stringify([over.s, stale.s, noReason.s]));
+const both = await Promise.all([adm.c('POST', gstUrl, decision), adm.c('POST', gstUrl, decision)]);
+T('Two clicks at once record one decision and debit once', both.map((r) => r.s).sort().join() === '201,409' && (await wallet()) === w1 - (due - 300), JSON.stringify(both));
+const rec = (await adm.c('GET', `${gstUrl}?from=${day(-60)}&to=${day(0)}`)).j.decisions;
+T('The record keeps amounts, reason, approver and admin', rec.length === 1 && Number(rec[0].waived_paise) === 100 && rec[0].approved_by === 'Test Owner' && rec[0].decided_by === 'admin@nexgo.in' && rec[0].reason === decision.reason, JSON.stringify(rec));
+const locked = await Promise.all(['UPDATE gst_arrears_decisions SET charged_paise = 0', 'DELETE FROM gst_arrears_decisions'].map((sql) => db.query(sql).then(() => false, (e) => /append-only/.test(e.message))));
+T('A recorded decision cannot be changed or deleted', locked.every(Boolean));
+const line = (await call('GET', '/v1/billing/wallet?pageSize=5')).j.items.find((r) => r.txn_type === 'GST on earlier parcels');
+T('The seller sees the debit as GST in Wallet Transactions', Number(line?.debit_paise) === due - 300 && Number(line?.gst_paise) === due - 300, JSON.stringify(line));
+T('A seller cannot open or record GST decisions', [401, 403].includes((await call('GET', `${gstUrl}?from=${day(-60)}&to=${day(0)}`)).s) && [401, 403].includes((await call('POST', gstUrl, decision)).s));
+
 console.log(out.join('\n'));
 console.log(`\n${out.filter((x) => x.startsWith('PASS')).length}/${out.length} passed`);
 await db.end(); fake.close(); process.exit(0);

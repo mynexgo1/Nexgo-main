@@ -3,7 +3,7 @@
  "info": {
   "title": "NEXGO API",
   "version": "1",
-  "description": "283 endpoints, generated from the backend source (`npm run api-spec`). Requests go to this site's `/v1` proxy with your own session cookie, so they act on REAL data: prefer GET calls, and test changes on a test seller."
+  "description": "285 endpoints, generated from the backend source (`npm run api-spec`). Requests go to this site's `/v1` proxy with your own session cookie, so they act on REAL data: prefer GET calls, and test changes on a test seller."
  },
  "servers": [
   {
@@ -620,7 +620,7 @@
      "Admin · Analytics"
     ],
     "summary": "GET /v1/admin/analytics/dashboard",
-    "description": "Needs a **platform admin** session (you are signed in as one on this page).\n\nThe input has extra cross-field checks in code (refine).\n\nSource: `backend/src/routes/analytics.ts:208`",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page).\n\nThe input has extra cross-field checks in code (refine).\n\nSource: `backend/src/routes/analytics.ts:207`",
     "operationId": "get_v1_admin_analytics_dashboard",
     "x-auth": "admin",
     "x-roles": [
@@ -4577,7 +4577,7 @@
      "Admin · Rate cards"
     ],
     "summary": "Every active card that can be copied onto a seller. The platform courier-cost card comes first, marked platform: true (copying it sells at c",
-    "description": "Every active card that can be copied onto a seller. The platform courier-cost card comes first, marked platform: true (copying it sells at cost).\n\nNeeds a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/adminSellerProfile.ts:195`",
+    "description": "Every active card that can be copied onto a seller. The platform courier-cost card comes first, marked platform: true (copying it sells at cost).\n\nNeeds a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/adminSellerProfile.ts:217`",
     "operationId": "get_v1_admin_rate_cards",
     "x-auth": "admin",
     "x-roles": [
@@ -4603,7 +4603,7 @@
      "Admin · Rate cards"
     ],
     "summary": "Rate cards screen: every seller with the card they currently have (name, since when, how many courier services are priced).",
-    "description": "Needs a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/adminSellerProfile.ts:162`",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/adminSellerProfile.ts:184`",
     "operationId": "get_v1_admin_rate_cards_overview",
     "x-auth": "admin",
     "x-roles": [
@@ -5020,7 +5020,7 @@
      "Admin · Sellers"
     ],
     "summary": "POST /v1/admin/sellers/{sellerId}/assign-rate-card",
-    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminSellerProfile.ts:207`",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminSellerProfile.ts:229`",
     "operationId": "post_v1_admin_sellers_sellerId_assign_rate_card",
     "x-auth": "admin",
     "x-roles": [
@@ -5196,13 +5196,159 @@
     }
    }
   },
+  "/v1/admin/sellers/{sellerId}/gst-arrears": {
+   "get": {
+    "tags": [
+     "Admin · Sellers"
+    ],
+    "summary": "--- GST on parcels booked before wallet debits carried it: what is owed, and the permanent record of each decision (migration 0093) ---",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminSellerProfile.ts:284`",
+    "operationId": "get_v1_admin_sellers_sellerId_gst_arrears",
+    "x-auth": "admin",
+    "x-roles": [
+     "super_admin",
+     "finance_admin"
+    ],
+    "parameters": [
+     {
+      "name": "sellerId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "from",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "date"
+      }
+     },
+     {
+      "name": "to",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "date"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Success"
+     },
+     "400": {
+      "description": "Invalid input"
+     },
+     "401": {
+      "description": "Not signed in (or the session expired)"
+     },
+     "403": {
+      "description": "Not allowed, or the CSRF token is missing"
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "Admin · Sellers"
+    ],
+    "summary": "POST /v1/admin/sellers/{sellerId}/gst-arrears",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminSellerProfile.ts:295`",
+    "operationId": "post_v1_admin_sellers_sellerId_gst_arrears",
+    "x-auth": "admin",
+    "x-roles": [
+     "super_admin",
+     "finance_admin"
+    ],
+    "parameters": [
+     {
+      "name": "sellerId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "from": {
+          "type": "string",
+          "format": "date"
+         },
+         "to": {
+          "type": "string",
+          "format": "date"
+         },
+         "expectedDuePaise": {
+          "type": "integer",
+          "minimum": 0,
+          "exclusiveMinimum": true
+         },
+         "alreadyCollectedPaise": {
+          "type": "integer",
+          "minimum": 0
+         },
+         "chargePaise": {
+          "type": "integer",
+          "minimum": 0
+         },
+         "reason": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 1000
+         },
+         "approvedBy": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+         }
+        },
+        "required": [
+         "from",
+         "to",
+         "expectedDuePaise",
+         "alreadyCollectedPaise",
+         "chargePaise",
+         "reason",
+         "approvedBy"
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Created"
+     },
+     "400": {
+      "description": "Invalid input"
+     },
+     "401": {
+      "description": "Not signed in (or the session expired)"
+     },
+     "403": {
+      "description": "Not allowed, or the CSRF token is missing"
+     }
+    }
+   }
+  },
   "/v1/admin/sellers/{sellerId}/impersonate": {
    "post": {
     "tags": [
      "Admin · Sellers"
     ],
     "summary": "--- View as seller (impersonation) -------------------------------------",
-    "description": "Needs a **platform admin** session (you are signed in as one on this page).\n\n**Changes the browser session.** Calling it here signs you in or out of THIS admin session (seller and admin share one session cookie), so the explorer blocks it unless you allow session changes.\n\nSource: `backend/src/routes/adminSellerProfile.ts:355`",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page).\n\n**Changes the browser session.** Calling it here signs you in or out of THIS admin session (seller and admin share one session cookie), so the explorer blocks it unless you allow session changes.\n\nSource: `backend/src/routes/adminSellerProfile.ts:415`",
     "operationId": "post_v1_admin_sellers_sellerId_impersonate",
     "x-auth": "admin",
     "x-roles": [
@@ -5258,7 +5404,7 @@
      "Admin · Sellers"
     ],
     "summary": "--- Update the owner's password ---------------------------------------",
-    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminSellerProfile.ts:133`",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminSellerProfile.ts:155`",
     "operationId": "post_v1_admin_sellers_sellerId_password",
     "x-auth": "admin",
     "x-roles": [
@@ -5321,7 +5467,7 @@
      "Admin · Sellers"
     ],
     "summary": "--- Seller performance + profitability ---------------------------------",
-    "description": "Needs a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/adminSellerProfile.ts:294`",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/adminSellerProfile.ts:354`",
     "operationId": "get_v1_admin_sellers_sellerId_performance",
     "x-auth": "admin",
     "x-roles": [
@@ -5378,7 +5524,7 @@
      "Admin · Sellers"
     ],
     "summary": "--- Pincode access: block pincodes for one seller (optionally one courier) -",
-    "description": "Needs a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/adminSellerProfile.ts:262`",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/adminSellerProfile.ts:322`",
     "operationId": "get_v1_admin_sellers_sellerId_pincode_blocks",
     "x-auth": "admin",
     "x-roles": [
@@ -5412,7 +5558,7 @@
      "Admin · Sellers"
     ],
     "summary": "POST /v1/admin/sellers/{sellerId}/pincode-blocks",
-    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminSellerProfile.ts:271`",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminSellerProfile.ts:331`",
     "operationId": "post_v1_admin_sellers_sellerId_pincode_blocks",
     "x-auth": "admin",
     "x-roles": [
@@ -5485,7 +5631,7 @@
      "Admin · Sellers"
     ],
     "summary": "POST /v1/admin/sellers/{sellerId}/pincode-blocks/remove",
-    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminSellerProfile.ts:283`",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminSellerProfile.ts:343`",
     "operationId": "post_v1_admin_sellers_sellerId_pincode_blocks_remove",
     "x-auth": "admin",
     "x-roles": [
@@ -5547,7 +5693,7 @@
      "Admin · Sellers"
     ],
     "summary": "--- POC details + debit limit + remittance cycle -----------------------",
-    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminSellerProfile.ts:109`",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminSellerProfile.ts:131`",
     "operationId": "patch_v1_admin_sellers_sellerId_poc",
     "x-auth": "admin",
     "x-roles": [
@@ -5631,7 +5777,7 @@
      "Admin · Sellers"
     ],
     "summary": "--- Profile: everything the reference page shows, in one read -----------",
-    "description": "Needs a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/adminSellerProfile.ts:80`",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/adminSellerProfile.ts:102`",
     "operationId": "get_v1_admin_sellers_sellerId_profile",
     "x-auth": "admin",
     "x-roles": [
@@ -5670,7 +5816,7 @@
      "Admin · Sellers"
     ],
     "summary": "Profit = Σ (rate given to the seller − rate got from the courier) over packets in the window.\r The courier rate is the active platform cost ",
-    "description": "Profit = Σ (rate given to the seller − rate got from the courier) over packets in the window.\r The courier rate is the active platform cost card (seller_id NULL) priced with the same slab maths.\n\nNeeds a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/adminSellerProfile.ts:316`",
+    "description": "Profit = Σ (rate given to the seller − rate got from the courier) over packets in the window.\r The courier rate is the active platform cost card (seller_id NULL) priced with the same slab maths.\n\nNeeds a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/adminSellerProfile.ts:376`",
     "operationId": "get_v1_admin_sellers_sellerId_profitability",
     "x-auth": "admin",
     "x-roles": [
@@ -5727,7 +5873,7 @@
      "Admin · Sellers"
     ],
     "summary": "--- Rate card: view / assign -------------------------------------------",
-    "description": "Needs a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/adminSellerProfile.ts:147`",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/adminSellerProfile.ts:169`",
     "operationId": "get_v1_admin_sellers_sellerId_rate_card",
     "x-auth": "admin",
     "x-roles": [
@@ -5936,7 +6082,7 @@
      "Admin · Sellers"
     ],
     "summary": "Everything the \"Assign courier and rates\" screen needs for one seller: all bookable courier services, whether the seller can use each, and t",
-    "description": "Everything the \"Assign courier and rates\" screen needs for one seller: all bookable courier services, whether the seller can use each, and the current card's rows.\n\nNeeds a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/adminSellerProfile.ts:177`",
+    "description": "Everything the \"Assign courier and rates\" screen needs for one seller: all bookable courier services, whether the seller can use each, and the current card's rows.\n\nNeeds a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/adminSellerProfile.ts:199`",
     "operationId": "get_v1_admin_sellers_sellerId_rate_setup",
     "x-auth": "admin",
     "x-roles": [
@@ -6113,7 +6259,7 @@
      "Admin · Sellers"
     ],
     "summary": "--- Wallet notes: credit note adds money, debit note deducts ------------",
-    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminSellerProfile.ts:233`",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminSellerProfile.ts:255`",
     "operationId": "post_v1_admin_sellers_sellerId_wallet_notes",
     "x-auth": "admin",
     "x-roles": [
@@ -7197,7 +7343,7 @@
      "Analytics"
     ],
     "summary": "Figures are shared for a few seconds between tabs; a booking, cancel or tracking update by this seller clears them (invalidateMetrics).",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nThe input has extra cross-field checks in code (refine).\n\nSource: `backend/src/routes/analytics.ts:192`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nThe input has extra cross-field checks in code (refine).\n\nSource: `backend/src/routes/analytics.ts:191`",
     "operationId": "get_v1_analytics_dashboard",
     "x-auth": "seller",
     "parameters": [
@@ -7250,7 +7396,7 @@
      "Analytics"
     ],
     "summary": "Pickup reschedule: every missed pickup gets a fresh pickup window tomorrow. The courier is not contacted from here.",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/analytics.ts:198`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/analytics.ts:197`",
     "operationId": "post_v1_analytics_dashboard_reschedule_pickups",
     "x-auth": "seller",
     "requestBody": {
@@ -7821,7 +7967,7 @@
      "Billing"
     ],
     "summary": "COD remittance: headline figures plus every payout cycle.",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/billing.ts:81`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/billing.ts:85`",
     "operationId": "get_v1_billing_cod",
     "x-auth": "seller",
     "parameters": [
@@ -7863,7 +8009,7 @@
      "Billing"
     ],
     "summary": "Per-shipment charge breakdown. Components the platform does not model (RTO / insurance surcharges)\r are not invented here; the client shows ",
-    "description": "Per-shipment charge breakdown. Components the platform does not model (RTO / insurance surcharges)\r are not invented here; the client shows them as \"–\".\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/billing.ts:52`",
+    "description": "Per-shipment charge breakdown. Components the platform does not model (RTO / insurance surcharges)\r are not invented here; the client shows them as \"–\". gst_paise is the GST the wallet really paid (from the ledger): null = booked before\r wallet debits carried GST (migration 0091), so the page never shows a total the wallet was not charged.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/billing.ts:53`",
     "operationId": "get_v1_billing_shipping_charges",
     "x-auth": "seller",
     "parameters": [
@@ -8860,7 +9006,7 @@
      "Impersonation"
     ],
     "summary": "GET /v1/impersonation",
-    "description": "Public: no session needed.\n\nSource: `backend/src/routes/adminSellerProfile.ts:376`",
+    "description": "Public: no session needed.\n\nSource: `backend/src/routes/adminSellerProfile.ts:436`",
     "operationId": "get_v1_impersonation",
     "x-auth": "public",
     "responses": {
@@ -8877,7 +9023,7 @@
      "Impersonation"
     ],
     "summary": "POST /v1/impersonation/exit",
-    "description": "Public: no session needed.\n\n**Changes the browser session.** Calling it here signs you in or out of THIS admin session (seller and admin share one session cookie), so the explorer blocks it unless you allow session changes.\n\nSource: `backend/src/routes/adminSellerProfile.ts:381`",
+    "description": "Public: no session needed.\n\n**Changes the browser session.** Calling it here signs you in or out of THIS admin session (seller and admin share one session cookie), so the explorer blocks it unless you allow session changes.\n\nSource: `backend/src/routes/adminSellerProfile.ts:441`",
     "operationId": "post_v1_impersonation_exit",
     "x-auth": "public",
     "x-session-change": true,
@@ -13819,7 +13965,7 @@
      "Shipping"
     ],
     "summary": "The seller's current rate chart: every enabled courier service with its zone-wise slabs (information only; prices are worked out in the rate",
-    "description": "The seller's current rate chart: every enabled courier service with its zone-wise slabs (information only; prices are worked out in the rate calculator).\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/billing.ts:111`",
+    "description": "The seller's current rate chart: every enabled courier service with its zone-wise slabs (information only; prices are worked out in the rate calculator).\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/billing.ts:115`",
     "operationId": "get_v1_shipping_rate_card",
     "x-auth": "seller",
     "responses": {

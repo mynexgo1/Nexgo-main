@@ -7,9 +7,6 @@ import { requirePlatformAdmin } from '../lib/adminAuth.js';
 import { aggregatorBalances } from '../lib/aggregatorBalance.js';
 import { workerHealth } from '../lib/workerHealth.js';
 import { IST, cached, codPending, invalidateMetrics, pct, pickupMissedSql, pickupPendingSql, windowSql } from '../lib/metrics.js';
-import { gstOn } from '../lib/money.js';
-
-const withGst = (paise: number) => paise + gstOn(paise);
 
 function seller(request: FastifyRequest) { if (!request.principal) throw Object.assign(new Error('Authentication required'), { statusCode: 401 }); return request.principal.sellerId; }
 
@@ -35,13 +32,15 @@ const summarize = async (client: Pool | PoolClient, q: Range, sellerId?: string)
     // Why parcels hit an NDR: cases opened in the window (same window as every other card).
     client.query<{ reason: string; n: number }>(`SELECT ndr_reason::text AS reason, count(*)::int AS n FROM ndr_cases WHERE ${windowSql('opened_at', f, t, d)} ${sc} GROUP BY 1 ORDER BY 2 DESC LIMIT 8`, args),
     // One pass over the window's shipments.
-    client.query<{ shipped: number; delivered: number; rto: number; lost: number; ndr_hit: number; spend: string; rto_forward: string; avg_days: string | null }>(
+    client.query<{ shipped: number; delivered: number; rto: number; lost: number; ndr_hit: number; spend: string; gst: string; rto_forward: string; avg_days: string | null }>(
       `SELECT count(*) FILTER (WHERE sh.state <> 'cancelled')::int AS shipped,
               count(*) FILTER (WHERE sh.state = 'delivered')::int AS delivered,
               count(*) FILTER (WHERE sh.state IN ('rto','rto_in_transit'))::int AS rto,
               count(*) FILTER (WHERE sh.state = 'lost')::int AS lost,
               count(*) FILTER (WHERE sh.state <> 'cancelled' AND EXISTS (SELECT 1 FROM ndr_cases n WHERE n.shipment_id = sh.id))::int AS ndr_hit,
               COALESCE(sum(sh.shipping_charge_paise) FILTER (WHERE sh.state <> 'cancelled'),0)::bigint AS spend,
+              (SELECT COALESCE(sum(w.gst_paise),0)::bigint FROM wallet_entries w JOIN shipments sh ON w.reference_type = 'shipment' AND w.reference_id = sh.id::text
+                WHERE w.gst_paise IS NOT NULL AND sh.state <> 'cancelled' AND ${win('sh.created_at')} ${al('sh')}) AS gst,
               COALESCE(sum(sh.shipping_charge_paise) FILTER (WHERE sh.state IN ('rto','rto_in_transit')),0)::bigint AS rto_forward,
               avg(EXTRACT(EPOCH FROM (sh.delivered_at - sh.booked_at)) / 86400) FILTER (WHERE sh.state = 'delivered' AND sh.delivered_at IS NOT NULL AND sh.booked_at IS NOT NULL) AS avg_days
        FROM shipments sh WHERE ${win('sh.created_at')} ${al('sh')}`, args),
@@ -129,7 +128,7 @@ const summarize = async (client: Pool | PoolClient, q: Range, sellerId?: string)
   const pv = prev.rows[0]; const pFinished = pv.delivered + pv.rto + pv.lost;
   const bk = buckets.rows[0]; const ql = quality.rows[0];
   const ZONE_ORDER: [string, string][] = [['within_city', 'Zone A'], ['within_state', 'Zone B'], ['metro_to_metro', 'Zone C'], ['rest_of_india', 'Zone D'], ['ne_jk', 'Zone E']];
-  const finished = s.delivered + s.rto + s.lost;
+  const finished = s.delivered + s.rto + s.lost; const spend = Number(s.spend) + Number(s.gst);
   const payMix = (mode: string) => { const r = payments.rows.find((x) => x.mode === mode); return { orders: r ? Number(r.orders) : 0, valuePaise: r ? Number(r.value) : 0 }; };
   return {
     window: explicit ?? { days: q.days },
@@ -140,7 +139,7 @@ const summarize = async (client: Pool | PoolClient, q: Range, sellerId?: string)
       deliveryRate: pct(s.delivered, finished), rtoRate: pct(s.rto, finished), ndrRate: pct(s.ndr_hit, s.shipped),
       avgDeliveryDays: s.avg_days === null ? null : Math.round(Number(s.avg_days) * 10) / 10,
       pickupCompliance: pct(pickups.rows[0].on_time, pickups.rows[0].due),
-      shippingSpendPaise: withGst(Number(s.spend)), avgShippingPaise: s.shipped ? Math.round(withGst(Number(s.spend)) / s.shipped) : null, // incl. 18% GST, as debited
+      shippingSpendPaise: spend, avgShippingPaise: s.shipped ? Math.round(spend / s.shipped) : null, // freight + the GST the wallet really paid (none before migration 0091)
       orderCancelled: o.cancelled,
     },
     rto: { count: s.rto, ratePct: pct(s.rto, finished), forwardFreightPaise: Number(s.rto_forward), returnFreightPaise: Number(rtoCost.rows[0].v) },

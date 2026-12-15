@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { adminApi, apiFetch, ApiError } from '@/lib/api';
 import { useAppState } from '@/lib/AppStateContext';
+import { askConfirm } from '@/lib/dialog';
 import { openSellerFile } from '@/lib/uploadFile';
 import * as T from '@/lib/theme';
 
@@ -71,6 +72,60 @@ function WalletModal({ sellerId, balance, onClose, onDone }) {
     <Label>Reason (shown on the wallet ledger)<input style={FIELD} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={300} required /></Label>
     {error && <div role="alert" style={{ color: '#B23A2B', fontSize: 12.5 }}>{error}</div>}
     <Btn type="submit" tone="primary" disabled={busy || !(Number(amount) >= 1) || reason.trim().length < 3}>{busy ? 'Posting…' : type === 'credit' ? 'Post credit note' : 'Post debit note'}</Btn>
+  </form></Modal>;
+}
+
+// GST on parcels booked before wallet debits carried it: the admin decides per period, and every decision is kept for good (who, why, how much).
+function GstArrearsModal({ sellerId, balance, onClose, onDone }) {
+  const { showToast } = useAppState();
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const [from, setFrom] = useState(`${today.slice(0, 7)}-01`); const [to, setTo] = useState(today);
+  const [data, setData] = useState(null); const [already, setAlready] = useState(''); const [charge, setCharge] = useState('');
+  const [reason, setReason] = useState(''); const [approvedBy, setApprovedBy] = useState('');
+  const [busy, setBusy] = useState(false); const [error, setError] = useState('');
+  const paise = (v) => Math.round(Number(v || 0) * 100); const digits = (set) => (e) => set(e.target.value.replace(/[^0-9.]/g, ''));
+  const check = async () => {
+    setBusy(true); setError(''); setData(null);
+    try { setData(await apiFetch(`/v1/admin/sellers/${sellerId}/gst-arrears?from=${from}&to=${to}`)); setAlready(''); setCharge(''); }
+    catch (err) { setError(errText(err, 'GST could not be checked')); } finally { setBusy(false); }
+  };
+  const waived = data ? data.duePaise - paise(already) - paise(charge) : 0;
+  const submit = async (e) => {
+    e.preventDefault();
+    const message = `${paise(charge) ? `${money(paise(charge))} is debited from this seller's wallet now (balance after: ${money(Number(balance) - paise(charge))}).` : 'Nothing is debited.'} Already collected: ${money(paise(already))}. Not collected (waived): ${money(waived)}. This record cannot be changed or deleted later.`;
+    if (!(await askConfirm({ title: 'Record this decision?', message, confirmLabel: 'Yes, record it', danger: paise(charge) > 0 }))) return;
+    setBusy(true); setError('');
+    try {
+      await apiFetch(`/v1/admin/sellers/${sellerId}/gst-arrears`, { method: 'POST', body: { from, to, expectedDuePaise: data.duePaise, alreadyCollectedPaise: paise(already), chargePaise: paise(charge), reason, approvedBy } });
+      showToast('Decision recorded.'); onDone(); onClose();
+    } catch (err) { setError(errText(err, 'Decision could not be recorded')); } finally { setBusy(false); }
+  };
+  const small = { fontSize: 12.5, color: 'var(--ops-muted)' };
+  return <Modal heading="GST on old parcels" wide onClose={onClose}><form onSubmit={submit} style={{ display: 'grid', gap: 12 }}>
+    <div style={small}>Parcels booked before GST was added to wallet charges. Nothing is debited until you record a decision.</div>
+    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 8, alignItems: 'end' }}>
+      <Label>Booked from<input type="date" style={FIELD} value={from} max={to} onChange={(e) => { setFrom(e.target.value); setData(null); }} required /></Label>
+      <Label>Booked to<input type="date" style={FIELD} value={to} min={from} onChange={(e) => { setTo(e.target.value); setData(null); }} required /></Label>
+      <Btn onClick={check} disabled={busy || !from || !to}>{busy && !data ? 'Checking…' : 'Check GST'}</Btn>
+    </div>
+    {data && <>
+      <div><Row k="Parcels without GST" v={data.parcels} /><Row k="GST due (18%)" v={money(data.duePaise)} /><Row k="Wallet balance" v={money(balance)} /></div>
+      {data.debitNotes.length > 0 && <details style={small}><summary style={{ cursor: 'pointer' }}>Manual debit notes on this account ({data.debitNotes.length}): check which were GST</summary>{data.debitNotes.map((n, i) => <Row key={i} k={`${dateOnly(n.created_at)} · ${n.description}`} v={money(n.amount_paise)} />)}</details>}
+      {data.duePaise > 0 && <>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+          <Label>Already collected by hand (₹)<input style={FIELD} inputMode="decimal" placeholder="0" value={already} onChange={digits(setAlready)} /></Label>
+          <Label>Debit from wallet now (₹)<input style={FIELD} inputMode="decimal" placeholder="0" value={charge} onChange={digits(setCharge)} /></Label>
+        </div>
+        <div style={{ fontSize: 13, color: waived < 0 ? '#B23A2B' : 'var(--ops-text)' }}>{waived < 0 ? 'These amounts are more than the GST due.' : <>Not collected (waived): <b>{money(waived)}</b></>}</div>
+        <Label>Approved by (who took this decision)<input style={FIELD} value={approvedBy} onChange={(e) => setApprovedBy(e.target.value)} minLength={2} maxLength={120} required /></Label>
+        <Label>Reason (at least 10 characters)<input style={FIELD} value={reason} onChange={(e) => setReason(e.target.value)} minLength={10} maxLength={1000} required /></Label>
+        <Btn type="submit" tone="primary" disabled={busy || !(waived >= 0) || reason.trim().length < 10 || approvedBy.trim().length < 2}>{busy ? 'Saving…' : 'Record decision'}</Btn>
+      </>}
+      {data.decisions.length > 0 && <div><b style={{ fontSize: 13 }}>Recorded decisions</b>{data.decisions.map((d) => <div key={d.id} style={{ borderTop: '1px solid var(--ops-border)', padding: '8px 0', fontSize: 12.5 }}>
+        <b>{dateOnly(d.period_start)} to {dateOnly(d.period_end)}</b> · {d.parcel_count} parcels · due {money(d.gst_due_paise)} · debited {money(d.charged_paise)} · by hand {money(d.already_collected_paise)} · waived {money(d.waived_paise)}
+        <div style={small}>{d.reason}. Approved by {d.approved_by}; recorded by {d.decided_by}, {dateTime(d.decided_at)}</div></div>)}</div>}
+    </>}
+    {error && <div role="alert" style={{ color: '#B23A2B', fontSize: 12.5 }}>{error}</div>}
   </form></Modal>;
 }
 
@@ -342,6 +397,7 @@ export default function AdminSellerProfile({ sellerId }) {
   const menu = [
     { label: 'Update password', onClick: () => setModal('password') },
     { label: 'Manage wallet (credit / debit note)', onClick: () => setModal('wallet') },
+    { label: 'GST on old parcels', onClick: () => setModal('gst') },
     { label: 'View rate card', onClick: () => setModal('rate') },
     { label: 'Assign rate card', onClick: () => router.push(`/admin/rate-cards/${sellerId}/assign`) },
     { label: `Pincode access${p.blockedPincodeCount ? ` (${p.blockedPincodeCount} blocked)` : ''}`, onClick: () => setModal('pincodes') },
@@ -414,6 +470,7 @@ export default function AdminSellerProfile({ sellerId }) {
         <div style={{ display: 'grid', gap: 16 }}>
           <Section heading="Quick actions"><div style={{ display: 'grid', gap: 8 }}>
             <Btn onClick={() => setModal('wallet')}>Manage wallet (credit / debit note)</Btn>
+            <Btn onClick={() => setModal('gst')}>GST on old parcels</Btn>
             <Btn onClick={() => router.push(`/admin/rate-cards/${sellerId}/assign`)}>Assign rate card</Btn>
             <Btn onClick={() => setModal('rate')}>View rate card</Btn>
             <Btn onClick={() => setModal('pincodes')}>Pincode access{p.blockedPincodeCount ? ` (${p.blockedPincodeCount} blocked)` : ''}</Btn>
@@ -431,6 +488,7 @@ export default function AdminSellerProfile({ sellerId }) {
 
       {modal === 'password' && <PasswordModal sellerId={sellerId} owner={p.owner_email} onClose={() => setModal(null)} />}
       {modal === 'wallet' && <WalletModal sellerId={sellerId} balance={p.wallet_balance_paise} onClose={() => setModal(null)} onDone={load} />}
+      {modal === 'gst' && <GstArrearsModal sellerId={sellerId} balance={p.wallet_balance_paise} onClose={() => setModal(null)} onDone={load} />}
       {(modal === 'rate' || modal === 'assign') && <RateCardModal sellerId={sellerId} assign={modal === 'assign'} onClose={() => setModal(null)} onDone={load} />}
       {modal === 'pincodes' && <PincodeModal sellerId={sellerId} onClose={() => setModal(null)} onDone={load} />}
     </div>
