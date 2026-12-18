@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ZONES, slabsFromRates, blankSlab, nextSlabStartKg, validateSlabs, buildRatePayload, toPaise, kgToG, rupees } from '../lib/rateConfig.js';
+import { ZONES, slabsFromRates, blankSlab, nextSlabStartKg, defaultOverweight, validateSlabs, buildRatePayload, toPaise, kgToG, rupees } from '../lib/rateConfig.js';
 
 const SERVICES = [
   { id: 'bd', name: 'Surface 500g', provider_name: 'Blue Dart', supports_cod: true },
@@ -167,4 +167,11 @@ test('heavier-parcel handling is per configuration: default one parcel with step
   const row = { service_id: 'bd', zone_code: 'national', min_weight_g: 0, overweight_mode: 'split', base_weight_g: 250, base_price_paise: 4000, additional_weight_g: 250, additional_price_paise: 3000, cod_fee_paise: 0, cod_percent_bps: 0, fuel_surcharge_bps: 0, rto_base_price_paise: null, rto_additional_price_paise: null };
   assert.equal(slabsFromRates([row])[0].overweight, 'split');
   assert.equal(slabsFromRates([{ ...row, overweight_mode: 'step' }])[0].overweight, 'step');
+});
+
+test('only Shiprocket 250 g products start as "ship in parts"', () => {
+  for (const name of ['Delhivery 250gm', 'Xpressbees 250gm Surface']) assert.equal(defaultOverweight({ aggregator: 'shiprocket', name }), 'split');
+  assert.equal(defaultOverweight({ aggregator: 'lorrigo', name: 'Delhivery 250 gms' }), 'step');
+  for (const name of ['Delhivery Surface', 'DTDC Air 500gm', 'Amazon Shipping Surface 1kg']) assert.equal(defaultOverweight({ aggregator: 'shiprocket', name }), 'step');
+  assert.equal(defaultOverweight(undefined), 'step');
 });

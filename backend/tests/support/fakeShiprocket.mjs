@@ -54,7 +54,7 @@ export function startFakeShiprocket({ port = 4666, latencyMs = 100, courierIds =
       }
       if (method === 'GET' && path === '/courier/serviceability/') {
         count('GET /courier/serviceability/');
-        const q = new URL(req.url, 'http://x').searchParams; const weight = Number(q.get('weight')); const only = q.get('courier_company_id');
+        const q = new URL(req.url, 'http://x').searchParams; const weight = Math.max(Number(q.get('weight')), Number(q.get('length')) * Number(q.get('breadth')) * Number(q.get('height')) / 5000); /* like the real one: the box counts */ const only = q.get('courier_company_id');
         const fits = (id) => !(mode.maxWeight[id] < weight);
         const row = (id) => ({ courier_company_id: id, courier_name: 'Fake Courier ' + id, rate: 60, etd: '3 days' });
         if (only) {

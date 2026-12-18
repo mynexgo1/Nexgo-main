@@ -120,6 +120,30 @@ describe('Shiprocket adapter: booking', () => {
     expect(calls.some((c) => c.path === '/courier/assign/awb')).toBe(false);
   });
 
+  // Seen live 2026-12-18: 0.15 kg in a 30x25x5 cm box passed the check (no box size sent), then Delhivery 250gm gave no AWB.
+  it('the price check carries the box size, and a refusal names the box', async () => {
+    let asked: URLSearchParams | null = null;
+    const calls = fakeShiprocket(happy({ 'GET /courier/serviceability/': (url) => { asked = url.searchParams; return json({ status: 404, message: 'No Courier serviceable for entered pincodes.' }); } }));
+    const big = { weightG: 150, lengthMm: 300, widthMm: 250, heightMm: 50, volumetricWeightG: 750 };
+    const err = await new ShiprocketAdapter('api-y@example.com', 'pw', 'https://sr-y.test').book(request({ details: details({ pickupHubId: 'NX-hub', package: big }) })).catch((e) => e);
+    expect(Object.fromEntries(asked!)).toMatchObject({ weight: '0.15', length: '30', breadth: '25', height: '5', courier_company_id: '10' });
+    expect(err).toMatchObject({ statusCode: 422, laneRefusal: true });
+    expect(err.message).toMatch(/0\.75 kg \(by its 30x25x5 cm box; actual weight 0\.15 kg\)/);
+    expect(err.message).toMatch(/choose another courier\.$/); // not cut off by the 300-character limit
+    expect(calls.some((c) => c.path === '/orders/create/adhoc')).toBe(false);
+  });
+
+  it('a 200 refusal shows the courier\'s nested reason; a nested balance reason pauses bookings; no reason is never "error 200"', async () => {
+    const refusal = (data: unknown) => happy({ 'POST /courier/assign/awb': () => json({ awb_assign_status: 0, response: { data } }) });
+    const book = (n: string) => new ShiprocketAdapter(`api-z${n}@example.com`, 'pw', `https://sr-z${n}.test`).book(request({ details: details({ pickupHubId: 'NX-hub' }) })).catch((e) => e);
+    fakeShiprocket(refusal({ awb_assign_error: 'Courier is temporarily disabled' }));
+    expect(await book('1')).toMatchObject({ statusCode: 422, message: expect.stringContaining('Courier is temporarily disabled') });
+    fakeShiprocket(refusal({ awb_assign_error: 'Insufficient wallet balance' }));
+    expect(await book('2')).toMatchObject({ statusCode: 503, message: BOOKING_PAUSED });
+    fakeShiprocket(refusal({}));
+    const none = await book('3'); expect(none.statusCode).toBe(422); expect(none.message).toMatch(/gave no reason/); expect(none.message).not.toMatch(/200/);
+  });
+
   it('bad customer data is refused before any call', async () => {
     const calls = fakeShiprocket(happy());
     const a = new ShiprocketAdapter('api-h@example.com', 'pw', 'https://sr-h.test');

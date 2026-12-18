@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation';
 import { adminApi, apiFetch, ApiError } from '@/lib/api';
 import { useAppState } from '@/lib/AppStateContext';
 import CourierPicker from '@/components/CourierPicker';
-import { ZONES, toPaise, kgToG, slabsFromRates, blankSlab, nextSlabStartKg, validateSlabs, buildRatePayload } from '@/lib/rateConfig';
+import { ZONES, toPaise, kgToG, slabsFromRates, blankSlab, nextSlabStartKg, defaultOverweight, validateSlabs, buildRatePayload } from '@/lib/rateConfig';
 
 const CARD = { background: 'var(--ops-surface)', border: '1px solid var(--ops-border)', borderRadius: 12, boxShadow: 'var(--ops-shadow)' };
 const FIELD = { height: 34, boxSizing: 'border-box', border: '1px solid var(--ops-border)', borderRadius: 8, padding: '0 9px', background: 'var(--ops-surface)', color: 'var(--ops-text)', fontSize: 13, width: '100%' };
@@ -164,8 +164,8 @@ export default function AdminRateAssign({ sellerId, mode, mobile }) {
   const addConfig = () => setSlabs((all) => [...all, blankSlab('')]);
   const pickCourier = (key, serviceId) => {
     // A second configuration for the same courier is a heavier slab: it starts where the heaviest existing one's first weight ends.
-    patchSlab(key, { serviceId, fromKg: nextSlabStartKg(slabs, key, serviceId) });
     const svc = serviceOf(serviceId);
+    patchSlab(key, { serviceId, fromKg: nextSlabStartKg(slabs, key, serviceId), overweight: defaultOverweight(svc) });
     // COD is on by default only for a courier the seller did not have before; an existing choice is kept.
     if (svc) setOffered((o) => ({ ...o, [serviceId]: { on: true, cod: o[serviceId]?.on ? o[serviceId].cod : !!svc.supports_cod } }));
   };

@@ -229,6 +229,20 @@ const q200 = await call('POST', '/v1/shipping/quotes', { destinationPincode: '40
 const q300 = await call('POST', '/v1/shipping/quotes', { destinationPincode: '400002', pickupPincode: '400001', weightG: 300, paymentMode: 'prepaid', orderValue: 500 });
 T('The refusal of a 0.3 kg parcel does not hide the courier for a 0.2 kg parcel on the same lane', hasSvc(q200.j?.quotes) && !hasSvc(q200.j?.unavailable), JSON.stringify(q200.j?.unavailable));
 T('...but a 0.3 kg parcel now shows it as not available, with the reason', !hasSvc(q300.j?.quotes) && hasSvc(q300.j?.unavailable), JSON.stringify(q300.j?.unavailable));
+const boxed = { destinationPincode: '400003', pickupPincode: '400001', weightG: 150, paymentMode: 'prepaid', orderValue: 500 };
+await db.query(`INSERT INTO courier_lane_refusals (service_id, pickup_pincode, destination_pincode, reason, refused_weight_g) VALUES ($1, '400001', '400003', 'box', 750)`, [svc]);
+const qBig = await call('POST', '/v1/shipping/quotes', { ...boxed, lengthMm: 300, widthMm: 250, heightMm: 50 });
+const qSmall = await call('POST', '/v1/shipping/quotes', { ...boxed, lengthMm: 180, widthMm: 100, heightMm: 30 });
+T('A refusal for a 0.75 kg box hides the courier for that box only, not for a small box of the same weight', !hasSvc(qBig.j?.quotes) && hasSvc(qSmall.j?.quotes), JSON.stringify([qBig.j?.unavailable, qSmall.j?.unavailable]));
+// The real case of 2026-12-18: 150 g COD in a 30x25x5 cm box bills 750 g on a courier that stops at 250 g.
+await db.query("UPDATE rate_card_rates SET overweight_mode = 'split' WHERE rate_card_id = $1 AND service_id = $2", [card, svc]);
+const boxNo = `BOX${stamp}`; const boxWallet = await wallet();
+const boxOrder = (await call('POST', '/v1/orders/bulk', { orders: [{ warehouseId: wh.j.id, orderNumber: boxNo, paymentMode: 'cod', codAmountPaise: 35000, customer: { fullName: 'Box Buyer', phone: '9876543210', addressLine1: '12 Road', city: 'Mumbai', state: 'Maharashtra', pincode: '400002' }, items: [{ sku: 'S', name: 'Item', quantity: 1, unitPricePaise: 35000, weightG: 150 }], package: { weightG: 150, lengthMm: 300, widthMm: 250, heightMm: 50 } }] })).j.results[0].id;
+const boxB = await until(await queueBatch([boxOrder]), (x) => !!x.finished_at);
+const boxKids = (await db.query("SELECT o.total_weight_g::int w, o.volumetric_weight_g::int v, o.cod_amount_paise::int cod, sh.awb, sh.shipping_charge_paise::int ch FROM orders o LEFT JOIN shipments sh ON sh.order_id = o.id WHERE o.seller_id = $1 AND o.order_number LIKE $2 ORDER BY o.order_number", [sellerId, `${boxNo}-S%`])).rows;
+T('A light parcel in a big box (bills 750 g) is booked as three 250 g parcels', boxB?.assigned === 1 && boxKids.length === 3 && boxKids.every((k) => k.awb && k.w === 50 && k.v === 250), JSON.stringify([boxB?.results, boxKids]));
+T('...the COD adds up to the order, and the wallet pays exactly the three charges', boxKids.reduce((s, k) => s + k.cod, 0) === 35000 && boxWallet - (await wallet()) === boxKids.reduce((s, k) => s + gross(k.ch), 0), JSON.stringify(boxKids));
+await db.query("UPDATE rate_card_rates SET overweight_mode = 'step' WHERE rate_card_id = $1 AND service_id = $2", [card, svc]);
 fake.mode.shortlist = Infinity; fake.mode.maxWeight = {};
 
 // ---- monthly invoices: last month's used packets (cancelled ones left out), one invoice per seller, a second run creates nothing
