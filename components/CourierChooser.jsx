@@ -7,6 +7,7 @@ import { apiFetch, ApiError, bookingErrorToast, isFundsMessage } from '@/lib/api
 import { useAppState } from '@/lib/AppStateContext';
 import * as T from '@/lib/theme';
 import { Btn } from './Kit';
+import { priceParts } from '@/lib/priceParts';
 
 const CARD = { background: 'var(--nx-surface)', border: '1px solid var(--nx-border)', borderRadius: 12, boxShadow: '0 1px 2px rgba(20,44,66,.04), 0 10px 28px rgba(20,44,66,.055)' };
 const inr = (rupees) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(Number(rupees || 0));
@@ -74,7 +75,7 @@ function SingleOrder({ order, onClose, onDone }) {
       orderValue: Number(order.subtotal_paise || 0) / 100, weightG: Math.max(1, Number(order.total_weight_g) || 1), paymentMode: order.payment_mode,
       ...(order.package_length_mm && order.package_width_mm && order.package_height_mm ? { lengthMm: order.package_length_mm, widthMm: order.package_width_mm, heightMm: order.package_height_mm } : {}),
     } })
-      .then((x) => live && setState({ loading: false, quotes: x.quotes || [], unavailable: x.unavailable || [], error: (x.quotes || []).length ? '' : 'No courier can take this order for this pincode, weight and payment mode.' }))
+      .then((x) => live && setState({ loading: false, billedG: x.chargeableWeightG || 0, quotes: x.quotes || [], unavailable: x.unavailable || [], error: (x.quotes || []).length ? '' : 'No courier can take this order for this pincode, weight and payment mode.' }))
       .catch((e) => live && setState({ loading: false, quotes: [], unavailable: [], error: e instanceof ApiError ? e.message : 'Courier rates could not be loaded.' }));
     return () => { live = false; };
   }, [order]);
@@ -106,7 +107,7 @@ function SingleOrder({ order, onClose, onDone }) {
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start' }}>
         <div>
           <b style={{ fontSize: 16, color: T.TEXT }}>Choose a courier</b>
-          <div style={{ fontSize: 12.5, color: T.TEXT_MUTED, marginTop: 3 }}>{order.order_number} · {order.customer_city || ''} {order.customer_pincode} · {(Number(order.total_weight_g) / 1000).toFixed(2)} kg · {order.payment_mode === 'cod' ? 'COD' : 'Prepaid'}{order.warehouse_name ? ` · from ${order.warehouse_name}` : ''}</div>
+          <div style={{ fontSize: 12.5, color: T.TEXT_MUTED, marginTop: 3 }}>{order.order_number} · {order.customer_city || ''} {order.customer_pincode} · {(Number(order.total_weight_g) / 1000).toFixed(2)} kg{state.billedG > Number(order.total_weight_g) ? ` (billed ${(state.billedG / 1000).toFixed(2)} kg by box size)` : ''} · {order.payment_mode === 'cod' ? `COD ${inr(Number(order.cod_amount_paise || 0) / 100)}` : 'Prepaid'}{order.warehouse_name ? ` · from ${order.warehouse_name}` : ''}</div>
         </div>
         <Btn small onClick={onClose}>Close</Btn>
       </div>
@@ -121,9 +122,9 @@ function SingleOrder({ order, onClose, onDone }) {
               <input type="radio" name="courier" checked={on} onChange={() => setPick(key)} />
               <span style={{ flex: 1, minWidth: 0 }}>
                 <b style={{ display: 'block', fontSize: 13.5, color: T.TEXT }}>{q.provider.name} <span style={{ fontWeight: 500, color: T.TEXT_SECONDARY }}>{q.service.name.replace(new RegExp(`^${q.provider.name}\\s*`, 'i'), '') || 'Standard'}</span></b>
-                <small style={{ color: T.TEXT_MUTED }}>{days(q.tat)} · {q.service.type === 'air' || q.service.type === 'express' ? 'Air' : 'Surface'}{q.parts > 1 ? ` · ships as ${q.parts} parcels` : ''}{q.tags?.includes('cheapest') ? ' · Cheapest' : ''}{q.tags?.includes('fastest') ? ' · Fastest' : ''}{order.payment_mode === 'cod' && q.price.codFee ? ` · COD fee ${inr(q.price.codFee)}` : ''}</small>
+                <small style={{ color: T.TEXT_MUTED }}>{days(q.tat)} · {q.service.type === 'air' || q.service.type === 'express' ? 'Air' : 'Surface'}{q.tags?.includes('cheapest') ? ' · Cheapest' : ''}{q.tags?.includes('fastest') ? ' · Fastest' : ''}</small>
               </span>
-              <span style={{ textAlign: 'right' }}><b style={{ fontSize: 14.5, color: T.TEXT }}>{inr(q.price.total)}</b><small style={{ display: 'block', color: T.TEXT_MUTED }}>+ {inr(q.price.gst)} GST</small></span>
+              <span style={{ textAlign: 'right' }}><b style={{ fontSize: 14.5, color: T.TEXT }}>{inr(q.price.totalWithGst)}</b><small style={{ display: 'block', color: T.TEXT_MUTED }}>{priceParts(q.price)}</small></span>
             </label>
           );
         })}
@@ -141,10 +142,10 @@ function SingleOrder({ order, onClose, onDone }) {
         </div>
       )}
       <div style={{ display: 'flex', gap: 10, marginTop: 16, flexWrap: 'wrap' }}>
-        <Btn primary loading={busy} disabled={!chosen} onClick={book}>{busy ? 'Booking…' : chosen ? `Book with ${chosen.provider.name} · ${inr(chosen.price.total)}` : 'Select a courier to book'}</Btn>
+        <Btn primary loading={busy} disabled={!chosen} onClick={book}>{busy ? 'Booking…' : chosen ? `Book with ${chosen.provider.name} · ${inr(chosen.price.totalWithGst)}` : 'Select a courier to book'}</Btn>
         <Btn loading={busy} onClick={async () => { setBusy(true); try { await assignCouriers([order.id], showToast, async () => onDone()); } catch (e) { showToast(e instanceof ApiError ? e.message : 'The order could not be queued. Please try again.', 'error'); } finally { setBusy(false); } }}>Let NEXGO pick by my courier priority</Btn>
       </div>
-      <div style={{ marginTop: 10, fontSize: 12, color: T.TEXT_MUTED }}>Booking charges your wallet the freight shown (GST is invoiced separately) and creates the AWB.</div>
+      <div style={{ marginTop: 10, fontSize: 12, color: T.TEXT_MUTED }}>Booking charges your wallet the total shown, GST included, and creates one AWB.</div>
     </>
   );
 }

@@ -48,7 +48,6 @@ const rateCardInput = z.object({
     serviceId: z.string().uuid(),
     zoneCode: z.string().min(2).max(40).default('national'),
     minWeightG: z.number().int().min(0).default(0),
-    overweightMode: z.enum(['step', 'split']).default('step'), // heavier than the base weight: charge extra steps, or ship as parcels of the base weight
     baseWeightG: z.number().int().min(1).default(500),
     basePricePaise: z.number().int().min(0),
     additionalWeightG: z.number().int().min(1).default(500),
@@ -252,9 +251,9 @@ If you did not ask for this, ignore this email.`);
       // other seller options from the next quote.
       await client.query(
         `INSERT INTO rate_card_rates (rate_card_id, service_id, zone_code, min_weight_g, base_weight_g, base_price_paise,
-          additional_weight_g, additional_price_paise, cod_fee_paise, fuel_surcharge_bps, cod_percent_bps, rto_base_price_paise, rto_additional_price_paise, overweight_mode)
+          additional_weight_g, additional_price_paise, cod_fee_paise, fuel_surcharge_bps, cod_percent_bps, rto_base_price_paise, rto_additional_price_paise)
          SELECT $1, r.service_id, r.zone_code, r.min_weight_g, r.base_weight_g, r.base_price_paise,
-           r.additional_weight_g, r.additional_price_paise, r.cod_fee_paise, r.fuel_surcharge_bps, r.cod_percent_bps, r.rto_base_price_paise, r.rto_additional_price_paise, r.overweight_mode
+           r.additional_weight_g, r.additional_price_paise, r.cod_fee_paise, r.fuel_surcharge_bps, r.cod_percent_bps, r.rto_base_price_paise, r.rto_additional_price_paise
          FROM rate_card_rates r
          WHERE NOT $3::boolean AND r.rate_card_id = (SELECT id FROM rate_cards WHERE seller_id IS NOT DISTINCT FROM $2 AND state='active' AND id <> $1 ORDER BY effective_from DESC, created_at DESC LIMIT 1)`,
         [rateCardId, sellerId, input.replaceAll],
@@ -262,15 +261,15 @@ If you did not ask for this, ignore this email.`);
       for (const rate of input.rates) {
         await client.query(
           `INSERT INTO rate_card_rates (rate_card_id, service_id, zone_code, min_weight_g, base_weight_g, base_price_paise,
-            additional_weight_g, additional_price_paise, cod_fee_paise, fuel_surcharge_bps, cod_percent_bps, rto_base_price_paise, rto_additional_price_paise, overweight_mode)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+            additional_weight_g, additional_price_paise, cod_fee_paise, fuel_surcharge_bps, cod_percent_bps, rto_base_price_paise, rto_additional_price_paise)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
            ON CONFLICT (rate_card_id, service_id, zone_code, min_weight_g) DO UPDATE SET
             base_weight_g=EXCLUDED.base_weight_g, base_price_paise=EXCLUDED.base_price_paise,
             additional_weight_g=EXCLUDED.additional_weight_g, additional_price_paise=EXCLUDED.additional_price_paise,
             cod_fee_paise=EXCLUDED.cod_fee_paise, fuel_surcharge_bps=EXCLUDED.fuel_surcharge_bps, cod_percent_bps=EXCLUDED.cod_percent_bps,
-            rto_base_price_paise=EXCLUDED.rto_base_price_paise, rto_additional_price_paise=EXCLUDED.rto_additional_price_paise, overweight_mode=EXCLUDED.overweight_mode`,
+            rto_base_price_paise=EXCLUDED.rto_base_price_paise, rto_additional_price_paise=EXCLUDED.rto_additional_price_paise`,
           [rateCardId, rate.serviceId, rate.zoneCode, rate.minWeightG, rate.baseWeightG, rate.basePricePaise,
-            rate.additionalWeightG, rate.additionalPricePaise, rate.codFeePaise, rate.fuelSurchargeBps, rate.codPercentBps, rate.rtoBasePricePaise ?? null, rate.rtoAdditionalPricePaise ?? null, rate.overweightMode],
+            rate.additionalWeightG, rate.additionalPricePaise, rate.codFeePaise, rate.fuelSurchargeBps, rate.codPercentBps, rate.rtoBasePricePaise ?? null, rate.rtoAdditionalPricePaise ?? null],
         );
       }
       // The new card supersedes the seller's earlier ones (quotes and booking only read the newest, so old active cards are just clutter).

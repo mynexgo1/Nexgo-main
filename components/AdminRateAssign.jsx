@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation';
 import { adminApi, apiFetch, ApiError } from '@/lib/api';
 import { useAppState } from '@/lib/AppStateContext';
 import CourierPicker from '@/components/CourierPicker';
-import { ZONES, toPaise, kgToG, slabsFromRates, blankSlab, nextSlabStartKg, defaultOverweight, validateSlabs, buildRatePayload } from '@/lib/rateConfig';
+import { ZONES, toPaise, kgToG, slabsFromRates, blankSlab, nextSlabStartKg, validateSlabs, buildRatePayload } from '@/lib/rateConfig';
 
 const CARD = { background: 'var(--ops-surface)', border: '1px solid var(--ops-border)', borderRadius: 12, boxShadow: 'var(--ops-shadow)' };
 const FIELD = { height: 34, boxSizing: 'border-box', border: '1px solid var(--ops-border)', borderRadius: 8, padding: '0 9px', background: 'var(--ops-surface)', color: 'var(--ops-text)', fontSize: 13, width: '100%' };
@@ -165,7 +165,7 @@ export default function AdminRateAssign({ sellerId, mode, mobile }) {
   const pickCourier = (key, serviceId) => {
     // A second configuration for the same courier is a heavier slab: it starts where the heaviest existing one's first weight ends.
     const svc = serviceOf(serviceId);
-    patchSlab(key, { serviceId, fromKg: nextSlabStartKg(slabs, key, serviceId), overweight: defaultOverweight(svc) });
+    patchSlab(key, { serviceId, fromKg: nextSlabStartKg(slabs, key, serviceId) });
     // COD is on by default only for a courier the seller did not have before; an existing choice is kept.
     if (svc) setOffered((o) => ({ ...o, [serviceId]: { on: true, cod: o[serviceId]?.on ? o[serviceId].cod : !!svc.supports_cod } }));
   };
@@ -232,19 +232,13 @@ export default function AdminRateAssign({ sellerId, mode, mobile }) {
                   </table>
                 </div>
                 <details style={{ borderTop: '1px solid var(--ops-border)', padding: '10px 20px' }}>
-                  <summary style={{ cursor: 'pointer', fontSize: 13, color: 'var(--ops-muted)' }}>COD charges, weight slab start and heavier parcels{s.overweight === 'split' ? ' (shipped in parts)' : ''}</summary>
+                  <summary style={{ cursor: 'pointer', fontSize: 13, color: 'var(--ops-muted)' }}>COD charges and weight slab start</summary>
                   <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', padding: '12px 0 4px', alignItems: 'end' }}>
                     <Label>COD charge (₹)<input style={{ ...FIELD, width: 110 }} inputMode="decimal" value={s.codFee} onChange={(e) => patchSlab(s.key, { codFee: e.target.value })} /></Label>
                     <Label>COD (% of order value)<input style={{ ...FIELD, width: 150 }} inputMode="decimal" value={s.codPct} onChange={(e) => patchSlab(s.key, { codPct: e.target.value })} /></Label>
                     <Label>Slab starts at (kg)<input style={{ ...FIELD, width: 110 }} inputMode="decimal" value={s.fromKg} onChange={(e) => patchSlab(s.key, { fromKg: e.target.value })} /></Label>
-                    <Label>Parcel heavier than the weight above
-                      <select style={{ ...FIELD, width: 330 }} value={s.overweight || 'step'} onChange={(e) => patchSlab(s.key, { overweight: e.target.value })}>
-                        <option value="step">One parcel: charge the additional weight steps</option>
-                        <option value="split">Ship in parts of the weight above, charge each part</option>
-                      </select>
-                    </Label>
                   </div>
-                  <div style={{ fontSize: 12, color: 'var(--ops-muted)', paddingBottom: 6 }}>Courier products work differently. With the second choice, a 350 g parcel on a 250 g courier becomes two orders (250 g and 100 g) that are booked and charged one by one, with the same Book / Choose courier buttons.</div>
+                  <div style={{ fontSize: 12, color: 'var(--ops-muted)', paddingBottom: 6 }}>A parcel above the weight is one shipment, charged base + additional weight. If the courier product does not take that weight, the next product of the same courier carries it.</div>
                 </details>
               </div>
             );

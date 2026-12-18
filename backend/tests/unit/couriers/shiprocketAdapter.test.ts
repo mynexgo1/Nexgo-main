@@ -133,15 +133,17 @@ describe('Shiprocket adapter: booking', () => {
     expect(calls.some((c) => c.path === '/orders/create/adhoc')).toBe(false);
   });
 
-  it('a parcel that is only too heavy asks for parts of the first weight; a courier that cannot serve the lane at all is still a refusal', async () => {
+  it('a parcel too heavy for the chosen product goes whole on the next product of the same company; a closed lane does not', async () => {
     const parcel = { weightG: 600, lengthMm: 100, widthMm: 100, heightMm: 100, volumetricWeightG: 200 };
-    const upTo = (max: number) => happy({ 'GET /courier/serviceability/': (url) => (Number(url.searchParams.get('weight')) <= max ? json({ data: { available_courier_companies: [{ courier_company_id: 10 }] } }) : json({ message: 'No Courier serviceable for entered pincodes.' }, 404)) });
-    const book = (n: string) => new ShiprocketAdapter(`api-p${n}@example.com`, 'pw', `https://sr-p${n}.test`).book(request({ baseWeightG: 250, details: details({ pickupHubId: 'NX-hub', package: parcel }) })).catch((e) => e);
-    const calls = fakeShiprocket(upTo(0.25));
-    expect(await book('1')).toMatchObject({ code: 'SPLIT_REQUIRED', maxPartG: 250, tooHeavy: true });
+    const only = (ok: string, message: string) => happy({ 'GET /courier/serviceability/': (url) => (url.searchParams.get('courier_company_id') === ok ? json({ data: { available_courier_companies: [{ courier_company_id: Number(ok) }] } }) : json({ message }, 404)) });
+    const book = (n: string) => new ShiprocketAdapter(`api-p${n}@example.com`, 'pw', `https://sr-p${n}.test`).book(request({ details: details({ pickupHubId: 'NX-hub', package: parcel, heavierServiceIds: ['42', '43'] }) })).catch((e) => e);
+    let calls = fakeShiprocket(only('43', 'No Courier serviceable for entered pincodes.'));
+    expect(await book('1')).toMatchObject({ awb: 'SR123456789' });
+    expect(calls.filter((c) => c.path === '/courier/assign/awb').map((c) => (c.body as { courier_id: string }).courier_id)).toEqual(['43']);
+    expect(calls.filter((c) => c.path === '/orders/create/adhoc').map((c) => c.body)).toEqual([expect.objectContaining({ weight: 0.6, sub_total: 899, payment_method: 'COD' })]);
+    calls = fakeShiprocket(only('43', 'Selected courier not available between 700001 and 400001'));
+    expect(await book('2')).toMatchObject({ statusCode: 422, laneRefusal: true });
     expect(calls.some((c) => c.path === '/orders/create/adhoc')).toBe(false);
-    fakeShiprocket(upTo(0));
-    const no = await book('2'); expect(no).toMatchObject({ statusCode: 422, laneRefusal: true }); expect(no.code).toBeUndefined();
   });
 
   it('a 200 refusal shows the courier\'s nested reason; a nested balance reason pauses bookings; no reason is never "error 200"', async () => {

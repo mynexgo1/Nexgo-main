@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ZONES, slabsFromRates, blankSlab, nextSlabStartKg, defaultOverweight, validateSlabs, buildRatePayload, toPaise, kgToG, rupees } from '../lib/rateConfig.js';
+import { ZONES, slabsFromRates, blankSlab, nextSlabStartKg, validateSlabs, buildRatePayload, toPaise, kgToG, rupees } from '../lib/rateConfig.js';
 
 const SERVICES = [
   { id: 'bd', name: 'Surface 500g', provider_name: 'Blue Dart', supports_cod: true },
@@ -87,7 +87,7 @@ test('buildRatePayload: one row per zone, prices in paise, blanks handled', () =
   const { rates, access } = buildRatePayload([s], { bd: { on: true, cod: true } }, SERVICES);
   assert.equal(rates.length, 5);
   assert.deepEqual(rates.map((r) => r.zoneCode), ZONES.map(([z]) => z));
-  assert.deepEqual(rates[0], { serviceId: 'bd', zoneCode: 'within_city', minWeightG: 0, overweightMode: 'step', baseWeightG: 500, basePricePaise: 4000, additionalWeightG: 250, additionalPricePaise: 3000, codFeePaise: 3000, codPercentBps: 150, fuelSurchargeBps: 0, rtoBasePricePaise: 3500, rtoAdditionalPricePaise: 2500 });
+  assert.deepEqual(rates[0], { serviceId: 'bd', zoneCode: 'within_city', minWeightG: 0, baseWeightG: 500, basePricePaise: 4000, additionalWeightG: 250, additionalPricePaise: 3000, codFeePaise: 3000, codPercentBps: 150, fuelSurchargeBps: 0, rtoBasePricePaise: 3500, rtoAdditionalPricePaise: 2500 });
   const ne = rates[4];
   assert.equal(ne.basePricePaise, 9999); assert.equal(ne.additionalPricePaise, 0);
   assert.equal(ne.rtoBasePricePaise, null); assert.equal(ne.rtoAdditionalPricePaise, null);
@@ -157,21 +157,4 @@ test('no two rows share the backend unique key (rate card, service, zone, min we
   const { rates } = buildRatePayload([a, b, good('dl')], {}, SERVICES);
   const keys = rates.map((r) => `${r.serviceId}|${r.zoneCode}|${r.minWeightG}`);
   assert.equal(new Set(keys).size, keys.length);
-});
-
-test('heavier-parcel handling is per configuration: default one parcel with steps, or ship in parts', () => {
-  const a = good('bd');
-  assert.equal(buildRatePayload([a], {}, SERVICES).rates[0].overweightMode, 'step');
-  a.overweight = 'split';
-  assert.equal(buildRatePayload([a], {}, SERVICES).rates[0].overweightMode, 'split');
-  const row = { service_id: 'bd', zone_code: 'national', min_weight_g: 0, overweight_mode: 'split', base_weight_g: 250, base_price_paise: 4000, additional_weight_g: 250, additional_price_paise: 3000, cod_fee_paise: 0, cod_percent_bps: 0, fuel_surcharge_bps: 0, rto_base_price_paise: null, rto_additional_price_paise: null };
-  assert.equal(slabsFromRates([row])[0].overweight, 'split');
-  assert.equal(slabsFromRates([{ ...row, overweight_mode: 'step' }])[0].overweight, 'step');
-});
-
-test('only Shiprocket 250 g products start as "ship in parts"', () => {
-  for (const name of ['Delhivery 250gm', 'Xpressbees 250gm Surface']) assert.equal(defaultOverweight({ aggregator: 'shiprocket', name }), 'split');
-  assert.equal(defaultOverweight({ aggregator: 'lorrigo', name: 'Delhivery 250 gms' }), 'step');
-  for (const name of ['Delhivery Surface', 'DTDC Air 500gm', 'Amazon Shipping Surface 1kg']) assert.equal(defaultOverweight({ aggregator: 'shiprocket', name }), 'step');
-  assert.equal(defaultOverweight(undefined), 'step');
 });

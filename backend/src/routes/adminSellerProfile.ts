@@ -171,7 +171,7 @@ export async function adminSellerProfileRoutes(app: FastifyInstance) {
     const card = await db.query(`SELECT id, name, effective_from FROM rate_cards WHERE seller_id = $1 AND state = 'active' ORDER BY effective_from DESC, created_at DESC LIMIT 1`, [sellerId]);
     if (!card.rows[0]) return { card: null, rates: [] };
     const rates = await db.query(
-      `SELECT cp.name AS provider_name, cs.display_name AS service_name, r.zone_code, r.min_weight_g, r.overweight_mode, r.base_weight_g, r.base_price_paise, r.additional_weight_g, r.additional_price_paise,
+      `SELECT cp.name AS provider_name, cs.display_name AS service_name, r.zone_code, r.min_weight_g, r.base_weight_g, r.base_price_paise, r.additional_weight_g, r.additional_price_paise,
               r.cod_fee_paise, r.cod_percent_bps, r.rto_base_price_paise, r.rto_additional_price_paise
        FROM rate_card_rates r JOIN courier_services cs ON cs.id = r.service_id JOIN courier_providers cp ON cp.id = cs.provider_id
        WHERE r.rate_card_id = $1 ORDER BY cp.name, cs.display_name, r.zone_code, r.min_weight_g`,
@@ -208,7 +208,7 @@ export async function adminSellerProfileRoutes(app: FastifyInstance) {
        WHERE cs.is_active ORDER BY cp.name, cs.display_name`, [sellerId]);
     const card = await db.query(`SELECT id, name, effective_from FROM rate_cards WHERE seller_id = $1 AND state = 'active' ORDER BY effective_from DESC, created_at DESC LIMIT 1`, [sellerId]);
     const rates = card.rows[0] ? (await db.query(
-      `SELECT service_id, zone_code, min_weight_g, overweight_mode, base_weight_g, base_price_paise, additional_weight_g, additional_price_paise, cod_fee_paise, cod_percent_bps, fuel_surcharge_bps, rto_base_price_paise, rto_additional_price_paise
+      `SELECT service_id, zone_code, min_weight_g, base_weight_g, base_price_paise, additional_weight_g, additional_price_paise, cod_fee_paise, cod_percent_bps, fuel_surcharge_bps, rto_base_price_paise, rto_additional_price_paise
        FROM rate_card_rates WHERE rate_card_id = $1 ORDER BY service_id, min_weight_g, zone_code`, [card.rows[0].id])).rows : [];
     return { seller: seller.rows[0], services: services.rows, card: card.rows[0] ?? null, rates };
   });
@@ -239,8 +239,8 @@ export async function adminSellerProfileRoutes(app: FastifyInstance) {
         `INSERT INTO rate_cards (seller_id, name, state, effective_from, created_by) VALUES ($1, $2, 'active', now(), $3) RETURNING id`,
         [sellerId, `${source.rows[0].name} (assigned)`, request.adminPrincipal!.userId]);
       await client.query(
-        `INSERT INTO rate_card_rates (rate_card_id, service_id, zone_code, min_weight_g, base_weight_g, base_price_paise, additional_weight_g, additional_price_paise, cod_fee_paise, fuel_surcharge_bps, cod_percent_bps, rto_base_price_paise, rto_additional_price_paise, overweight_mode)
-         SELECT $1, service_id, zone_code, min_weight_g, base_weight_g, base_price_paise, additional_weight_g, additional_price_paise, cod_fee_paise, fuel_surcharge_bps, cod_percent_bps, rto_base_price_paise, rto_additional_price_paise, overweight_mode
+        `INSERT INTO rate_card_rates (rate_card_id, service_id, zone_code, min_weight_g, base_weight_g, base_price_paise, additional_weight_g, additional_price_paise, cod_fee_paise, fuel_surcharge_bps, cod_percent_bps, rto_base_price_paise, rto_additional_price_paise)
+         SELECT $1, service_id, zone_code, min_weight_g, base_weight_g, base_price_paise, additional_weight_g, additional_price_paise, cod_fee_paise, fuel_surcharge_bps, cod_percent_bps, rto_base_price_paise, rto_additional_price_paise
          FROM rate_card_rates WHERE rate_card_id = $2`,
         [card.rows[0].id, sourceRateCardId]);
       await client.query(

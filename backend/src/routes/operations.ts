@@ -130,58 +130,6 @@ export const createOrdersBatch = (p: ReturnType<typeof getPrincipal>, requestId:
   return inputs.map((i) => out.get(i.orderNumber)!);
 });
 
-/**
- * Split: one order that is heavier than a courier's base weight becomes N smaller orders of at most `maxPartG` each, booked and charged one by one
- * (350 g -> 250 g + 100 g = two shipments, two charges). Used when the rate card of the chosen courier says heavier parcels ship in parts (overweight_mode 'split').
- * The weight is the BILLED one: 150 g in a 30x25x5 cm box bills 750 g = three parcels, each with a third of the contents and of the box (longest side divided).
- * The original order is cancelled and says where it went. Value, discount and COD are shared by weight; shipping/other charges stay on the first part.
- * All parts are created in ONE transaction, so there is never half a split.
- */
-export async function splitOrder(p: ReturnType<typeof getPrincipal>, requestId: string, orderId: string, maxPartG: number) {
-  const src = await withSellerTransaction(p.sellerId, async (client) => {
-    const o = (await client.query('SELECT o.*, o.state::text AS order_state, c.full_name, c.email, c.phone, c.address_line_1, c.address_line_2, c.city, c.state, c.pincode, c.company_name, c.alternate_phone, c.landmark FROM orders o JOIN customers c ON c.id=o.customer_id WHERE o.id=$1 AND o.seller_id=$2', [orderId, p.sellerId])).rows[0];
-    if (!o) throw Object.assign(new Error('Order not found'), { statusCode: 404 });
-    if (!['new', 'ready_to_ship'].includes(o.order_state) || (await client.query('SELECT 1 FROM shipments WHERE order_id=$1 LIMIT 1', [orderId])).rows[0]) throw Object.assign(new Error('Only an order that has no courier yet can be split.'), { statusCode: 409, code: 'ORDER_NOT_SPLITTABLE' });
-    await assertNoOpenBooking(client, orderId);
-    const base = String(o.order_number).replace(/-S[0-9]+$/, '');
-    const like = base.replace(/[%_\\]/g, (m) => '\\' + m) + '-S%';
-    const taken = new Set((await client.query<{ order_number: string }>('SELECT order_number FROM orders WHERE seller_id=$1 AND order_number LIKE $2', [p.sellerId, like])).rows.map((r) => r.order_number));
-    return { o, base, taken };
-  });
-  const { o, base } = src; const opt = (v: unknown) => (v === null || v === undefined || v === '' ? undefined : v);
-  const dead = Number(o.total_weight_g) || 0; const boxG = Number(o.volumetric_weight_g) || 0; const W = Math.max(dead, boxG);
-  if (W <= maxPartG) throw Object.assign(new Error(`This order weighs ${W} g, which is already within ${maxPartG} g. Nothing to split.`), { statusCode: 422 });
-  const n = Math.ceil(W / maxPartG); if (n > 20) throw Object.assign(new Error('That would make more than 20 parcels. Reduce the order weight or use a courier with a larger base weight.'), { statusCode: 422 });
-  const weights = Array.from({ length: n }, (_, i) => (i < n - 1 ? maxPartG : W - maxPartG * (n - 1)));
-  const share = (total: number) => { let left = total; return weights.map((w, i) => { const v = i === n - 1 ? left : Math.round((total * w) / W); left -= v; return v; }); };
-  const contents = share(dead).map((g) => Math.max(1, g)); // equals `weights` when the contents, not the box, make it heavy
-  const box = [o.package_length_mm, o.package_width_mm, o.package_height_mm].map((v) => opt(v) as number | undefined);
-  // A box that alone is over the limit is divided too (whole cm, rounded down: couriers round to cm, and rounding up could pass the limit again).
-  if (boxG > maxPartG) { const i = box.indexOf(Math.max(...box.map(Number))); box[i] = Math.max(10, Math.floor(Number(box[i]) / n / 10) * 10); }
-  const prices = share(Number(o.subtotal_paise)); const discounts = share(Number(o.discount_paise));
-  const numbers = weights.map((_, i) => `${base}-S${i + 1}`);
-  if (numbers.some((x) => src.taken.has(x))) throw Object.assign(new Error(`This order was already split (${numbers.filter((x) => src.taken.has(x)).join(', ')} exist). Edit or cancel those instead.`), { statusCode: 409, code: 'ORDER_ALREADY_SPLIT' });
-  const mk = (i: number, codPaise: number) => ({
-    warehouseId: o.warehouse_id, orderNumber: numbers[i], orderFlow: o.order_flow, channel: 'single' as const, paymentMode: (codPaise > 0 ? 'cod' : 'prepaid') as 'cod' | 'prepaid', codAmountPaise: codPaise,
-    notes: `Part ${i + 1} of ${n} of order ${o.order_number}`,
-    customer: { fullName: o.full_name, email: opt(o.email), phone: o.phone, addressLine1: o.address_line_1, addressLine2: opt(o.address_line_2), city: o.city, state: o.state, pincode: o.pincode, companyName: opt(o.company_name), alternatePhone: opt(o.alternate_phone), landmark: opt(o.landmark) },
-    items: [{ sku: 'SPLIT', name: `${o.order_number} (part ${i + 1} of ${n})`.slice(0, 200), quantity: 1, unitPricePaise: prices[i], weightG: contents[i] }],
-    package: { weightG: contents[i], lengthMm: box[0], widthMm: box[1], heightMm: box[2] },
-    charges: { shippingPaise: i === 0 ? Number(o.shipping_charges_paise) : 0, giftWrapPaise: i === 0 ? Number(o.gift_wrap_paise) : 0, transactionPaise: i === 0 ? Number(o.transaction_charges_paise) : 0, otherPaise: i === 0 ? Number(o.other_charges_paise) : 0, discountPaise: discounts[i], taxRateBps: o.tax_rate_bps },
-  });
-  // COD is shared by each part's order value (the customer pays for each parcel when it arrives); a part that would get nothing is prepaid.
-  const draft = weights.map((_, i) => orderTotals(orderInput.parse(mk(i, 0))).total);
-  const sumTotal = draft.reduce((a, b) => a + b, 0);
-  const cod = o.payment_mode === 'cod' ? (() => { let left = Number(o.cod_amount_paise); return draft.map((t, i) => { const v = i === n - 1 ? left : Math.min(t, Math.round((Number(o.cod_amount_paise) * t) / (sumTotal || 1))); left -= v; return Math.min(v, t); }); })() : weights.map(() => 0);
-  const made = await createOrdersBatch(p, requestId, weights.map((_, i) => orderInput.parse(mk(i, cod[i]))));
-  if (made.some((m) => m.existing)) throw Object.assign(new Error('One of the part order numbers already exists. Nothing was split.'), { statusCode: 409, code: 'ORDER_ALREADY_SPLIT' });
-  await withSellerTransaction(p.sellerId, async (client) => {
-    await client.query(`UPDATE orders SET state='cancelled', cancelled_at=now(), notes=left(concat_ws(' | ', notes, $3::text), 2000), updated_at=now() WHERE id=$1 AND seller_id=$2 AND state IN ('new','ready_to_ship')`, [orderId, p.sellerId, `Split into ${numbers.join(', ')}`]);
-    await audit(client, { sellerId: p.sellerId, actorUserId: p.userId, action: 'order.split', targetType: 'order', targetId: orderId, requestId, metadata: { parts: numbers, weights, maxPartG } });
-  });
-  return made.map((m, i) => ({ id: m.id, orderNumber: numbers[i], weightG: contents[i], codPaise: cod[i] }));
-}
-
 export async function operationsRoutes(app: FastifyInstance) {
   app.get('/v1/warehouses', { preHandler: requireSeller }, async (request) => {
     const p = getPrincipal(request); return withSellerTransaction(p.sellerId, async (client) => ({ items: (await client.query('SELECT * FROM warehouses WHERE seller_id = $1 ORDER BY is_active DESC, is_default DESC, name', [p.sellerId])).rows }));

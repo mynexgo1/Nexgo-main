@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { apiFetch, ApiError, bookingErrorToast } from '@/lib/api';
 import { Spinner } from './Kit';
+import { priceParts } from '@/lib/priceParts';
 import { useAppState } from '@/lib/AppStateContext';
 import * as T from '@/lib/theme';
 
@@ -366,7 +367,7 @@ export default function LiveCreateOrder({ mobile, flow = 'forward', embedded = f
                         <b style={{ display: 'block', fontSize: 13, color: T.TEXT }}>{q.provider.name} <span style={{ fontWeight: 500, color: T.TEXT_SECONDARY }}>{q.service.name.replace(new RegExp(`^${q.provider.name}\s*`, 'i'), '') || 'Standard'}</span></b>
                         <small style={{ color: T.TEXT_MUTED }}>{q.tat.minDays === q.tat.maxDays ? `${q.tat.minDays} day${q.tat.minDays === 1 ? '' : 's'}` : `${q.tat.minDays}–${q.tat.maxDays} days`}{q.tags?.includes('cheapest') ? ' · Cheapest' : ''}{q.tags?.includes('fastest') ? ' · Fastest' : ''}</small>
                       </span>
-                      <b style={{ fontSize: 13.5, color: T.TEXT }}>{inr(Math.round(q.price.total * 100))}</b>
+                      <span style={{ textAlign: 'right' }}><b style={{ fontSize: 13.5, color: T.TEXT }}>{inr(Math.round(q.price.totalWithGst * 100))}</b><small style={{ display: 'block', color: T.TEXT_MUTED }}>{priceParts(q.price)}</small></span>
                     </label>
                   );
                 })}

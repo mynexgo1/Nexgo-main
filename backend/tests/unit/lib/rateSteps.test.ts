@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { calculateRate, calculateRateForMode } from '../../../src/lib/money.js';
+import { calculateRate } from '../../../src/lib/money.js';
 
 describe('a 350 g parcel on a 250 g + 250 g rate is charged for two steps, on every courier', () => {
   const rate = { base_weight_g: 250, base_price_paise: 6000, additional_weight_g: 250, additional_price_paise: 5000, cod_fee_paise: 0, fuel_surcharge_bps: 0, cod_percent_bps: 0, rto_base_price_paise: null, rto_additional_price_paise: null };
@@ -25,23 +25,7 @@ describe('a 350 g parcel on a 250 g + 250 g rate is charged for two steps, on ev
   });
 });
 
-describe("a courier whose rate card says 'split' ships heavier parcels in parts of the base weight", () => {
-  const rate = { base_weight_g: 250, base_price_paise: 4490, additional_weight_g: 250, additional_price_paise: 4490, cod_fee_paise: 0, fuel_surcharge_bps: 0, cod_percent_bps: 0, rto_base_price_paise: null, rto_additional_price_paise: null };
-  it('350 g = a 250 g and a 100 g parcel = two base charges', () => {
-    const p = calculateRateForMode({ ...rate, overweight_mode: 'split' }, 350, false);
-    expect(p.parts).toBe(2); expect(p.transportPaise).toBe(8980);
-  });
-  it('600 g = three parcels, and 250 g or less stays one parcel', () => {
-    expect(calculateRateForMode({ ...rate, overweight_mode: 'split' }, 600, false).parts).toBe(3);
-    expect(calculateRateForMode({ ...rate, overweight_mode: 'split' }, 250, false)).toMatchObject({ parts: 1, transportPaise: 4490 });
-  });
-  it("'step' (the default) is one parcel charged base + steps, exactly as before", () => {
-    const p = calculateRateForMode({ ...rate, overweight_mode: 'step' }, 350, false);
-    expect(p.parts).toBe(1); expect(p.transportPaise).toBe(calculateRate(rate, 350, false).transportPaise);
-    expect(calculateRateForMode(rate, 350, false).parts).toBe(1);
-  });
-  it('COD is charged per part', () => {
-    const r = { ...rate, cod_fee_paise: 3000, overweight_mode: 'split' };
-    expect(calculateRateForMode(r, 350, true, 50000).codFeePaise).toBe(6000);
-  });
+it('a 750 g COD parcel on a 250 g base is one charge: base + steps, ONE COD fee, 18% GST once on the sum', () => {
+  const p = calculateRate({ base_weight_g: 250, base_price_paise: 5100, additional_weight_g: 500, additional_price_paise: 4500, cod_fee_paise: 3000, fuel_surcharge_bps: 0, cod_percent_bps: 0 }, 750, true, 35000);
+  expect(p).toMatchObject({ transportPaise: 9600, codFeePaise: 3000, totalPaise: 12600, gstPaise: 2268, totalWithGstPaise: 14868 });
 });

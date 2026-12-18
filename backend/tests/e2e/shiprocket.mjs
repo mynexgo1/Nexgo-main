@@ -19,7 +19,7 @@ const db = new pg.Client({ connectionString: (process.env.E2E_DATABASE_URL || 'p
 const out = []; const T = (n, ok, d = '') => out.push((ok ? 'PASS ' : 'FAIL ') + n + (d ? ' - ' + d : ''));
 const gross = (p) => p + Math.round((p * 1800) / 10000); // wallet debits carry 18% GST on top of the freight
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const fake = startFakeShiprocket({ port: 4666, latencyMs: 100, courierIds: [10] });
+const fake = startFakeShiprocket({ port: 4666, latencyMs: 100, courierIds: [10, 11] });
 
 // a Shiprocket-backed courier (an admin would add it with "+ Add courier")
 const code = 'srtest-' + Date.now().toString(36);
@@ -194,31 +194,16 @@ T('Setting the id is audited', (await db.query("SELECT count(*)::int AS n FROM a
 const sellerTry = await call('PATCH', `/v1/admin/courier-services/${unmapped}`, { externalServiceId: '1' });
 T('A seller cannot set courier ids', sellerTry.s === 401 || sellerTry.s === 403, String(sellerTry.s));
 
-// ---- The rate card of a courier says what happens to a parcel heavier than its base weight: 'split' = parts of the base weight, each booked and charged on its own.
-await db.query("UPDATE rate_card_rates SET base_weight_g = 250, overweight_mode = 'split' WHERE rate_card_id = $1 AND service_id = $2", [card, svc]);
-const walletBefore = await wallet();
-const [bigOrder] = await makeOrders(1); // 300 g
-const sb = await until(await queueBatch([bigOrder]), (x) => !!x.finished_at);
-const kids = (await db.query("SELECT o.order_number, o.state::text st, o.total_weight_g w, sh.awb, sh.shipping_charge_paise::int ch FROM orders o LEFT JOIN shipments sh ON sh.order_id = o.id WHERE o.seller_id = $1 AND o.order_number LIKE $2 ORDER BY o.order_number", [sellerId, `SR${stamp}%-S%`])).rows;
-const parentRow = (await db.query("SELECT state::text st, notes FROM orders WHERE id = $1", [bigOrder])).rows[0];
-T('Rate card says split: a 300 g order on a 250 g base becomes a 250 g and a 50 g parcel, both booked through the queue', sb && sb.assigned === 1 && kids.length === 2 && kids.every((k) => k.awb && k.st === 'booked') && kids[0].w === 250 && kids[1].w === 50, JSON.stringify([sb && { a: sb.assigned, f: sb.failed, why: sb.results?.find((x) => !x.ok)?.error }, kids]));
-T('Each part is charged its own base price (two charges), and the wallet shows exactly that', kids.length === 2 && kids.every((k) => k.ch === 5000) && (await wallet()) === walletBefore - 2 * gross(5000), JSON.stringify([kids.map((k) => k.ch), walletBefore - (await wallet())]));
-T('The original order is cancelled with a note saying where it went', parentRow.st === 'cancelled' && /Split into/.test(parentRow.notes || ''), JSON.stringify(parentRow));
-const [bigOrder2] = await makeOrders(1); await call('PATCH', `/v1/orders/${bigOrder2}/state`, { state: 'ready_to_ship' });
+// ---- A parcel heavier than the rate card's base weight is ONE shipment, charged base + additional weight.
+await db.query('UPDATE rate_card_rates SET base_weight_g = 250 WHERE rate_card_id = $1 AND service_id = $2', [card, svc]);
 const svcCode = (await db.query('SELECT code FROM courier_services WHERE id = $1', [svc])).rows[0].code;
-const q = await call('POST', '/v1/shipping/quotes', { destinationPincode: '400002', pickupPincode: '400001', weightG: 300, paymentMode: 'prepaid', orderValue: 500 }); const qt = JSON.stringify(q.j || {});
-T('The quote says it ships as 2 parcels', /"parts":2/.test(qt), qt.slice(0, 300));
-const direct2 = await call('POST', '/v1/shipments/book', { orderId: bigOrder2, providerCode: code, serviceCode: svcCode }, { 'idempotency-key': 'split-direct-' + Date.now() });
-const kids2 = (await db.query("SELECT o.order_number, sh.awb FROM orders o JOIN shipments sh ON sh.order_id = o.id WHERE o.seller_id = $1 AND o.notes LIKE $2", [sellerId, `%of order SR${stamp}%`])).rows;
-T('Book now on the same courier splits and books both parts (one response, two AWBs)', direct2.s === 201 && /,/.test(direct2.j?.shipment?.awb || '') && kids2.length >= 4, JSON.stringify([direct2.s, direct2.j, kids2.length]));
-await db.query("UPDATE rate_card_rates SET overweight_mode = 'step' WHERE rate_card_id = $1 AND service_id = $2", [card, svc]);
 
 // ---- Shiprocket's price check is asked about THE chosen courier (its unfiltered list is a short, price-ranked selection)
 fake.mode.shortlist = 0; // the unfiltered list does not mention our courier at all (as when it is not among the cheapest)
 const [offList] = await makeOrders(1); // 300 g
 const offB = await until(await queueBatch([offList]), (x) => !!x.finished_at);
 T('A courier missing from Shiprocket\'s short price list is still booked (we ask about that courier)', offB && offB.assigned === 1 && offB.failed === 0, JSON.stringify(offB && { a: offB.assigned, f: offB.failed, why: offB.results?.find((x) => !x.ok)?.error }));
-fake.mode.maxWeight = { 10: 0.2 }; // takes not even the rate card's first weight (0.25 kg): parts would not help, so this one really is refused
+fake.mode.maxWeight = { 10: 0.2 }; // the courier company has no other product here, so this one really is refused
 const [heavy] = await makeOrders(1); await call('PATCH', `/v1/orders/${heavy}/state`, { state: 'ready_to_ship' });
 const createdBefore = fake.stats.ordersCreated;
 const hb = await call('POST', '/v1/shipments/book', { orderId: heavy, providerCode: code, serviceCode: svcCode }, { 'idempotency-key': 'heavy-' + Date.now() });
@@ -234,24 +219,23 @@ await db.query(`INSERT INTO courier_lane_refusals (service_id, pickup_pincode, d
 const qBig = await call('POST', '/v1/shipping/quotes', { ...boxed, lengthMm: 300, widthMm: 250, heightMm: 50 });
 const qSmall = await call('POST', '/v1/shipping/quotes', { ...boxed, lengthMm: 180, widthMm: 100, heightMm: 30 });
 T('A refusal for a 0.75 kg box hides the courier for that box only, not for a small box of the same weight', !hasSvc(qBig.j?.quotes) && hasSvc(qSmall.j?.quotes), JSON.stringify([qBig.j?.unavailable, qSmall.j?.unavailable]));
-// "Do not refuse the order, charge more": the card says 'step', the courier stops at 0.25 kg, so the order goes in parts instead of failing.
-fake.mode.maxWeight = { 10: 0.25 };
-{ const tooHeavy = await makeOrders(2); await call('PATCH', `/v1/orders/${tooHeavy[0]}/state`, { state: 'ready_to_ship' });
-const w0 = await wallet(); const created0 = fake.stats.ordersCreated;
-const now1 = await call('POST', '/v1/shipments/book', { orderId: tooHeavy[0], providerCode: code, serviceCode: svcCode }, { 'idempotency-key': 'too-heavy-' + Date.now() });
-T('Book now: a parcel too heavy for the courier is booked in two parts, not refused', now1.s === 201 && (now1.j?.shipment?.awb || '').split(',').length === 2, JSON.stringify([now1.s, now1.j]));
-const q1 = await until(await queueBatch([tooHeavy[1]]), (x) => !!x.finished_at);
-T('...the same through the assign queue', q1?.assigned === 1 && q1.failed === 0, JSON.stringify(q1?.results));
-T('...charged once per part, and no stray order at Shiprocket', w0 - (await wallet()) === 4 * gross(5000) && fake.stats.ordersCreated === created0 + 4, JSON.stringify([w0 - (await wallet()), fake.stats.ordersCreated - created0])); }
-// The real case of 2026-12-18: 150 g COD in a 30x25x5 cm box bills 750 g on a courier that stops at 250 g.
-await db.query("UPDATE rate_card_rates SET overweight_mode = 'split' WHERE rate_card_id = $1 AND service_id = $2", [card, svc]);
-const boxNo = `BOX${stamp}`; const boxWallet = await wallet();
-const boxOrder = (await call('POST', '/v1/orders/bulk', { orders: [{ warehouseId: wh.j.id, orderNumber: boxNo, paymentMode: 'cod', codAmountPaise: 35000, customer: { fullName: 'Box Buyer', phone: '9876543210', addressLine1: '12 Road', city: 'Mumbai', state: 'Maharashtra', pincode: '400002' }, items: [{ sku: 'S', name: 'Item', quantity: 1, unitPricePaise: 35000, weightG: 150 }], package: { weightG: 150, lengthMm: 300, widthMm: 250, heightMm: 50 } }] })).j.results[0].id;
-const boxB = await until(await queueBatch([boxOrder]), (x) => !!x.finished_at);
-const boxKids = (await db.query("SELECT o.total_weight_g::int w, o.volumetric_weight_g::int v, o.cod_amount_paise::int cod, sh.awb, sh.shipping_charge_paise::int ch FROM orders o LEFT JOIN shipments sh ON sh.order_id = o.id WHERE o.seller_id = $1 AND o.order_number LIKE $2 ORDER BY o.order_number", [sellerId, `${boxNo}-S%`])).rows;
-T('A light parcel in a big box (bills 750 g) is booked as three 250 g parcels', boxB?.assigned === 1 && boxKids.length === 3 && boxKids.every((k) => k.awb && k.w === 50 && k.v === 250), JSON.stringify([boxB?.results, boxKids]));
-T('...the COD adds up to the order, and the wallet pays exactly the three charges', boxKids.reduce((s, k) => s + k.cod, 0) === 35000 && boxWallet - (await wallet()) === boxKids.reduce((s, k) => s + gross(k.ch), 0), JSON.stringify(boxKids));
-await db.query("UPDATE rate_card_rates SET overweight_mode = 'step' WHERE rate_card_id = $1 AND service_id = $2", [card, svc]);
+// The real case of 2026-12-18: 150 g, COD Rs 350, in a 30x25x5 cm box bills 750 g on a product that stops at 250 g. One parcel, one AWB, full COD, one
+// charge; the same company's heavier product (id 11) carries it.
+fake.mode.maxWeight = { 10: 0.25 }; await db.query('DELETE FROM courier_lane_refusals'); // the refusals provoked above
+await db.query(`INSERT INTO courier_services (provider_id, code, display_name, service_type, external_service_id, is_active) SELECT provider_id, 'heavier-11', 'Heavier product', service_type, '11', true FROM courier_services WHERE id = $1`, [svc]);
+for (const via of ['Book now', 'the assign queue']) {
+  const no = `BOX${via.length}${stamp}`; const w0 = await wallet(); const created0 = fake.stats.ordersCreated;
+  const id = (await call('POST', '/v1/orders/bulk', { orders: [{ warehouseId: wh.j.id, orderNumber: no, paymentMode: 'cod', codAmountPaise: 35000, customer: { fullName: 'Box Buyer', phone: '9876543210', addressLine1: '12 Road', city: 'Mumbai', state: 'Maharashtra', pincode: '400002' }, items: [{ sku: 'S', name: 'Item', quantity: 1, unitPricePaise: 35000, weightG: 150 }], package: { weightG: 150, lengthMm: 300, widthMm: 250, heightMm: 50 } }] })).j.results[0].id;
+  const quote = (await call('POST', '/v1/shipping/quotes', { destinationPincode: '400002', pickupPincode: '400001', weightG: 150, lengthMm: 300, widthMm: 250, heightMm: 50, paymentMode: 'cod', orderValue: 350 })).j.quotes.find((x) => x.service.code === svcCode);
+  let answer;
+  if (via === 'Book now') { await call('PATCH', `/v1/orders/${id}/state`, { state: 'ready_to_ship' }); answer = await call('POST', '/v1/shipments/book', { orderId: id, providerCode: code, serviceCode: svcCode }, { 'idempotency-key': 'box-now-' + Date.now() }); }
+  else answer = (await until(await queueBatch([id]), (x) => !!x.finished_at))?.results;
+  const rows = (await db.query('SELECT o.order_number, o.state::text st, o.cod_amount_paise::int cod, sh.awb, sh.chargeable_weight_g::int g, r.base_price_paise + ceil(500.0 / r.additional_weight_g)::int * r.additional_price_paise + r.cod_fee_paise AS due, sh.shipping_charge_paise::int ch FROM orders o LEFT JOIN shipments sh ON sh.order_id = o.id LEFT JOIN LATERAL (SELECT * FROM rate_card_rates WHERE rate_card_id = $3 AND service_id = $4 LIMIT 1) r ON true WHERE o.seller_id = $1 AND o.order_number LIKE $2', [sellerId, `${no}%`, card, svc])).rows;
+  T(`${via}: a 750 g box on a 250 g product is one order with one AWB and the full COD of 350`, rows.length === 1 && rows[0].awb && rows[0].st === 'booked' && rows[0].cod === 35000 && rows[0].g === 750 && fake.stats.ordersCreated === created0 + 1 && fake.stats.lastOrderBody.sub_total === 350, JSON.stringify([answer, rows]));
+  T('...booked on the same company\'s heavier product', String(fake.stats.assignBodies.at(-1).courier_id) === '11', JSON.stringify(fake.stats.assignBodies.at(-1)));
+  T('...charged once: base + additional weight + one COD fee, and the wallet pays exactly the quoted total incl. GST', rows[0]?.ch === Number(rows[0]?.due) && w0 - (await wallet()) === gross(rows[0].ch) && Math.round(quote.price.totalWithGst * 100) === w0 - (await wallet()) && Math.round((quote.price.freight + quote.price.codFee + quote.price.gst) * 100) === Math.round(quote.price.totalWithGst * 100), JSON.stringify([rows, quote?.price, w0 - (await wallet())]));
+}
+await db.query(`DELETE FROM courier_services WHERE code = 'heavier-11'`);
 fake.mode.shortlist = Infinity; fake.mode.maxWeight = {};
 
 // ---- monthly invoices: last month's used packets (cancelled ones left out), one invoice per seller, a second run creates nothing
@@ -295,6 +279,17 @@ T('A recorded decision cannot be changed or deleted', locked.every(Boolean));
 const line = (await call('GET', '/v1/billing/wallet?pageSize=5')).j.items.find((r) => r.txn_type === 'GST on earlier parcels');
 T('The seller sees the debit as GST in Wallet Transactions', Number(line?.debit_paise) === due - 300 && Number(line?.gst_paise) === due - 300, JSON.stringify(line));
 T('A seller cannot open or record GST decisions', [401, 403].includes((await call('GET', `${gstUrl}?from=${day(-60)}&to=${day(0)}`)).s) && [401, 403].includes((await call('POST', gstUrl, decision)).s));
+
+// ---- Publishing and copying a rate card store every price in its own column (runs last: both replace the seller's card)
+const COLS = 'zone_code, base_weight_g, base_price_paise, additional_weight_g, additional_price_paise, cod_fee_paise, cod_percent_bps, rto_base_price_paise, rto_additional_price_paise';
+const active = async () => (await db.query(`SELECT c.id, ${COLS} FROM rate_cards c JOIN rate_card_rates r ON r.rate_card_id = c.id WHERE c.seller_id = $1 AND c.state = 'active' ORDER BY c.effective_from DESC, c.created_at DESC LIMIT 1`, [sellerId])).rows[0];
+const want = ['national', 250, 5100, 500, 4500, 3000, 150, 4000, 3500];
+const pub = await adm.c('POST', `/v1/admin/sellers/${sellerId}/rate-cards`, { name: 'Published', replaceAll: true, rates: [{ serviceId: svc, baseWeightG: 250, basePricePaise: 5100, additionalWeightG: 500, additionalPricePaise: 4500, codFeePaise: 3000, codPercentBps: 150, fuelSurchargeBps: 0, rtoBasePricePaise: 4000, rtoAdditionalPricePaise: 3500 }] });
+const { id: pubId, ...pubRow } = await active();
+T('A published rate card keeps every price', pub.s < 300 && JSON.stringify(Object.values(pubRow)) === JSON.stringify(want), JSON.stringify([pub.s, pub.j, pubRow]));
+const cop = await adm.c('POST', `/v1/admin/sellers/${sellerId}/assign-rate-card`, { sourceRateCardId: pubId });
+const { id: copId, ...copRow } = await active();
+T('...and so does a copied one', cop.s < 300 && copId !== pubId && JSON.stringify(Object.values(copRow)) === JSON.stringify(want), JSON.stringify([cop.s, cop.j, copRow]));
 
 console.log(out.join('\n'));
 console.log(`\n${out.filter((x) => x.startsWith('PASS')).length}/${out.length} passed`);

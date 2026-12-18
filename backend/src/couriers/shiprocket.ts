@@ -254,20 +254,25 @@ export class ShiprocketAdapter implements CourierAdapter {
    * Shiprocket answers 404 "Selected courier not available between ..." (lane / account) or "No Courier serviceable ..." (this parcel: e.g. a
    * 250 g product refuses any parcel above 0.25 kg). The box size is sent too, exactly as on the order: Shiprocket weighs max(declared, L x B x H / 5000),
    * so a 0.15 kg parcel in a 30x25x5 cm box (0.75 kg) used to pass this check and then get no AWB. Either is a 422 lane refusal: the next courier is tried, the refusal is remembered 24 h.
+   * The second answer is not a refusal for the seller: the parcel goes WHOLE (one AWB, full COD) on the same company's next product that takes it, and the
+   * seller pays the chosen courier's base + additional weight price. Returns the courier id to book.
    */
-  private async assertServiceable(d: BookingDetails, request: CourierBookingRequest, courierId: string): Promise<void> {
+  private async assertServiceable(d: BookingDetails, request: CourierBookingRequest, courierId: string): Promise<string> {
     const weight = kg(d.package.weightG); const cod = request.paymentMode === 'cod';
     const [l, b, h] = [cm(d.package.lengthMm), cm(d.package.widthMm), cm(d.package.heightMm)]; const boxKg = Math.round((l * b * h) / 5) / 1000;
     const size = boxKg > weight ? `${boxKg} kg (by its ${l}x${b}x${h} cm box; actual weight ${weight} kg)` : `${weight} kg`;
-    const refuse = () => lane(`This courier does not accept a ${size}${cod ? ' cash-on-delivery' : ''} parcel from this warehouse to ${d.consignee.pincode}. Light-parcel products (such as 250 g ones) take parcels only up to their first slab: ${boxKg > weight ? 'correct the box size if it is wrong, or ' : ''}choose another courier.`);
-    const takes = async (parcel: string): Promise<boolean> => {
-      try { return availableCouriers(await this.call('GET', `/courier/serviceability/?pickup_postcode=${d.warehouse.pincode}&delivery_postcode=${d.consignee.pincode}&${parcel}&cod=${cod ? 1 : 0}&courier_company_id=${courierId}`)).some((c) => String(c.courier_company_id) === courierId); }
-      catch (e) { if (e instanceof ShiprocketError && e.statusCode === 422 && /serviceab|courier|pincode|not available/i.test(e.detail)) return false; throw e; }
+    const refuse = () => lane(`This courier does not accept a ${size}${cod ? ' cash-on-delivery' : ''} parcel from this warehouse to ${d.consignee.pincode}. ${boxKg > weight ? 'Correct the box size if it is wrong, or choose' : 'Choose'} another courier.`);
+    let laneClosed = false;
+    const takes = async (id: string): Promise<boolean> => {
+      try { return availableCouriers(await this.call('GET', `/courier/serviceability/?pickup_postcode=${d.warehouse.pincode}&delivery_postcode=${d.consignee.pincode}&weight=${weight}&length=${l}&breadth=${b}&height=${h}&cod=${cod ? 1 : 0}&courier_company_id=${id}`)).some((c) => String(c.courier_company_id) === id); }
+      catch (e) { if (e instanceof ShiprocketError && e.statusCode === 422 && /serviceab|courier|pincode|not available/i.test(e.detail)) { laneClosed = /not available between/i.test(e.detail); return false; } throw e; }
     };
-    if (await takes(`weight=${weight}&length=${l}&breadth=${b}&height=${h}`)) return;
-    // Only too heavy for this courier? Then it is not refused: the order ships in parts of the rate card's first weight, each charged (owner's rule).
-    const base = request.baseWeightG ?? 0;
-    if (base > 0 && Math.max(weight, boxKg) * 1000 > base && await takes(`weight=${kg(base)}`)) throw Object.assign(new ShiprocketError(`This courier takes parcels up to ${kg(base)} kg, so the order ships in parts.`, 409), { code: 'SPLIT_REQUIRED', maxPartG: base, tooHeavy: true });
+    if (await takes(courierId)) return courierId;
+    if (!laneClosed) for (const id of d.heavierServiceIds ?? []) {
+      if (!await takes(id)) continue;
+      console.log(JSON.stringify({ evt: 'shiprocket.heavier_product', order: d.nexgoOrderId, chosen: courierId, booked: id, weight: size }));
+      return id;
+    }
     throw refuse();
   }
 
@@ -285,14 +290,14 @@ export class ShiprocketAdapter implements CourierAdapter {
     validate(d, request);
     const hub = d.pickupHubId ?? await this.ensureHub(d.warehouse);
     // Checked BEFORE the Shiprocket order is created: a refused courier used to leave a stray NEW order in the Shiprocket panel.
-    await this.assertServiceable(d, request, d.externalServiceId);
+    const courierId = await this.assertServiceable(d, request, d.externalServiceId);
     const order = await this.createOrReuseOrder(d, request, hub);
     const result = (awb: string): CourierBookingResult => ({ providerShipmentId: order.orderId, awb, labelAvailable: true, pickupHubId: hub !== d.pickupHubId ? hub : undefined });
 
     // An earlier attempt may already have shipped this order (our side rolled back, or the answer was lost): reuse it, never ship twice.
     if (order.reused) { const earlier = await this.readAwbStrict(order.orderId); if (earlier) { this.requestPickupLater(order.shipmentId); return result(earlier); } }
     let assigned: unknown;
-    try { assigned = await this.call('POST', '/courier/assign/awb', { shipment_id: order.shipmentId, courier_id: d.externalServiceId }); }
+    try { assigned = await this.call('POST', '/courier/assign/awb', { shipment_id: order.shipmentId, courier_id: courierId }); }
     catch (e) {
       // Timeout / 5xx: Shiprocket may have booked anyway; a refusal can also mean "already assigned" (an earlier answer was lost). Read the order before believing it.
       // Not after a 429: Shiprocket refused that request unprocessed, so there is nothing to read back (those read-backs were 5,571 of the 7,119 refused calls in a day).
@@ -308,7 +313,7 @@ export class ShiprocketAdapter implements CourierAdapter {
       const again = await this.readAwb(order.orderId); if (again) return result(again); // "already assigned"
       if (/not serviceable|serviceab|pincode/i.test(message)) throw lane(`This courier cannot take this parcel. ${message}`.slice(0, 200));
       if (message) throw new ShiprocketError(`Shiprocket did not assign an AWB: ${message}`, 422);
-      console.error(JSON.stringify({ evt: 'shiprocket.assign_no_reason', orderId: order.orderId, courierId: d.externalServiceId, answer: isObj(assigned) ? Object.keys(assigned) : typeof assigned }));
+      console.error(JSON.stringify({ evt: 'shiprocket.assign_no_reason', orderId: order.orderId, courierId, answer: isObj(assigned) ? Object.keys(assigned) : typeof assigned }));
       throw new ShiprocketError('Shiprocket did not assign an AWB and gave no reason. Choose another courier, or contact support.', isObj(assigned) ? 422 : 502);
     }
     this.requestPickupLater(order.shipmentId);
