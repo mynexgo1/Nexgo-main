@@ -99,7 +99,7 @@ export default function LiveRto({ mobile }) {
               { h: 'Customer', cell: (r) => <span><b>{r.customer_name}</b><small style={{ display: 'block', color: T.TEXT_MUTED }}>{r.customer_phone}</small><small style={{ display: 'block', color: T.TEXT_MUTED }}>{r.customer_city}, {r.customer_pincode}</small></span> },
               { h: 'Courier', cell: (r) => <span><b>{r.courier_name}</b><small style={{ display: 'block', color: T.TEXT_MUTED }}>{r.service_name}</small><small style={{ display: 'block', color: T.TEXT_MUTED }}>To {r.warehouse_name}</small></span> },
               { h: 'RTO reason', cell: (r) => <span><Pill color="#9A3412" bg="#F5822018">{REASONS[r.ndr_reason] || (r.ndr_reason ? titleCase(r.ndr_reason) : 'Courier initiated')}</Pill>{r.attempt_number && <small style={{ display: 'block', marginTop: 3, color: T.TEXT_MUTED }}>After attempt {r.attempt_number}</small>}</span> },
-              { h: 'Value', cell: (r) => <span><b>{r.payment_mode === 'cod' ? inr(r.cod_amount_paise) : 'Prepaid'}</b><small style={{ display: 'block', color: T.TEXT_MUTED }}>Freight {inr(r.shipping_charge_paise)}</small></span> },
+              { h: 'Value', cell: (r) => <span><b>{r.payment_mode === 'cod' ? inr(r.cod_amount_paise) : 'Prepaid'}</b><small style={{ display: 'block', color: T.TEXT_MUTED }}>Freight before GST {inr(r.shipping_charge_paise)}</small></span> },
               { h: 'RTO started', cell: (r) => dateTime(r.rto_started_at) },
               { h: 'Status', cell: (r) => { const [name, color] = STAGE_PILL[r.stage] || [titleCase(r.stage), T.TEXT_MUTED]; return <Pill color={color}>{name}</Pill>; } },
               { h: 'Action', cell: (r) => <Btn small onClick={() => { if (r.awb) setTrackFocus(r.awb); nav('shipments'); }}>Track</Btn> },

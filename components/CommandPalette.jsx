@@ -73,7 +73,7 @@ function Preview({ s, actions }) {
       {row('To', [s.customer_city, s.customer_pincode].filter(Boolean).join(' '))}
       {row('From', s.warehouse_city)}
       {row('Payment', s.payment_mode === 'cod' ? `COD ${rupees(s.cod_amount_paise)}` : 'Prepaid')}
-      {row('Charge', s.shipping_charge_paise ? rupees(s.shipping_charge_paise) : '')}
+      {row('Charge before GST', s.shipping_charge_paise ? rupees(s.shipping_charge_paise) : '')}
       {row('Routing', s.routing_code)}
       {row('Tags', (s.tags || []).join(', '))}
       {row('Booked', when(s.booked_at))}

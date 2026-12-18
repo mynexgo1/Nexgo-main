@@ -185,5 +185,29 @@ const opts13 = await call('GET', '/v1/shipping/courier-options');
 const listed = JSON.stringify([q13.j, opts13.j]);
 T('13. An unpriced courier is neither quoted, listed as unavailable, nor in the courier dropdowns; the priced one still is', q13.s === 200 && !listed.includes(`"${svc2.code}"`) && opts13.j.items.some((x) => x.service_code === svc.code), listed.slice(0, 400));
 
+// 14. Migration 0096 puts orders the old code split back together, and never when something of them can still ship
+{ const split = async (n, { booked = 0, cancelled = 0, clone = false, at = 'now()' } = {}) => {
+    const mk = async (suffix, more) => (await call('POST', '/v1/orders', body(`${n}${suffix}`, { phone: `98444000${n}` }, more))).j.id;
+    const src = await mk('', { paymentMode: 'cod', codAmountPaise: 35000 }); const num = `OD${stamp}${n}`; const parts = [];
+    for (const i of [1, 2]) { const id = await mk(`-S${i}`, {}); parts.push(id);
+      if (i <= booked + cancelled) { await call('PATCH', `/v1/orders/${id}/state`, { state: 'ready_to_ship' }); await call('POST', '/v1/shipments/book', { orderId: id, providerCode: svc.pcode, serviceCode: svc.code }, key()); }
+      if (i <= cancelled) await call('POST', `/v1/shipments/${(await one('SELECT id FROM shipments WHERE order_id = $1', [id])).id}/cancel`, {});
+      await db.query(`UPDATE orders SET notes = 'Part ${i} of 2 of order ${num}' WHERE id = $1`, [id]); }
+    await db.query(`UPDATE orders SET state = 'cancelled', cancelled_at = now(), notes = 'Gift wrap | Split into ${num}-S1, ${num}-S2' WHERE id = $1`, [src]);
+    await db.query(`INSERT INTO audit_events (seller_id, action, target_type, target_id, request_id, metadata, created_at) VALUES ($1, 'order.split', 'order', $2, 'test', $3, ${at})`, [sellerId, src, JSON.stringify({ parts: [`${num}-S1`, `${num}-S2`] })]);
+    if (clone) await call('POST', `/v1/orders/${src}/clone`, {});
+    return { src, parts };
+  };
+  const all = { unbooked: await split('41'), cancelled: await split('42', { cancelled: 2 }), live: await split('43', { cancelled: 1, booked: 1 }), cloned: await split('44', { clone: true }), old: await split('45', { at: "timestamptz '2026-12-10'" }) };
+  const look = async () => Object.fromEntries(await Promise.all(Object.entries(all).map(async ([k, v]) => [k, { src: await one('SELECT state::text st, cod_amount_paise::int cod, notes, cancelled_at FROM orders WHERE id = $1', [v.src]), parts: (await db.query('SELECT state::text st FROM orders WHERE id = ANY($1::uuid[]) ORDER BY order_number', [v.parts])).rows.map((x) => x.st).join() }])));
+  const before = await look(); const sql = (await import('node:fs')).readFileSync(new URL('../../src/db/migrations/0096_restore_split_orders.sql', import.meta.url), 'utf8');
+  await db.query(sql); const after = await look(); await db.query(sql); const again = await look();
+  for (const k of ['unbooked', 'cancelled']) T(`14. Split order with ${k} parts: the original is back in Ready to ship with its full COD and note, and no part is left`, after[k].src.st === 'ready_to_ship' && after[k].src.cod === 35000 && after[k].src.notes === 'Gift wrap' && !after[k].src.cancelled_at && after[k].parts === 'cancelled,cancelled', JSON.stringify(after[k]));
+  for (const k of ['live', 'cloned', 'old']) T(`14. Split order (${k}) is left exactly as it was`, JSON.stringify(after[k]) === JSON.stringify(before[k]), JSON.stringify([before[k], after[k]]));
+  T('14. ...the live one really had a live parcel', before.live.parts === 'cancelled,booked', before.live.parts);
+  T('14. Running the repair twice changes nothing more', JSON.stringify(again) === JSON.stringify(after));
+  r = await call('POST', '/v1/shipments/book', { orderId: all.cancelled.src, providerCode: svc.pcode, serviceCode: svc.code }, key());
+  T('14. A restored order books as one parcel', r.s === 201 && !!r.j.shipment?.awb, `${r.s} ${JSON.stringify(r.j)}`); }
+
 console.log(out.join('\n')); console.log(`\n${out.filter((x) => x.startsWith('PASS')).length}/${out.length} passed`);
 await db.end(); fake.close(); process.exit(0);

@@ -145,7 +145,7 @@ function Detail({ shipment, mobile, onClose, reload, onChoose, onEdit }) {
     ['Payment', shipment.payment_mode === 'cod' ? `COD ${inr(shipment.cod_amount_paise)}` : 'Prepaid'],
     ['Products', `${shipment.product_names || '—'} (qty ${shipment.quantity ?? 0})`],
     ['Weight', `${kg(shipment.total_weight_g)} dead · ${kg(shipment.chargeable_weight_g)} billed`],
-    ['Freight charge', isUnassigned(shipment) ? '—' : inr(shipment.shipping_charge_paise)],
+    ['Charge before GST', isUnassigned(shipment) ? '—' : inr(shipment.shipping_charge_paise)],
     ['WhatsApp', WHATSAPP[shipment.whatsapp_status] || 'Not sent'],
     ['Order value', inr(shipment.subtotal_paise)],
     ['Booked', stamp(shipment.booked_at)],
