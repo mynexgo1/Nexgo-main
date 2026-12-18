@@ -218,11 +218,11 @@ fake.mode.shortlist = 0; // the unfiltered list does not mention our courier at 
 const [offList] = await makeOrders(1); // 300 g
 const offB = await until(await queueBatch([offList]), (x) => !!x.finished_at);
 T('A courier missing from Shiprocket\'s short price list is still booked (we ask about that courier)', offB && offB.assigned === 1 && offB.failed === 0, JSON.stringify(offB && { a: offB.assigned, f: offB.failed, why: offB.results?.find((x) => !x.ok)?.error }));
-fake.mode.maxWeight = { 10: 0.25 }; // like Delhivery 250gm on the real Shiprocket: declared weight above 0.25 kg is refused
+fake.mode.maxWeight = { 10: 0.2 }; // takes not even the rate card's first weight (0.25 kg): parts would not help, so this one really is refused
 const [heavy] = await makeOrders(1); await call('PATCH', `/v1/orders/${heavy}/state`, { state: 'ready_to_ship' });
 const createdBefore = fake.stats.ordersCreated;
 const hb = await call('POST', '/v1/shipments/book', { orderId: heavy, providerCode: code, serviceCode: svcCode }, { 'idempotency-key': 'heavy-' + Date.now() });
-T('A 0.3 kg parcel on a product that stops at 0.25 kg is refused with the weight in the reason', hb.s === 422 && /0\.3 kg/.test(hb.j?.error || hb.j?.message || ''), JSON.stringify([hb.s, hb.j]));
+T('A 0.3 kg parcel on a product that stops below the rate card first weight is refused with the weight in the reason', hb.s === 422 && /0\.3 kg/.test(hb.j?.error || hb.j?.message || ''), JSON.stringify([hb.s, hb.j]));
 T('...and no stray order is left at Shiprocket (checked before the order is created)', fake.stats.ordersCreated === createdBefore, `${createdBefore} -> ${fake.stats.ordersCreated}`);
 const hasSvc = (list) => (list || []).some((x) => JSON.stringify(x).includes(svcCode));
 const q200 = await call('POST', '/v1/shipping/quotes', { destinationPincode: '400002', pickupPincode: '400001', weightG: 200, paymentMode: 'prepaid', orderValue: 500 });
@@ -234,6 +234,15 @@ await db.query(`INSERT INTO courier_lane_refusals (service_id, pickup_pincode, d
 const qBig = await call('POST', '/v1/shipping/quotes', { ...boxed, lengthMm: 300, widthMm: 250, heightMm: 50 });
 const qSmall = await call('POST', '/v1/shipping/quotes', { ...boxed, lengthMm: 180, widthMm: 100, heightMm: 30 });
 T('A refusal for a 0.75 kg box hides the courier for that box only, not for a small box of the same weight', !hasSvc(qBig.j?.quotes) && hasSvc(qSmall.j?.quotes), JSON.stringify([qBig.j?.unavailable, qSmall.j?.unavailable]));
+// "Do not refuse the order, charge more": the card says 'step', the courier stops at 0.25 kg, so the order goes in parts instead of failing.
+fake.mode.maxWeight = { 10: 0.25 };
+{ const tooHeavy = await makeOrders(2); await call('PATCH', `/v1/orders/${tooHeavy[0]}/state`, { state: 'ready_to_ship' });
+const w0 = await wallet(); const created0 = fake.stats.ordersCreated;
+const now1 = await call('POST', '/v1/shipments/book', { orderId: tooHeavy[0], providerCode: code, serviceCode: svcCode }, { 'idempotency-key': 'too-heavy-' + Date.now() });
+T('Book now: a parcel too heavy for the courier is booked in two parts, not refused', now1.s === 201 && (now1.j?.shipment?.awb || '').split(',').length === 2, JSON.stringify([now1.s, now1.j]));
+const q1 = await until(await queueBatch([tooHeavy[1]]), (x) => !!x.finished_at);
+T('...the same through the assign queue', q1?.assigned === 1 && q1.failed === 0, JSON.stringify(q1?.results));
+T('...charged once per part, and no stray order at Shiprocket', w0 - (await wallet()) === 4 * gross(5000) && fake.stats.ordersCreated === created0 + 4, JSON.stringify([w0 - (await wallet()), fake.stats.ordersCreated - created0])); }
 // The real case of 2026-12-18: 150 g COD in a 30x25x5 cm box bills 750 g on a courier that stops at 250 g.
 await db.query("UPDATE rate_card_rates SET overweight_mode = 'split' WHERE rate_card_id = $1 AND service_id = $2", [card, svc]);
 const boxNo = `BOX${stamp}`; const boxWallet = await wallet();

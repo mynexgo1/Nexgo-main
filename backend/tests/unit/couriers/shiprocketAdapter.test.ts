@@ -133,6 +133,17 @@ describe('Shiprocket adapter: booking', () => {
     expect(calls.some((c) => c.path === '/orders/create/adhoc')).toBe(false);
   });
 
+  it('a parcel that is only too heavy asks for parts of the first weight; a courier that cannot serve the lane at all is still a refusal', async () => {
+    const parcel = { weightG: 600, lengthMm: 100, widthMm: 100, heightMm: 100, volumetricWeightG: 200 };
+    const upTo = (max: number) => happy({ 'GET /courier/serviceability/': (url) => (Number(url.searchParams.get('weight')) <= max ? json({ data: { available_courier_companies: [{ courier_company_id: 10 }] } }) : json({ message: 'No Courier serviceable for entered pincodes.' }, 404)) });
+    const book = (n: string) => new ShiprocketAdapter(`api-p${n}@example.com`, 'pw', `https://sr-p${n}.test`).book(request({ baseWeightG: 250, details: details({ pickupHubId: 'NX-hub', package: parcel }) })).catch((e) => e);
+    const calls = fakeShiprocket(upTo(0.25));
+    expect(await book('1')).toMatchObject({ code: 'SPLIT_REQUIRED', maxPartG: 250, tooHeavy: true });
+    expect(calls.some((c) => c.path === '/orders/create/adhoc')).toBe(false);
+    fakeShiprocket(upTo(0));
+    const no = await book('2'); expect(no).toMatchObject({ statusCode: 422, laneRefusal: true }); expect(no.code).toBeUndefined();
+  });
+
   it('a 200 refusal shows the courier\'s nested reason; a nested balance reason pauses bookings; no reason is never "error 200"', async () => {
     const refusal = (data: unknown) => happy({ 'POST /courier/assign/awb': () => json({ awb_assign_status: 0, response: { data } }) });
     const book = (n: string) => new ShiprocketAdapter(`api-z${n}@example.com`, 'pw', `https://sr-z${n}.test`).book(request({ details: details({ pickupHubId: 'NX-hub' }) })).catch((e) => e);

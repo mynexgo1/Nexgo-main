@@ -12,7 +12,9 @@ export type BookingDetails = {
   items: { name: string; sku: string; quantity: number; unitPricePaise: number; weightG: number }[];
   package: { weightG: number; lengthMm: number | null; widthMm: number | null; heightMm: number | null; volumetricWeightG: number };
 };
-export type CourierBookingRequest = { reference: string; destinationPincode: string; weightG: number; paymentMode: 'prepaid' | 'cod'; codAmountPaise: number; details?: BookingDetails };
+export type CourierBookingRequest = { reference: string; destinationPincode: string; weightG: number; paymentMode: 'prepaid' | 'cod'; codAmountPaise: number; details?: BookingDetails;
+  /** First weight of the courier's rate card row: a courier that refuses the whole parcel but takes this much gets it in parts (error code SPLIT_REQUIRED). */
+  baseWeightG?: number };
 export type CourierBookingResult = {
   providerShipmentId: string; awb: string; labelAvailable: boolean;
   /** The courier's sort / routing code for the label, when the courier gives one. */

@@ -260,10 +260,15 @@ export class ShiprocketAdapter implements CourierAdapter {
     const [l, b, h] = [cm(d.package.lengthMm), cm(d.package.widthMm), cm(d.package.heightMm)]; const boxKg = Math.round((l * b * h) / 5) / 1000;
     const size = boxKg > weight ? `${boxKg} kg (by its ${l}x${b}x${h} cm box; actual weight ${weight} kg)` : `${weight} kg`;
     const refuse = () => lane(`This courier does not accept a ${size}${cod ? ' cash-on-delivery' : ''} parcel from this warehouse to ${d.consignee.pincode}. Light-parcel products (such as 250 g ones) take parcels only up to their first slab: ${boxKg > weight ? 'correct the box size if it is wrong, or ' : ''}choose another courier.`);
-    let res: unknown;
-    try { res = await this.call('GET', `/courier/serviceability/?pickup_postcode=${d.warehouse.pincode}&delivery_postcode=${d.consignee.pincode}&weight=${weight}&length=${l}&breadth=${b}&height=${h}&cod=${cod ? 1 : 0}&courier_company_id=${courierId}`); }
-    catch (e) { if (e instanceof ShiprocketError && e.statusCode === 422 && /serviceab|courier|pincode|not available/i.test(e.detail)) throw refuse(); throw e; }
-    if (!availableCouriers(res).some((c) => String(c.courier_company_id) === courierId)) throw refuse();
+    const takes = async (parcel: string): Promise<boolean> => {
+      try { return availableCouriers(await this.call('GET', `/courier/serviceability/?pickup_postcode=${d.warehouse.pincode}&delivery_postcode=${d.consignee.pincode}&${parcel}&cod=${cod ? 1 : 0}&courier_company_id=${courierId}`)).some((c) => String(c.courier_company_id) === courierId); }
+      catch (e) { if (e instanceof ShiprocketError && e.statusCode === 422 && /serviceab|courier|pincode|not available/i.test(e.detail)) return false; throw e; }
+    };
+    if (await takes(`weight=${weight}&length=${l}&breadth=${b}&height=${h}`)) return;
+    // Only too heavy for this courier? Then it is not refused: the order ships in parts of the rate card's first weight, each charged (owner's rule).
+    const base = request.baseWeightG ?? 0;
+    if (base > 0 && Math.max(weight, boxKg) * 1000 > base && await takes(`weight=${kg(base)}`)) throw Object.assign(new ShiprocketError(`This courier takes parcels up to ${kg(base)} kg, so the order ships in parts.`, 409), { code: 'SPLIT_REQUIRED', maxPartG: base, tooHeavy: true });
+    throw refuse();
   }
 
   /** A booking that went through also tells the rest of the system that Shiprocket accepts bookings (any earlier refusal for balance is over). */

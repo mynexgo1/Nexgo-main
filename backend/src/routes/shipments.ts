@@ -122,7 +122,7 @@ export async function prepareBooking(client: PoolClient, p: ReturnType<typeof pr
 }
 
 export function courierRequest({ selection, details, input }: BookingContext): CourierBookingRequest {
-  return { details, reference: input.orderId, destinationPincode: selection.destination_pincode, weightG: Math.max(selection.total_weight_g, 1), paymentMode: selection.payment_mode, codAmountPaise: selection.payment_mode === 'cod' ? selection.cod_amount_paise : 0 };
+  return { details, reference: input.orderId, destinationPincode: selection.destination_pincode, weightG: Math.max(selection.total_weight_g, 1), baseWeightG: selection.base_weight_g, paymentMode: selection.payment_mode, codAmountPaise: selection.payment_mode === 'cod' ? selection.cod_amount_paise : 0 };
 }
 export async function callCourier(ctx: BookingContext) {
   const { selection, details } = ctx;
@@ -315,6 +315,7 @@ export async function assignOneOrder(p: { userId: string; sellerId: string; role
     const pausedAggs = await pausedAggregatorIds();
     const funded = planned.ordered.filter((c) => !(c.agg && pausedAggs.has(c.agg)));
     const toTry = funded.length ? funded : planned.ordered;
+    let splitLater: (() => Promise<AssignOutcome>) | null = null;
     let skippedForBalance = funded.length < planned.ordered.length;
     for (const c of toTry) {
       try {
@@ -324,7 +325,11 @@ export async function assignOneOrder(p: { userId: string; sellerId: string; role
         console.log(JSON.stringify({ evt: 'assign.done', ms: Date.now() - started, courier: c.pcode }));
         return { ok: true, awb, courier: c.pname, ms: Date.now() - started };
       } catch (e) {
-        if ((e as { code?: string }).code === 'SPLIT_REQUIRED') return await bookSplit(p, requestId, orderId, Number((e as { maxPartG?: number }).maxPartG), { pcode: c.pcode, scode: c.scode, pname: c.pname }, rank);
+        if ((e as { code?: string }).code === 'SPLIT_REQUIRED') {
+          const inParts = () => bookSplit(p, requestId, orderId, Number((e as { maxPartG?: number }).maxPartG), { pcode: c.pcode, scode: c.scode, pname: c.pname }, rank);
+          if (!(e as { tooHeavy?: boolean }).tooHeavy) return await inParts(); // the rate card says so
+          splitLater ??= inParts; continue; // the courier found it too heavy: first see whether another courier takes it whole
+        }
         const status = (e as { statusCode?: number }).statusCode;
         lastError = sellerSafeMessage((e as Error).message || lastError);
         const lane = laneRefusalOf(e); if (lane) refusals.push({ lane, reason: lastError });
@@ -337,6 +342,7 @@ export async function assignOneOrder(p: { userId: string; sellerId: string; role
         if (!said.has(lastError.replace(c.pname, ''))) said.set(lastError.replace(c.pname, ''), lastError.startsWith(c.pname) ? lastError : `${c.pname}: ${lastError}`);
       }
     }
+    if (splitLater) return await splitLater();
     if (skippedForBalance && (lastError === 'No serviceable courier for this order' || lastError === BOOKING_PAUSED)) return { ok: false, error: BOOKING_PAUSED, ms: Date.now() - started };
     // Every courier refused for one and the same reason: say it once. Otherwise say the first two, so the seller knows it is not one problem.
     const combined = said.size > 1 ? [...said.values()].slice(0, 2).join(' ') + (said.size > 2 ? ` (+${said.size - 2} more couriers)` : '') : toTry.length > 1 && /^(?!No |This |The )/.test(lastError) ? `None of your ${toTry.length} couriers could take it, for example: ${lastError}` : lastError;
