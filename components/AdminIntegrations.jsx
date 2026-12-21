@@ -34,7 +34,7 @@ function Aggregator({ a, onChanged }) {
   // Fetches every courier the aggregator offers and adds the missing ones, so they appear in Assign courier & rates and Add courier (safe to repeat).
   const importCouriers = async () => {
     setBusy('import'); setResult(null);
-    try { const r = await apiFetch(`/v1/admin/aggregators/${a.id}/import-couriers`, { method: 'POST', body: {} }); setResult({ ok: true, message: `${a.label} offers ${r.offered} courier service${r.offered === 1 ? '' : 's'}: ${r.newServices} added (${r.newProviders} new courier${r.newProviders === 1 ? '' : 's'}), the rest were already there. Give a seller access and a rate card to use them.` }); onChanged(); }
+    try { const r = await apiFetch(`/v1/admin/aggregators/${a.id}/import-couriers`, { method: 'POST', body: {} }); setResult({ ok: true, message: `${a.label} offers ${r.offered} courier service${r.offered === 1 ? '' : 's'}: ${r.newServices} added (${r.newProviders} new courier${r.newProviders === 1 ? '' : 's'}), the rest were already there.${r.switchedOff?.length ? ` Switched off (no longer offered by ${a.label}): ${r.switchedOff.join(', ')}.` : ''} Give a seller access and a rate card to use them.` }); onChanged(); }
     catch (e) { setResult({ ok: false, message: e.message || 'The couriers could not be fetched' }); } finally { setBusy(''); }
   };
   const copy = () => navigator.clipboard?.writeText(a.webhookUrl).then(() => showToast('Webhook URL copied')).catch(() => showToast('Copy is not available in this browser', 'error'));

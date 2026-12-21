@@ -109,6 +109,9 @@ export async function adminAggregatorRoutes(app: FastifyInstance) {
         `INSERT INTO courier_providers (code, name, integration_state, supports_cod, supports_reverse, aggregator) VALUES ($1, $2, 'live', true, false, $3)
          ON CONFLICT (code) DO UPDATE SET aggregator = EXCLUDED.aggregator RETURNING id, (xmax = 0) AS inserted`, [providerCode, brand, plugin.id]);
       if (provider.rows[0].inserted) providers += 1;
+      // Already known by its courier id (seeded by a migration under another code, or an older copy): refresh that row, never add a second copy.
+      const known = await db.query(`UPDATE courier_services cs SET is_active = true FROM courier_providers p WHERE p.id = cs.provider_id AND p.aggregator = $1 AND cs.external_service_id = $2 RETURNING cs.id`, [plugin.id, c.id]);
+      if (known.rowCount) continue;
       const code = `${slug(c.name)}-${slug(c.id)}`.slice(0, 64);
       const svc = await db.query<{ inserted: boolean }>(
         `INSERT INTO courier_services (provider_id, code, display_name, service_type, service_provider, external_service_id) VALUES ($1, $2, $3, $4, $5, $6)
@@ -116,9 +119,17 @@ export async function adminAggregatorRoutes(app: FastifyInstance) {
         [provider.rows[0].id, code, c.name.slice(0, 120), serviceType, plugin.label, c.id]);
       if (svc.rows[0].inserted) services += 1;
     }
+    // A forward courier the aggregator no longer lists as active cannot book: switch it off so it is not offered (reverse services are left alone).
+    // An empty answer switches nothing off (a broken list must not hide every courier).
+    const offeredIds = offered.map((c) => c.id);
+    const off = offeredIds.length ? await db.query(
+      `UPDATE courier_services cs SET is_active = false FROM courier_providers p
+       WHERE p.id = cs.provider_id AND p.aggregator = $1 AND cs.is_active AND cs.external_service_id IS NOT NULL AND NOT (cs.external_service_id = ANY($2::text[]))
+         AND cs.service_type <> 'reverse' AND cs.display_name !~* '(reverse|rvp|return)' RETURNING cs.display_name`, [plugin.id, offeredIds]) : { rows: [] as { display_name: string }[] };
+    const switchedOff = off.rows.map((r) => r.display_name);
     await db.query(`INSERT INTO audit_events (actor_user_id, action, target_type, target_id, request_id, metadata) VALUES ($1, 'aggregator.couriers_imported', 'aggregator', $4, $2, $3)`,
-      [request.adminPrincipal!.userId, request.id, JSON.stringify({ aggregator: plugin.id, offered: offered.length, newProviders: providers, newServices: services }), plugin.id]);
-    return { aggregator: plugin.id, offered: offered.length, newProviders: providers, newServices: services };
+      [request.adminPrincipal!.userId, request.id, JSON.stringify({ aggregator: plugin.id, offered: offered.length, newProviders: providers, newServices: services, switchedOff }), plugin.id]);
+    return { aggregator: plugin.id, offered: offered.length, newProviders: providers, newServices: services, switchedOff };
   });
 }
 

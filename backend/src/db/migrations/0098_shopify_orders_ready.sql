@@ -9,7 +9,3 @@ WHERE o.channel = 'shopify' AND o.state IN ('new', 'ready_to_ship')
   AND NOT EXISTS (SELECT 1 FROM shipments s WHERE s.order_id = o.id)
   AND (COALESCE(o.package_length_mm, 0) = 0 OR COALESCE(o.package_width_mm, 0) = 0 OR COALESCE(o.package_height_mm, 0) = 0 OR COALESCE(o.total_weight_g, 0) = 0);
 
--- Lorrigo no longer offers "Ekart 0.5 Kg flat" (id cmu8bdxi50050ne5r18oog1x5 is gone from GET /couriers, read 2026-12-21): every booking on it
--- is refused. Switch it off so it is not offered; Lorrigo's current Ekart product is "Ekart surface 0.5 kg".
-UPDATE courier_services cs SET is_active = false FROM courier_providers p
-WHERE p.id = cs.provider_id AND p.aggregator = 'lorrigo' AND cs.external_service_id = 'cmu8bdxi50050ne5r18oog1x5' AND cs.is_active;

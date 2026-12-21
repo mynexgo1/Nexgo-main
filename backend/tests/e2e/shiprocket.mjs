@@ -170,6 +170,10 @@ T("Fetch couriers adds every active domestic courier on Shiprocket's courier lis
 T('International and reverse services on the list are not added', !listed.some((r) => r.name !== 'Blue Dart Air'), JSON.stringify(listed));
 const seeded = (await db.query("SELECT count(*)::int AS n FROM courier_services s JOIN courier_providers p ON p.id = s.provider_id WHERE p.aggregator = 'shiprocket' AND s.code IN ('amazon-shipping-surface-2kg-32', 'delhivery-surface-43', 'xpressbees-surface-5kg-25')")).rows[0].n;
 T('The bookable Shiprocket couriers are there after migrating (migration 0080)', seeded === 3, String(seeded));
+const offTest = (await db.query('SELECT is_active FROM courier_services WHERE id = $1', [svc])).rows[0].is_active;
+T('Fetch couriers switches off a courier Shiprocket no longer lists as active (and says which)', imp1.j.switchedOff?.includes('Delhivery Surface') && offTest === false, JSON.stringify([imp1.j.switchedOff, offTest]));
+T('...and an existing courier with the same id is refreshed, not copied', (await db.query("SELECT count(*)::int AS n FROM courier_services s JOIN courier_providers p ON p.id = s.provider_id WHERE p.aggregator = 'shiprocket' AND s.external_service_id = '900'")).rows[0].n === 1);
+await db.query('UPDATE courier_services SET is_active = true WHERE id = $1', [svc]); // the rest of this test books on the test courier
 
 // ---- A Shiprocket service with no courier id (like "Xpressbees 250gm Surface", 2026-12-07) is never offered or used, even with access + a cheaper rate.
 const unmapped = (await db.query("INSERT INTO courier_services (provider_id, code, display_name, service_type, typical_delivery_days, max_delivery_days) VALUES ($1,$2,'Delhivery 250gm','surface',3,6) RETURNING id", [provider, code + '-250'])).rows[0].id;
@@ -296,18 +300,38 @@ T('...and so does a copied one', cop.s < 300 && copId !== pubId && JSON.stringif
 
 
 // ---- Migration 0097: a seller was given the copy of a courier that has no courier id; it moves to the copy that books (rerun here on test data)
-const dupGood = (await db.query("INSERT INTO courier_services (provider_id, code, display_name, service_type, external_service_id) VALUES ($1,$2,'XB Dup 250gm','surface','777') RETURNING id", [provider, code + '-dupg'])).rows[0].id;
+await db.query("INSERT INTO courier_services (provider_id, code, display_name, service_type, external_service_id) VALUES ($1,$2,'XB Dup 250gm','surface','777') RETURNING id", [provider, code + '-dupg']);
 const dupDead = (await db.query("INSERT INTO courier_services (provider_id, code, display_name, service_type) VALUES ($1,$2,'XB Dup 250gm ','surface') RETURNING id", [provider, code + '-dupd'])).rows[0].id;
 const cardNow = (await db.query("SELECT id FROM rate_cards WHERE seller_id = $1 AND state = 'active' ORDER BY effective_from DESC, created_at DESC LIMIT 1", [sellerId])).rows[0].id;
 await db.query(`INSERT INTO seller_courier_access (seller_id, service_id, account_mode, state, cod_enabled, auto_assign_eligible) VALUES ($1,$2,'platform','enabled',true,true)`, [sellerId, dupDead]);
 await db.query(`INSERT INTO rate_card_rates (rate_card_id, service_id, zone_code, min_weight_g, base_weight_g, base_price_paise, additional_weight_g, additional_price_paise) VALUES ($1,$2,'national',0,250,4100,250,4100)`, [cardNow, dupDead]);
 const { readFileSync } = await import('node:fs');
-const mig = readFileSync(new URL('../../src/db/migrations/0097_merge_unmapped_duplicate_services.sql', import.meta.url), 'utf8');
+const mig = readFileSync(new URL('../../src/db/migrations/0097_align_lorrigo_shiprocket_couriers.sql', import.meta.url), 'utf8');
 await db.query(mig); await db.query(mig);
-const moved = (await db.query('SELECT (SELECT count(*)::int FROM rate_card_rates WHERE rate_card_id = $2 AND service_id = $3 AND base_price_paise = 4100) AS good_rows, (SELECT count(*)::int FROM rate_card_rates WHERE service_id = $4) AS dead_rows, (SELECT state::text FROM seller_courier_access WHERE seller_id = $1 AND service_id = $3) AS good_access, (SELECT is_active FROM courier_services WHERE id = $4) AS dead_active', [sellerId, cardNow, dupGood, dupDead])).rows[0];
-T('Migration 0097 moves access and prices to the bookable copy and switches the copy without an id off (safe to rerun)', moved.good_rows === 1 && moved.dead_rows === 0 && moved.good_access === 'enabled' && moved.dead_active === false, JSON.stringify(moved));
+const moved = (await db.query('SELECT external_service_id AS id, is_active, (SELECT state::text FROM seller_courier_access WHERE seller_id = $1 AND service_id = $2) AS access FROM courier_services WHERE id = $2', [sellerId, dupDead])).rows[0];
+T('Migration 0097 gives the assigned copy without an id the id of its same-name copy; access and prices stay (safe to rerun)', moved.id === '777' && moved.is_active === true && moved.access === 'enabled', JSON.stringify(moved));
 const dupQuote = (await call('POST', '/v1/shipping/quotes', { destinationPincode: '400002', pickupPincode: '400001', weightG: 200, paymentMode: 'prepaid', orderValue: 500 })).j;
-T('...and the seller is now offered it, bookable', dupQuote.quotes.some((x) => x.service.name === 'XB Dup 250gm') && !dupQuote.unavailable.some((x) => /XB Dup/.test(x.service.name)), JSON.stringify(dupQuote.unavailable));
+T('...and the seller is now offered it, bookable', dupQuote.quotes.some((x) => x.service.name.trim() === 'XB Dup 250gm' && x.price.totalWithGst > 0) && !dupQuote.unavailable.some((x) => /XB Dup/.test(x.service.name)), JSON.stringify(dupQuote.unavailable));
+// ---- RTO, as the client defined it: forward + additional - COD charges + RTO freight + 18%. Booking already paid forward + COD; on RTO the return
+// freight is debited with GST and the COD fee comes back with its GST (once, even if the RTO event repeats).
+const actCard = (await db.query("SELECT id FROM rate_cards WHERE seller_id = $1 AND state = 'active' ORDER BY effective_from DESC, created_at DESC LIMIT 1", [sellerId])).rows[0].id;
+await db.query("UPDATE seller_courier_access SET state = 'enabled', cod_enabled = true WHERE seller_id = $1 AND service_id = $2", [sellerId, svc]); // the rate card tests above replaced the seller's courier list
+await db.query(`INSERT INTO rate_card_rates (rate_card_id, service_id, zone_code, min_weight_g, base_weight_g, base_price_paise, additional_weight_g, additional_price_paise) SELECT $1, $2, 'national', 0, 500, 5000, 500, 0 WHERE NOT EXISTS (SELECT 1 FROM rate_card_rates WHERE rate_card_id = $1 AND service_id = $2)`, [actCard, svc]);
+await db.query('UPDATE rate_card_rates SET cod_fee_paise = 3000 WHERE rate_card_id = $1 AND service_id = $2', [actCard, svc]);
+const rtoNo = `RTOCOD${stamp}`;
+const rtoOrder = (await call('POST', '/v1/orders/bulk', { orders: [{ warehouseId: wh.j.id, orderNumber: rtoNo, paymentMode: 'cod', codAmountPaise: 35000, customer: { fullName: 'Rto Buyer', phone: '9876543210', addressLine1: '12 Road', city: 'Mumbai', state: 'Maharashtra', pincode: '400002' }, items: [{ sku: 'S', name: 'Item', quantity: 1, unitPricePaise: 35000, weightG: 150 }], package: { weightG: 150, lengthMm: 100, widthMm: 100, heightMm: 50 } }] })).j.results[0].id;
+await call('PATCH', `/v1/orders/${rtoOrder}/state`, { state: 'ready_to_ship' });
+const rtoBook = await call('POST', '/v1/shipments/book', { orderId: rtoOrder, providerCode: code, serviceCode: svcCode }, { 'idempotency-key': 'rto-cod-booking-' + stamp });
+const codShip = (await db.query("SELECT s.id, s.awb, s.quote_snapshot->'price' AS p FROM shipments s WHERE s.order_id = $1", [rtoOrder])).rows[0];
+T('A COD order with a COD fee books', !!codShip && codShip.p.codFeePaise === 3000, JSON.stringify([rtoBook.s, rtoBook.j]));
+const wR = await wallet(); const rtoScan = { awb: codShip?.awb, current_status: 'RTO INITIATED', current_status_id: 9, scans: scans(['2026-11-20 10:00:00', 6, 'SHIPPED', 'Picked up'], ['2026-11-22 12:00:00', 9, 'RTO INITIATED', 'Return started']) };
+await hook(rtoScan); await hook(rtoScan);
+if (!codShip) { console.log('BOOK', JSON.stringify([rtoBook.s, rtoBook.j])); process.exit(1); }
+const leg = codShip.p.rtoPaise - codShip.p.transportPaise; const g18 = (x) => x + Math.round(x * 0.18);
+const ledger = (await db.query('SELECT reference_type, entry_type, amount_paise::int AS a FROM wallet_entries WHERE reference_id = $1 ORDER BY created_at', [codShip.id])).rows;
+T('RTO on a COD parcel: return freight + 18% debited, COD charges + 18% reversed, each once', wR - (await wallet()) === g18(leg) - g18(codShip.p.codFeePaise) && ledger.filter((x) => x.reference_type === 'shipment_rto_cod').length === 1, JSON.stringify({ leg, cod: codShip.p.codFeePaise, paid: wR - (await wallet()), ledger }));
+const total = ledger.reduce((n, x) => n + (x.entry_type === 'debit' ? x.a : -x.a), 0);
+T('...so the parcel cost in all = (forward + additional + RTO freight) + 18%, no COD charge', total === g18(codShip.p.transportPaise) + g18(leg) || Math.abs(total - Math.round((codShip.p.transportPaise + leg) * 1.18)) <= 1, JSON.stringify({ total, p: codShip.p }));
 console.log(out.join('\n'));
 console.log(`\n${out.filter((x) => x.startsWith('PASS')).length}/${out.length} passed`);
 await db.end(); fake.close(); process.exit(0);

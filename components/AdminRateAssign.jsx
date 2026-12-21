@@ -63,7 +63,7 @@ export default function AdminRateAssign({ sellerId, mode, mobile }) {
       for (const a of usable) {
         try {
           const r = await apiFetch(`/v1/admin/aggregators/${a.id}/import-couriers`, { method: 'POST', body: {} });
-          notes.push(`${a.label}: ${r.offered} offered, ${r.newServices} new`);
+          notes.push(`${a.label}: ${r.offered} offered, ${r.newServices} new${r.switchedOff?.length ? `, ${r.switchedOff.length} switched off` : ''}`);
         } catch (e) { notes.push(`${a.label}: ${e instanceof ApiError ? e.message : 'could not be read'}`); }
       }
       const x = await apiFetch(`/v1/admin/sellers/${sellerId}/rate-setup`);

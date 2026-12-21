@@ -15,7 +15,7 @@ import { gstOn } from './money.js';
  * Returns the amount debited in paise (0 when nothing was charged or it was already charged).
  */
 export async function chargeRtoOnce(client: PoolClient, sellerId: string, shipmentId: string): Promise<number> {
-  const found = await client.query<{ awb: string; price: { rtoPaise?: number; transportPaise?: number } | null }>(
+  const found = await client.query<{ awb: string; price: { rtoPaise?: number; transportPaise?: number; codFeePaise?: number } | null }>(
     "SELECT awb, quote_snapshot->'price' AS price FROM shipments WHERE id = $1 AND seller_id = $2", [shipmentId, sellerId]);
   const row = found.rows[0]; if (!row) return 0;
   const freight = Number(row.price?.rtoPaise) - Number(row.price?.transportPaise);
@@ -26,7 +26,15 @@ export async function chargeRtoOnce(client: PoolClient, sellerId: string, shipme
     `INSERT INTO wallet_entries (seller_id, entry_type, amount_paise, gst_paise, reference_type, reference_id, idempotency_key, description)
      VALUES ($1, 'debit', $2, $6, 'shipment_rto', $3, $4, $5) ON CONFLICT (seller_id, idempotency_key) DO NOTHING RETURNING id`,
     [sellerId, amount, shipmentId, `rto-charge:${shipmentId}`, `RTO charge for ${row.awb}`, gst]);
-  return inserted.rows[0] ? amount : 0;
+  if (!inserted.rows[0]) return 0;
+  // Client's RTO rule (2026-12-20): RTO = forward + additional weight - COD charges + RTO freight + 18%. The COD fee was debited at booking but no cash
+  // was collected, so it goes back to the wallet with its GST, once, when the parcel turns RTO.
+  const cod = Math.max(0, Math.round(Number(row.price?.codFeePaise) || 0));
+  if (cod > 0) await client.query(
+    `INSERT INTO wallet_entries (seller_id, entry_type, amount_paise, gst_paise, reference_type, reference_id, idempotency_key, description)
+     VALUES ($1, 'credit', $2, $6, 'shipment_rto_cod', $3, $4, $5) ON CONFLICT (seller_id, idempotency_key) DO NOTHING`,
+    [sellerId, cod + gstOn(cod), shipmentId, `rto-cod-reversal:${shipmentId}`, `COD charges reversed (RTO) for ${row.awb}`, gstOn(cod)]);
+  return amount - (cod > 0 ? cod + gstOn(cod) : 0);
 }
 
 /**
