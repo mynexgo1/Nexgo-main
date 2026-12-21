@@ -10640,7 +10640,7 @@
     "tags": [
      "Orders"
     ],
-    "summary": "Rectify an order that never got a courier (Track > Needs fixing): consignee, payment and parcel can change until a shipment exists.",
+    "summary": "Rectify an order that never got a courier (Track > Channel orders): consignee, payment and parcel can change until a shipment exists.",
     "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nThe input has extra cross-field checks in code (refine).\n\nSource: `backend/src/routes/operations.ts:284`",
     "operationId": "patch_v1_orders_orderId_details",
     "x-auth": "seller",
@@ -12795,7 +12795,7 @@
      "Shipments"
     ],
     "summary": "Seller shipment register: everything the Track page filters, groups and exports on, in one round trip.",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:372`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:371`",
     "operationId": "get_v1_shipments",
     "x-auth": "seller",
     "parameters": [
@@ -12948,7 +12948,7 @@
      "Shipments"
     ],
     "summary": "Courier allocation by the seller's priority list (Settings > Courier rules: priority 1, 2, 3 ...). For each order the first courier service ",
-    "description": "Courier allocation by the seller's priority list (Settings > Courier rules: priority 1, 2, 3 ...). For each order the first courier service that is serviceable and bookable wins; unlisted couriers are tried last. Orders nobody can take come back with the reason.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:495`",
+    "description": "Courier allocation by the seller's priority list (Settings > Courier rules: priority 1, 2, 3 ...). For each order the first courier service that is serviceable and bookable wins; unlisted couriers are tried last. Orders nobody can take come back with the reason.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:494`",
     "operationId": "post_v1_shipments_auto_assign",
     "x-auth": "seller",
     "requestBody": {
@@ -13005,7 +13005,7 @@
      "Shipments"
     ],
     "summary": "POST /v1/shipments/book",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:483`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:482`",
     "operationId": "post_v1_shipments_book",
     "x-auth": "seller",
     "parameters": [
@@ -13071,7 +13071,7 @@
      "Shipments"
     ],
     "summary": "Up to 50 at once. Each cancel is its own transaction (a courier refusing one never undoes the others) and they run one after another because",
-    "description": "Up to 50 at once. Each cancel is its own transaction (a courier refusing one never undoes the others) and they run one after another because the wallet lock serialises them anyway; a 22 s budget keeps it inside the 30 s function limit, and whatever is left is reported so it can be retried.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:510`",
+    "description": "Up to 50 at once. Each cancel is its own transaction (a courier refusing one never undoes the others) and they run one after another because the wallet lock serialises them anyway; a 22 s budget keeps it inside the 30 s function limit, and whatever is left is reported so it can be retried.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:509`",
     "operationId": "post_v1_shipments_bulk_cancel",
     "x-auth": "seller",
     "requestBody": {
@@ -13225,7 +13225,7 @@
      "Shipments"
     ],
     "summary": "Everything the printable shipping label and tax invoice need, for up to 100 shipments at once (see /documents/label and /documents/invoice).",
-    "description": "Everything the printable shipping label and tax invoice need, for up to 100 shipments at once (see /documents/label and /documents/invoice). Assigns the order's invoice number on first use.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:438`",
+    "description": "Everything the printable shipping label and tax invoice need, for up to 100 shipments at once (see /documents/label and /documents/invoice). Assigns the order's invoice number on first use.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:437`",
     "operationId": "get_v1_shipments_documents",
     "x-auth": "seller",
     "parameters": [
@@ -13521,7 +13521,7 @@
      "Shipments"
     ],
     "summary": "Tags: distinct list for filters, and bulk add/remove on selected shipments.",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:465`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:464`",
     "operationId": "get_v1_shipments_tags",
     "x-auth": "seller",
     "responses": {
@@ -13538,7 +13538,7 @@
      "Shipments"
     ],
     "summary": "POST /v1/shipments/tags",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:469`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:468`",
     "operationId": "post_v1_shipments_tags",
     "x-auth": "seller",
     "requestBody": {
@@ -13609,7 +13609,7 @@
      "Shipments"
     ],
     "summary": "POST /v1/shipments/track-bulk",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:415`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:414`",
     "operationId": "post_v1_shipments_track_bulk",
     "x-auth": "seller",
     "requestBody": {
@@ -13661,7 +13661,7 @@
      "Shipments"
     ],
     "summary": "GET /v1/shipments/{shipmentId}",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:479`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:478`",
     "operationId": "get_v1_shipments_shipmentId",
     "x-auth": "seller",
     "parameters": [
@@ -13694,7 +13694,7 @@
      "Shipments"
     ],
     "summary": "POST /v1/shipments/{shipmentId}/cancel",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:507`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:506`",
     "operationId": "post_v1_shipments_shipmentId_cancel",
     "x-auth": "seller",
     "parameters": [
@@ -13737,7 +13737,7 @@
      "Shipments"
     ],
     "summary": "GET /v1/shipments/{shipmentId}/label",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:523`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:522`",
     "operationId": "get_v1_shipments_shipmentId_label",
     "x-auth": "seller",
     "parameters": [
@@ -13771,7 +13771,7 @@
      "Shipments"
     ],
     "summary": "The old server-side \"label\" was a stub PDF with no address and no barcode: never offered (DOC-001). Labels are printed from /documents/label",
-    "description": "The old server-side \"label\" was a stub PDF with no address and no barcode: never offered (DOC-001). Labels are printed from /documents/label.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:522`",
+    "description": "The old server-side \"label\" was a stub PDF with no address and no barcode: never offered (DOC-001). Labels are printed from /documents/label.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:521`",
     "operationId": "post_v1_shipments_shipmentId_label",
     "x-auth": "seller",
     "parameters": [
@@ -13849,7 +13849,7 @@
      "Shipping"
     ],
     "summary": "GET /v1/shipping/courier-options",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipping.ts:96`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipping.ts:99`",
     "operationId": "get_v1_shipping_courier_options",
     "x-auth": "seller",
     "responses": {
@@ -13868,7 +13868,7 @@
      "Shipping"
     ],
     "summary": "Priced, bookable options for one parcel: only couriers that can actually ship it.",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipping.ts:113`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipping.ts:116`",
     "operationId": "post_v1_shipping_quotes",
     "x-auth": "seller",
     "requestBody": {
@@ -13925,6 +13925,10 @@
           "type": "integer",
           "minimum": 10,
           "maximum": 5000
+         },
+         "orderId": {
+          "type": "string",
+          "format": "uuid"
          }
         },
         "required": [
@@ -13947,6 +13951,9 @@
      },
      "403": {
       "description": "Not allowed, or the CSRF token is missing"
+     },
+     "404": {
+      "description": "Not found"
      }
     }
    }
@@ -13976,7 +13983,7 @@
      "Shipping"
     ],
     "summary": "Coverage view: every enabled courier for a pickup → delivery lane, serviceable or not, with the reason.",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipping.ts:137`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipping.ts:144`",
     "operationId": "post_v1_shipping_serviceability",
     "x-auth": "seller",
     "requestBody": {

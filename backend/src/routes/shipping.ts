@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { withSellerTransaction } from '../db/client.js';
 import { calculateRate, paiseToAmount, volumetricWeightG, type RateRow } from '../lib/money.js';
 import { laneZone, ZONE_LABEL } from '../lib/zone.js';
+import { orderLane } from '../lib/orderLane.js';
 import { deliveryWindow, serviceabilityReason, type PincodeInfo } from '../lib/serviceability.js';
 import { requireSeller } from './seller.js';
 
@@ -20,6 +21,8 @@ const quoteInput = z.object({
   lengthMm: z.number().int().min(10).max(5_000).optional(),
   widthMm: z.number().int().min(10).max(5_000).optional(),
   heightMm: z.number().int().min(10).max(5_000).optional(),
+  // An existing order: lane, billed weight, payment mode and COD value are read from it exactly as booking reads them (the fields above are ignored).
+  orderId: z.string().uuid().optional(),
 });
 const serviceabilityInput = z.object({ pickupPincode: pincode, deliveryPincode: pincode, weightG: z.number().int().min(1).max(50_000), paymentMode: z.enum(['prepaid', 'cod']).optional(), orderValue: z.number().min(0).max(10_000_000).default(0) });
 
@@ -113,14 +116,18 @@ export async function shippingRoutes(app: FastifyInstance) {
   app.post('/v1/shipping/quotes', { preHandler: requireSeller }, async (request: FastifyRequest) => {
     const input = quoteInput.parse(request.body);
     const { sellerId } = request.principal!;
-    const isCod = input.paymentMode === 'cod';
     const volumetricG = input.lengthMm && input.widthMm && input.heightMm ? volumetricWeightG(input.lengthMm, input.widthMm, input.heightMm) : 0;
-    const chargeableG = Math.max(input.weightG, volumetricG);
     return withSellerTransaction(sellerId, async (client) => {
+      const order = input.orderId ? await orderLane(client, sellerId, input.orderId) : null;
+      if (input.orderId && !order) throw Object.assign(new Error('Order not found'), { statusCode: 404 });
+      if (order) Object.assign(input, { destinationPincode: order.destinationPincode, pickupPincode: order.pickupPincode, paymentMode: order.isCod ? 'cod' : 'prepaid' });
+      const isCod = input.paymentMode === 'cod';
+      const chargeableG = order ? order.weightG : Math.max(input.weightG, volumetricG);
+      const orderValuePaise = order ? order.codValuePaise : Math.round(input.orderValue * 100);
       const [dest, pickup] = await Promise.all([pincodeInfo(client, input.destinationPincode), pincodeInfo(client, input.pickupPincode)]);
-      const zone = pickup && dest ? laneZone(pickup, dest) : input.zoneCode;
+      const zone = order ? order.zone : pickup && dest ? laneZone(pickup, dest) : input.zoneCode;
       const rows = await loadOptions(client, sellerId, input.destinationPincode, zone, chargeableG, input.pickupPincode);
-      const options = rows.map((row) => describe(row, dest, pickup, chargeableG, isCod, Math.round(input.orderValue * 100)));
+      const options = rows.map((row) => describe(row, dest, pickup, chargeableG, isCod, orderValuePaise));
       const quotes = options.filter((o) => o.serviceable && o.price).sort((a, b) => a.price!.total - b.price!.total);
       const fastest = quotes.reduce<typeof quotes[number] | null>((best, q) => (!best || q.tat.minDays < best.tat.minDays || (q.tat.minDays === best.tat.minDays && q.price!.total < best.price!.total) ? q : best), null);
       const tagged = quotes.map((q, i) => ({ ...q, tags: [...(i === 0 ? ['cheapest'] : []), ...(q === fastest ? ['fastest'] : [])] }));

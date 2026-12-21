@@ -227,11 +227,14 @@ for (const via of ['Book now', 'the assign queue']) {
   const no = `BOX${via.length}${stamp}`; const w0 = await wallet(); const created0 = fake.stats.ordersCreated;
   const id = (await call('POST', '/v1/orders/bulk', { orders: [{ warehouseId: wh.j.id, orderNumber: no, paymentMode: 'cod', codAmountPaise: 35000, customer: { fullName: 'Box Buyer', phone: '9876543210', addressLine1: '12 Road', city: 'Mumbai', state: 'Maharashtra', pincode: '400002' }, items: [{ sku: 'S', name: 'Item', quantity: 1, unitPricePaise: 35000, weightG: 150 }], package: { weightG: 150, lengthMm: 300, widthMm: 250, heightMm: 50 } }] })).j.results[0].id;
   const quote = (await call('POST', '/v1/shipping/quotes', { destinationPincode: '400002', pickupPincode: '400001', weightG: 150, lengthMm: 300, widthMm: 250, heightMm: 50, paymentMode: 'cod', orderValue: 350 })).j.quotes.find((x) => x.service.code === svcCode);
+  // Book now's chooser asks by order id: wrong lane, weight and payment mode in the body are ignored, the order's own are used (the price shown = the debit)
+  const byOrder = (await call('POST', '/v1/shipping/quotes', { orderId: id, destinationPincode: '110001', weightG: 1, paymentMode: 'prepaid' })).j.quotes.find((x) => x.service.code === svcCode);
   let answer;
   if (via === 'Book now') { await call('PATCH', `/v1/orders/${id}/state`, { state: 'ready_to_ship' }); answer = await call('POST', '/v1/shipments/book', { orderId: id, providerCode: code, serviceCode: svcCode }, { 'idempotency-key': 'box-now-' + Date.now() }); }
   else answer = (await until(await queueBatch([id]), (x) => !!x.finished_at))?.results;
   const rows = (await db.query('SELECT o.order_number, o.state::text st, o.cod_amount_paise::int cod, sh.awb, sh.chargeable_weight_g::int g, r.base_price_paise + ceil(500.0 / r.additional_weight_g)::int * r.additional_price_paise + r.cod_fee_paise AS due, sh.shipping_charge_paise::int ch FROM orders o LEFT JOIN shipments sh ON sh.order_id = o.id LEFT JOIN LATERAL (SELECT * FROM rate_card_rates WHERE rate_card_id = $3 AND service_id = $4 LIMIT 1) r ON true WHERE o.seller_id = $1 AND o.order_number LIKE $2', [sellerId, `${no}%`, card, svc])).rows;
   T(`${via}: a 750 g box on a 250 g product is one order with one AWB and the full COD of 350`, rows.length === 1 && rows[0].awb && rows[0].st === 'booked' && rows[0].cod === 35000 && rows[0].g === 750 && fake.stats.ordersCreated === created0 + 1 && fake.stats.lastOrderBody.sub_total === 350, JSON.stringify([answer, rows]));
+  T('...the chooser (quote by order id) shows exactly what the wallet pays', Math.round(byOrder?.price.totalWithGst * 100) === w0 - (await wallet()), JSON.stringify([byOrder?.price, w0 - (await wallet())]));
   T('...booked on the same company\'s heavier product', String(fake.stats.assignBodies.at(-1).courier_id) === '11', JSON.stringify(fake.stats.assignBodies.at(-1)));
   T('...charged once: base + additional weight + one COD fee, and the wallet pays exactly the quoted total incl. GST', rows[0]?.ch === Number(rows[0]?.due) && w0 - (await wallet()) === gross(rows[0].ch) && Math.round(quote.price.totalWithGst * 100) === w0 - (await wallet()) && Math.round((quote.price.freight + quote.price.codFee + quote.price.gst) * 100) === Math.round(quote.price.totalWithGst * 100), JSON.stringify([rows, quote?.price, w0 - (await wallet())]));
 }
@@ -291,6 +294,20 @@ const cop = await adm.c('POST', `/v1/admin/sellers/${sellerId}/assign-rate-card`
 const { id: copId, ...copRow } = await active();
 T('...and so does a copied one', cop.s < 300 && copId !== pubId && JSON.stringify(Object.values(copRow)) === JSON.stringify(want), JSON.stringify([cop.s, cop.j, copRow]));
 
+
+// ---- Migration 0097: a seller was given the copy of a courier that has no courier id; it moves to the copy that books (rerun here on test data)
+const dupGood = (await db.query("INSERT INTO courier_services (provider_id, code, display_name, service_type, external_service_id) VALUES ($1,$2,'XB Dup 250gm','surface','777') RETURNING id", [provider, code + '-dupg'])).rows[0].id;
+const dupDead = (await db.query("INSERT INTO courier_services (provider_id, code, display_name, service_type) VALUES ($1,$2,'XB Dup 250gm ','surface') RETURNING id", [provider, code + '-dupd'])).rows[0].id;
+const cardNow = (await db.query("SELECT id FROM rate_cards WHERE seller_id = $1 AND state = 'active' ORDER BY effective_from DESC, created_at DESC LIMIT 1", [sellerId])).rows[0].id;
+await db.query(`INSERT INTO seller_courier_access (seller_id, service_id, account_mode, state, cod_enabled, auto_assign_eligible) VALUES ($1,$2,'platform','enabled',true,true)`, [sellerId, dupDead]);
+await db.query(`INSERT INTO rate_card_rates (rate_card_id, service_id, zone_code, min_weight_g, base_weight_g, base_price_paise, additional_weight_g, additional_price_paise) VALUES ($1,$2,'national',0,250,4100,250,4100)`, [cardNow, dupDead]);
+const { readFileSync } = await import('node:fs');
+const mig = readFileSync(new URL('../../src/db/migrations/0097_merge_unmapped_duplicate_services.sql', import.meta.url), 'utf8');
+await db.query(mig); await db.query(mig);
+const moved = (await db.query('SELECT (SELECT count(*)::int FROM rate_card_rates WHERE rate_card_id = $2 AND service_id = $3 AND base_price_paise = 4100) AS good_rows, (SELECT count(*)::int FROM rate_card_rates WHERE service_id = $4) AS dead_rows, (SELECT state::text FROM seller_courier_access WHERE seller_id = $1 AND service_id = $3) AS good_access, (SELECT is_active FROM courier_services WHERE id = $4) AS dead_active', [sellerId, cardNow, dupGood, dupDead])).rows[0];
+T('Migration 0097 moves access and prices to the bookable copy and switches the copy without an id off (safe to rerun)', moved.good_rows === 1 && moved.dead_rows === 0 && moved.good_access === 'enabled' && moved.dead_active === false, JSON.stringify(moved));
+const dupQuote = (await call('POST', '/v1/shipping/quotes', { destinationPincode: '400002', pickupPincode: '400001', weightG: 200, paymentMode: 'prepaid', orderValue: 500 })).j;
+T('...and the seller is now offered it, bookable', dupQuote.quotes.some((x) => x.service.name === 'XB Dup 250gm') && !dupQuote.unavailable.some((x) => /XB Dup/.test(x.service.name)), JSON.stringify(dupQuote.unavailable));
 console.log(out.join('\n'));
 console.log(`\n${out.filter((x) => x.startsWith('PASS')).length}/${out.length} passed`);
 await db.end(); fake.close(); process.exit(0);

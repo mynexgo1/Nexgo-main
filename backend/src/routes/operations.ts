@@ -280,7 +280,7 @@ export async function operationsRoutes(app: FastifyInstance) {
     }
     return { results, created: results.filter((r) => r.ok && !r.existing).length, existing: results.filter((r) => r.existing).length, failed: results.filter((r) => !r.ok).length };
   });
-  // Rectify an order that never got a courier (Track > Needs fixing): consignee, payment and parcel can change until a shipment exists.
+  // Rectify an order that never got a courier (Track > Channel orders): consignee, payment and parcel can change until a shipment exists.
   app.patch('/v1/orders/:orderId/details', { preHandler: requireSeller }, async (request) => {
     const p = getPrincipal(request); const orderId = uuid.parse((request.params as { orderId: string }).orderId);
     const input = z.object({

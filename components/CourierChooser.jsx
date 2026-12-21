@@ -71,7 +71,7 @@ function SingleOrder({ order, onClose, onDone }) {
   useEffect(() => {
     let live = true;
     apiFetch('/v1/shipping/quotes', { method: 'POST', body: {
-      destinationPincode: order.customer_pincode, ...(order.warehouse_pincode ? { pickupPincode: order.warehouse_pincode } : {}),
+      orderId: order.id, destinationPincode: order.customer_pincode, ...(order.warehouse_pincode ? { pickupPincode: order.warehouse_pincode } : {}),
       orderValue: Number(order.subtotal_paise || 0) / 100, weightG: Math.max(1, Number(order.total_weight_g) || 1), paymentMode: order.payment_mode,
       ...(order.package_length_mm && order.package_width_mm && order.package_height_mm ? { lengthMm: order.package_length_mm, widthMm: order.package_width_mm, heightMm: order.package_height_mm } : {}),
     } })

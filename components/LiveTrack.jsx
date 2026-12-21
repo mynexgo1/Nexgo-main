@@ -62,7 +62,7 @@ const TABS = [
   ['lost', 'Lost', (r) => r.state === 'lost' || r.rto_status === 'lost'],
   ['cancelled', 'Cancelled', (r) => r.state === 'cancelled'],
   // Shown only while something needs fixing (an order with a missing or wrong detail, or a parcel the courier cancelled): without it such orders were invisible everywhere.
-  ['failed', 'Needs fixing', (r) => r.state === 'failed'],
+  ['failed', 'Channel orders', (r) => r.state === 'failed'],
 ];
 const CHANNELS = [['single', 'Single created'], ['bulk_upload', 'Bulk upload'], ['shopify', 'Shopify'], ['amazon', 'Amazon'], ['woocommerce', 'WooCommerce'], ['opencart', 'OpenCart'], ['magento', 'Magento']];
 const channelName = (c) => (CHANNELS.find(([k]) => k === c) || [null, title(c || 'single')])[1];
@@ -71,7 +71,7 @@ const WHATSAPP = { not_sent: 'Not sent', sent: 'Sent', delivered: 'Delivered', r
 const waTone = (w) => (w === 'read' || w === 'delivered' ? T.GREEN : w === 'failed' ? T.RED : w === 'sent' ? T.ACCENT : T.TEXT_MUTED);
 
 const tone = (state) => (state === 'delivered' || state === 'ready' ? T.GREEN : state === 'ndr' || RTO.includes(state) ? T.AMBER : state === 'cancelled' || state === 'failed' || state === 'lost' ? T.RED : T.ACCENT);
-const label = (state) => (state === 'failed' ? 'Needs fixing' : state === 'ready' ? 'Ready to ship' : state === 'rto_in_transit' ? 'RTO in transit' : state === 'rto' ? 'RTO' : state === 'ndr' ? 'NDR' : title(state));
+const label = (state) => (state === 'failed' ? 'Channel orders' : state === 'ready' ? 'Ready to ship' : state === 'rto_in_transit' ? 'RTO in transit' : state === 'rto' ? 'RTO' : state === 'ndr' ? 'NDR' : title(state));
 
 function Pill({ state }) {
   const c = tone(state);
@@ -469,7 +469,7 @@ export default function LiveTrack({ mobile }) {
     setFixing(true); setFixReport(null);
     try {
       const rows = await readCorrections(file);
-      if (!rows) throw new Error('"NEXGO order ID" column not found. Upload the file downloaded from the Needs fixing tab.');
+      if (!rows) throw new Error('"NEXGO order ID" column not found. Upload the file downloaded from the Channel orders tab.');
       if (!rows.length) throw new Error('The file has no order rows.');
       if (rows.length > 500) throw new Error('Upload up to 500 orders at a time.');
       const byId = new Map((await fetchAll({ tab: 'failed', filters: EMPTY })).filter((o) => o.state === 'failed').map((o) => [o.nexgo_order_id, o]));
@@ -684,7 +684,7 @@ export default function LiveTrack({ mobile }) {
               onSaved={async () => {
                 const { id, state } = editOrder;
                 setEditOrder(null); setPicked(new Map()); setSelectedId(null);
-                // A fixed Needs fixing order goes straight to by-priority courier booking, as the corrected-Excel path does; a Ready order just refreshes.
+                // A fixed Channel orders order goes straight to by-priority courier booking, as the corrected-Excel path does; a Ready order just refreshes.
                 if (state === 'failed') {
                   try {
                     const { results } = await assignInBatches([id]);
