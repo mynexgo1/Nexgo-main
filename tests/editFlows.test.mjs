@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs';
 import { diagnose, toPatch } from '../lib/failedOrders.js';
 import { summarizeBulk, applyAssignmentResults } from '../lib/bulkOutcome.js';
 
-import { validate, editedRow } from '../lib/bulkOrders.mjs';
+import { validate, editedRow, payloadOf } from '../lib/bulkOrders.mjs';
 
 const failedBulkRow = {
   orderNumber: '#LN5274', customerName: 'Krrish', phone: '6299465589', alternatePhone: '', email: '', companyName: '',
@@ -32,6 +32,22 @@ test('bulk edit-save: fixing the weight of a failed row validates clean', () => 
   assert.equal(fixed.items[0].weight, 500); // item weight, also sent
   assert.equal(fixed.codAmountPaise, 0);
   assert.equal(fixed.warehouseId, 'w1'); // warehouse survives the edit (booking needs it)
+});
+
+test('bulk edit-save: repair a missing number and warehouse without changing another row', () => {
+  const missing = { ...failedBulkRow, orderNumber: '', warehouseId: '' };
+  const orders = [missing, failedBulkRow];
+  const invalid = editedRow(missing, goodForm, orders);
+  assert.ok(invalid.errors.includes('Order number is required'));
+  assert.ok(invalid.errors.includes('Select a pickup warehouse.'));
+  const form = { ...goodForm, warehouseId: 'w2', orderNumber: ' #LN5274 ' };
+  assert.match(editedRow(missing, form, orders).errors.join(' '), /already in the upload/);
+  const fixed = editedRow(missing, { ...form, orderNumber: ' #LN5275 ' }, orders);
+  assert.deepEqual(fixed.errors, []);
+  const payload = payloadOf(fixed);
+  assert.equal(payload.orderNumber, '#LN5275');
+  assert.equal(payload.warehouseId, 'w2');
+  assert.equal(orders[0].orderNumber, '');
 });
 
 test('bulk edit-save: an invalid phone still blocks creation with the reason shown', () => {
@@ -120,7 +136,9 @@ test('wiring: bulk modal has a visible Save & Create button and a definite heigh
   assert.ok(src.includes("height: 'min(90vh, 640px)'"), 'modal must have a definite height so the footer stays on screen');
   assert.ok(!src.includes("'var(--nx-accent)'"), 'the undefined accent variable must not come back');
   assert.ok(src.includes('var(--nx-brand-grad)'));
-  assert.ok(src.includes("/v1/orders/bulk"), 'edit-save creates via the bulk API');
+  assert.ok(src.includes('await createOrders([fixed], updated)'), 'corrected orders use the full creation and assignment path');
+  assert.ok(src.includes('await assignInBatches('));
+  assert.equal(src.match(/apiFetchPatient\('\/v1\/orders\/bulk'/g)?.length, 1, 'only one submission path');
 });
 
 test('wiring: Track Channel orders rows have Edit, save assigns a courier, no dead Fix order button', () => {

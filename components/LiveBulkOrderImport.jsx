@@ -104,6 +104,8 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
     setEditError('');
     setEditingOrder(order);
     setEditForm({
+      orderNumber: order.orderNumber || '',
+      warehouseId: order.warehouseId || '',
       customerName: order.customerName || '',
       phone: order.phone || '',
       alternatePhone: order.alternatePhone || '',
@@ -131,7 +133,7 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
   const [creating, setCreating] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [fileName, setFileName] = useState('');
-  const [result, setResult] = useState(null);
+  const result = useMemo(() => summarizeBulk(orders), [orders]);
   const [warehouses, setWarehouses] = useState(null);
   useEffect(() => { let live = true; apiFetch('/v1/shipping/courier-options').then((x) => live && setCourierOptions(x.items || [])).catch(() => live && setCourierOptions([])); return () => { live = false; }; }, []);
   const [warehouseId, setWarehouseId] = useState('');
@@ -145,11 +147,12 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
   const warehouse = (warehouses || []).find((w) => w.id === warehouseId);
 
   const importFile = async (file) => {
-    if (!file) return;
+    if (!file || creating || loading || savingEdit) return;
+    if (assignMode === 'one' && !courierPick) return showToast('Choose a courier before uploading.', 'error');
     if (!/\.(xlsx|xls|csv)$/i.test(file.name)) return showToast('Upload an .xlsx, .xls or .csv file.', 'error');
     if (file.size > 5 * 1024 * 1024) return showToast('Use a file smaller than 5 MB.', 'error');
     if (!warehouse) return showToast('Add a pickup warehouse first (Settings → Warehouse). Orders are picked up from your default warehouse.', 'error');
-    setLoading(true); setOrders([]); setResult(null); setFileName(file.name);
+    setLoading(true); setOrders([]); setFileName(file.name);
     try {
       const productData = await apiFetch('/v1/products');
       const rows = readRows(XLSX.read(await file.arrayBuffer(), { type: 'array' }));
@@ -158,7 +161,7 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
       if (rows.length > MAX_ROWS) throw new Error(`Import up to ${MAX_ROWS} rows at a time.`);
       const grouped = groupOrders(rows, productData.items || []).map((o) => {
         const w = pickWarehouse(o, warehouses || [], warehouse);
-        return w.error ? { ...o, warehouseId: warehouse.id, errors: [...o.errors, w.error] } : { ...o, warehouseId: w.warehouse.id, whPincode: w.warehouse.pincode, whName: w.warehouse.name, whCode: w.warehouse.warehouse_code };
+        return w.error ? { ...o, warehouseId: '', errors: [...o.errors, w.error] } : { ...o, warehouseId: w.warehouse.id, whPincode: w.warehouse.pincode, whName: w.warehouse.name, whCode: w.warehouse.warehouse_code };
       });
       if (grouped.length > MAX_ORDERS) throw new Error(`Import up to ${MAX_ORDERS} orders at a time.`);
 
@@ -254,92 +257,50 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
     } finally { setProgress(''); setCreating(false); } // whatever happened above, the page never stays stuck on "Creating…"
     const next = all.map((o) => (outcome.has(o.orderNumber) ? { ...o, ...outcome.get(o.orderNumber) } : o));
     setOrders(next);
-    const summary = summarizeBulk(next);
+    const processed = next.filter((o) => outcome.has(o.orderNumber));
+    const summary = summarizeBulk(processed);
     const { created, queued, booked, existing, saved } = summary;
-    const failed = next.filter(isFailed).length;
-    setResult({ total: next.length, created, failed, existing, queued, booked });
+    const failed = summary.failed;
     if (existing) showToast(`${saved - existing} new, ${existing} already in NEXGO. ${booked} booked, ${queued} queued.`);
     if (summary.refused || (created && !existing)) {
       if (assignMode === 'none') showToast(`${created} order${created === 1 ? '' : 's'} created. Choose couriers in Track > Ready to ship.`);
       else showToast(bookingSentence(summary), queued || summary.refused ? 'error' : 'success', queued || summary.refused ? 9000 : undefined);
     }
-    const fundsStop = next.find((o) => isFundsMessage(o.failure));
+    const fundsStop = processed.find((o) => isFundsMessage(o.failure));
     if (fundsStop) showToast(fundsStop.failure, 'error', 8000); // debit limit reached or wallet empty: said plainly and left on screen longer
     else if (failed) showToast(`${failed} order${failed === 1 ? '' : 's'} not saved. Download “Orders to fix”, correct the cells and upload that file.`, 'error');
     return next; // callers (the one-click edit-save) read the outcome straight from here, no waiting for a re-render
   };
 
-  // One-click save of a corrected failed order: apply the edits, re-validate the
-  // whole order (phone, pincode, parcel weight, COD value), then
-  // create it right away - the seller should not have to find a separate
-  // "Create orders" button afterwards. If anything still fails the modal stays
-  // open with the reason on screen. This creates the single order directly (the
-  // same payload the bulk path sends) instead of going through createOrders,
-  // whose early returns (e.g. "one courier" mode with no courier picked) would
-  // silently do nothing and leave the seller staring at a generic message.
-  const saveEditOrder = useCallback(async () => {
-    if (!editingOrder || !editingOrder.orderNumber || savingEdit) return;
+  // Submit only the corrected row through the same creation and courier flow.
+  const saveEditOrder = async () => {
+    if (!editingOrder || savingEdit || creating) return;
+    if (assignMode === 'one' && !courierPick) {
+      setEditError('Close this dialog and choose a courier before saving.');
+      return;
+    }
+    const index = orders.indexOf(editingOrder);
+    if (index < 0) return setEditError('The upload changed. Reopen the order to edit it.');
+    const selected = warehouses?.find((w) => w.id === editForm.warehouseId);
+    const fixed = editedRow(editingOrder, { ...editForm, warehouseId: selected?.id, whCode: selected?.warehouse_code }, orders);
+    if (fixed.errors.length) return setEditError(fixed.errors.join(' · '));
     setEditError('');
-    const current = orders.find((o) => o.orderNumber === editingOrder.orderNumber);
-    if (!current) return; // Safety check: order not found in current state
-    const fixed = editedRow(current, editForm);
-    if (fixed.errors.length) { setEditError(fixed.errors.join(' · ')); return; }
     setSavingEdit(true);
     try {
-      const res = await apiFetchPatient('/v1/orders/bulk', {
-        method: 'POST',
-        body: { orders: [payloadOf(fixed)] },
-      });
-      const r = (res.results || []).find((x) => x.index === 0);
-      if (!r || !r.ok) {
-        const reason = r?.error || 'This order could not be created.';
-        setOrders((prev) => prev.map((o) => (o.orderNumber === editingOrder.orderNumber ? { ...fixed, created: false, failure: reason, retry: false } : o)));
-        setEditError(reason);
+      const updated = orders.slice();
+      updated[index] = fixed;
+      const next = await createOrders([fixed], updated);
+      const saved = next?.[index];
+      if (!saved?.created) {
+        if (saved) setEditingOrder(saved);
+        setEditError(saved?.failure || 'Could not save this order. Check the details and try again.');
         return;
       }
-      // Created (or already existed under this number): update the order with proper outcome state.
-      // We must clear all error/failure state and set created=true so the order moves out of "Not saved".
-      setOrders((prev) => {
-        const idx = prev.findIndex((o) => o.orderNumber === editingOrder.orderNumber);
-        if (idx === -1) return prev; // Order no longer exists in state
-        const updated = {
-          ...fixed,
-          created: true,
-          orderId: r.id,
-          existing: !!r.existing,
-          failure: undefined,
-          retry: false,
-          errors: [],
-          unassigned: undefined,
-          queued: undefined,
-          awb: undefined
-        };
-        const next = [...prev];
-        next[idx] = updated;
-        return next;
-      });
-      setEditingOrder(null); setEditError('');
-      showToast(r.existing ? 'This order number already exists in NEXGO (already created).' : 'Order created. Find it in Track > Ready to ship.');
-    } catch (e) {
-      const reason = e instanceof ApiError ? e.message : 'This order could not be created. Please try again.';
-      setOrders((prev) => {
-        const idx = prev.findIndex((o) => o.orderNumber === editingOrder.orderNumber);
-        if (idx === -1) return prev;
-        const next = [...prev];
-        next[idx] = {
-          ...fixed,
-          created: false,
-          failure: reason,
-          retry: true,
-          errors: []
-        };
-        return next;
-      });
-      setEditError(reason);
+      setEditingOrder(null);
     } finally {
       setSavingEdit(false);
     }
-  }, [editingOrder, editForm, savingEdit, orders]); // eslint-disable-line react-hooks/exhaustive-deps -- apiFetchPatient/showToast are stable helpers
+  };
 
   const onDrop = (e) => { e.preventDefault(); setDragging(false); importFile(e.dataTransfer.files?.[0]); };
   const failedCount = orders.filter((o) => isFailed(o) && !o.retry).length; const noCourier = orders.filter(needsCourier); const savedCount = orders.filter((o) => o.created).length; const alreadyCount = orders.filter((o) => o.existing).length;
@@ -403,7 +364,7 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
         )}
         <div
           role="button" tabIndex={0}
-          onClick={() => !loading && inputRef.current?.click()}
+          onClick={() => !loading && !creating && inputRef.current?.click()}
           onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') inputRef.current?.click(); }}
           onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
           onDragLeave={() => setDragging(false)}
@@ -412,7 +373,7 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
         >
           <b style={{ display: 'block', color: T.TEXT, fontSize: 14 }}>{loading ? <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Spinner size={15} />{progress || 'Reading and validating…'}</span> : 'Drop your order file here, or click to browse'}</b>
           <span style={{ display: 'block', marginTop: 5, color: T.TEXT_MUTED, fontSize: 12.5 }}>{fileName && !loading ? fileName : '.xlsx, .xls or .csv · up to 5 MB · NEXGO bulk upload format'}</span>
-          <input ref={inputRef} type="file" accept=".xlsx,.xls,.csv" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; importFile(f); }} />
+          <input ref={inputRef} disabled={creating || loading} type="file" accept=".xlsx,.xls,.csv" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; importFile(f); }} />
         </div>
       </div>
 
@@ -428,7 +389,7 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
             <div style={{ display: 'flex', gap: 9, flexWrap: 'wrap' }}>
               {unassignedCount > 0 && ['xlsx', 'csv'].map((fmt) => <Action key={fmt} onClick={() => { const n = downloadFailedOrders(orders, fileName, fmt); showToast(`${n} failed order${n === 1 ? '' : 's'} saved as ${fmt === 'xlsx' ? 'Excel' : 'CSV'}. Correct the errors and upload the file again.`); }}>⬇ Orders to fix ({fmt === 'xlsx' ? 'Excel' : 'CSV'})</Action>)}
               {failedCount > 0 && ['xlsx', 'csv'].map((fmt) => <Action key={fmt} onClick={() => downloadErrorReport(orders, fileName, fmt)}>Error report ({fmt === 'xlsx' ? 'Excel' : 'CSV'})</Action>)}
-              {result?.created > 0 && <Action primary onClick={() => nav('shipments')}>{assignMode === 'none' ? 'Go to Track > Ready to ship' : 'Go to Track'}</Action>}
+              {result.saved > 0 && <Action primary onClick={() => { setTrackHandoff({ tab: assignMode === 'none' ? 'ready' : 'all' }); nav('shipments'); }}>{assignMode === 'none' ? 'Go to Track > Ready to ship' : 'Go to Track'}</Action>}
               {(validOrders.length > 0 || creating) && <Action primary disabled={!validOrders.length || creating} onClick={() => createOrders()}>{creating ? <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Spinner size={13} />{progress || 'Creating orders…'}</span> : `Create ${validOrders.length} order${validOrders.length === 1 ? '' : 's'}`}</Action>}
             </div>
           </div>
@@ -441,7 +402,7 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
               const bad = o.errors.length || o.failure;
               const status = o.unassigned ? ['Saved, no courier', '#8A5A00'] : o.already ? ['Already booked', T.GREEN] : o.existing ? ['Already in NEXGO', T.GREEN] : o.created ? [o.awb ? 'Booked' : 'Saved', T.GREEN] : bad ? ['Not saved', T.RED] : ['Ready', T.ACCENT];
               return (
-                <div key={o.orderNumber || o.lines[0]} style={{ ...CARD, padding: mobile ? 14 : 16, borderColor: bad ? `${T.RED}80` : 'var(--nx-glass-border)' }}>
+                <div key={o.orderNumber ? `order-${o.orderNumber}` : `row-${o.lines[0]}`} style={{ ...CARD, padding: mobile ? 14 : 16, borderColor: bad ? `${T.RED}80` : 'var(--nx-glass-border)' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
                     <div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -462,7 +423,7 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
                   {bad && <div style={{ marginTop: 10, padding: '9px 11px', borderRadius: 9, background: `${T.RED}0D`, color: T.RED, fontSize: 12.5, lineHeight: 1.5 }}>{o.failure || o.errors.join(' · ')}</div>}
                   {o.created ? (
                     <Action onClick={() => { setTrackHandoff({ tab: 'all', q: o.awb || o.orderNumber }); nav('shipments'); }}>View in Track</Action>
-                  ) : bad ? <Action onClick={() => loadOrderForEdit(o)}>Edit</Action> : null}
+                  ) : bad ? <Action disabled={creating || loading} onClick={() => loadOrderForEdit(o)}>Edit</Action> : null}
                 </div>
               );
             })}
@@ -481,12 +442,22 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
             width: 'min(480px, 100%)', height: 'min(90vh, 640px)', display: 'flex', flexDirection: 'column', overflow: 'hidden'
           }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '16px 20px', borderBottom: '1px solid var(--nx-border)', flexShrink: 0 }}>
-              <h3 style={{ margin: 0, color: 'var(--nx-text)', fontSize: 16 }}>Edit Order: {editingOrder.orderNumber}</h3>
+              <h3 style={{ margin: 0, color: 'var(--nx-text)', fontSize: 16 }}>Edit order · Row {editingOrder.lines[0]}</h3>
               <button onClick={() => { if (!savingEdit) { setEditingOrder(null); setEditError(''); } }} style={{ border: 0, background: 'transparent', color: 'var(--nx-text-muted)', fontSize: 20, cursor: 'pointer' }}>×</button>
             </div>
             <div style={{ padding: '16px 20px', overflowY: 'auto', flex: 1, minHeight: 0 }}>
             {editError && <div role="alert" style={{ marginBottom: 12, padding: '9px 11px', borderRadius: 9, background: `${T.RED}0D`, color: T.RED, fontSize: 12.5, lineHeight: 1.5 }}>{editError}</div>}
             <div style={{ display: 'grid', gap: 10 }}>
+              <label style={{ fontSize: 12, color: T.TEXT_SECONDARY }}>Order number *
+                <input style={{ width: '100%', padding: 8, border: '1px solid var(--nx-border)', borderRadius: 6 }} value={editForm.orderNumber} onChange={(e) => setEditForm({ ...editForm, orderNumber: e.target.value })} />
+              </label>
+              <label style={{ fontSize: 12, color: T.TEXT_SECONDARY }}>Pickup warehouse *
+                <select style={{ width: '100%', padding: 8, border: '1px solid var(--nx-border)', borderRadius: 6 }} value={editForm.warehouseId} onChange={(e) => setEditForm({ ...editForm, warehouseId: e.target.value })}>
+                  <option value="">Select a pickup warehouse</option>
+                  {(warehouses || []).map((w) => <option key={w.id} value={w.id}>{w.warehouse_code} · {w.name}</option>)}
+                </select>
+              </label>
+              <div style={{ fontSize: 12.5, color: T.TEXT_SECONDARY }}>{assignMode === 'none' ? 'Save to Track > Ready to ship.' : assignMode === 'auto' ? 'Saving will request courier assignment using your priority list.' : 'Saving will request booking with the selected courier.'}</div>
               <div><label style={{ fontSize: 12, color: 'var(--nx-text-muted)' }}>Customer Name *</label>
                 <input style={{ width: '100%', padding: '8px', border: '1px solid var(--nx-border)', borderRadius: 6 }} value={editForm.customerName} onChange={(e) => setEditForm({...editForm, customerName: e.target.value})} /></div>
               <div><label style={{ fontSize: 12, color: 'var(--nx-text-muted)' }}>Phone *</label>
@@ -533,7 +504,7 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 10, padding: '14px 20px', borderTop: '1px solid var(--nx-border)', flexShrink: 0 }}>
               <button onClick={() => { setEditingOrder(null); setEditError(''); }} disabled={savingEdit} style={{ padding: '8px 16px', border: '1px solid var(--nx-border)', borderRadius: 6, background: 'var(--nx-surface)', color: 'var(--nx-text)', cursor: savingEdit ? 'not-allowed' : 'pointer' }}>Cancel</button>
-              <button onClick={saveEditOrder} disabled={savingEdit} style={{ padding: '8px 16px', border: '0', borderRadius: 6, background: 'var(--nx-brand-grad)', color: '#fff', cursor: savingEdit ? 'not-allowed' : 'pointer', opacity: savingEdit ? 0.65 : 1, display: 'inline-flex', alignItems: 'center', gap: 8 }}>{savingEdit ? <><Spinner size={13} />Saving…</> : 'Save & Create Order'}</button>
+              <button onClick={saveEditOrder} disabled={savingEdit} style={{ padding: '8px 16px', border: '0', borderRadius: 6, background: 'var(--nx-brand-grad)', color: '#fff', cursor: savingEdit ? 'not-allowed' : 'pointer', opacity: savingEdit ? 0.65 : 1, display: 'inline-flex', alignItems: 'center', gap: 8 }}>{savingEdit ? <><Spinner size={13} />{progress || 'Saving…'}</> : 'Save & Create Order'}</button>
             </div>
           </div>
         </div>
