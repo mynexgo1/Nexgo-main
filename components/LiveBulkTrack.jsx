@@ -1,4 +1,5 @@
 'use client';
+import FitTable from './FitTable';
 
 import { useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
@@ -116,7 +117,7 @@ export default function LiveBulkTrack({ mobile }) {
               </div>
             </div>
             <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', minWidth: 900, borderCollapse: 'collapse', fontSize: 13 }}>
+              <FitTable style={{ width: '100%', minWidth: 900, borderCollapse: 'collapse', fontSize: 13 }}>
                 <thead><tr style={{ background: '#f6f8fc', color: T.TEXT_MUTED, fontSize: 11.5, textAlign: 'left' }}>{['AWB', 'Status', 'Courier', 'Order', 'Customer', 'Payment', 'Last update', 'Expected delivery'].map((h) => <th key={h} style={{ padding: '10px 12px', fontWeight: 800, letterSpacing: '.04em', textTransform: 'uppercase' }}>{h}</th>)}</tr></thead>
                 <tbody>
                   {rows.map((r) => (r.found ? (
@@ -139,7 +140,7 @@ export default function LiveBulkTrack({ mobile }) {
                   )))}
                   {!rows.length && <tr><td colSpan={8} style={{ padding: 24, textAlign: 'center', color: T.TEXT_MUTED }}>Nothing in this view.</td></tr>}
                 </tbody>
-              </table>
+              </FitTable>
             </div>
             {pages > 1 && <div style={{ padding: '10px 14px', display: 'flex', gap: 10, justifyContent: 'flex-end', alignItems: 'center', borderTop: `1px solid ${T.DIVIDER}`, fontSize: 12.5, color: T.TEXT_SECONDARY }}><Btn small disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</Btn>Page {page} of {pages}<Btn small disabled={page >= pages} onClick={() => setPage(page + 1)}>Next</Btn></div>}
           </section>

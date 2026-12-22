@@ -41,7 +41,7 @@ export default function OrderEditDialog({ order, onClose, onSaved }) {
           {text('Address line 1', 'address1')}{text('Address line 2', 'address2')}
           {text('Landmark', 'landmark')}{text('City', 'city')}
           {text('State', 'state')}{text('Pincode', 'pincode', { inputMode: 'numeric', maxLength: 6 })}
-          {text('Weight (g)', 'weightG', { inputMode: 'numeric' })}{text('Length (cm)', 'length', { inputMode: 'decimal' })}
+          {text('Weight (g)', 'weightG', { inputMode: 'decimal' })}{text('Length (cm)', 'length', { inputMode: 'decimal' })}
           {text('Breadth (cm)', 'width', { inputMode: 'decimal' })}{text('Height (cm)', 'height', { inputMode: 'decimal' })}
           <label style={LABEL}>Payment mode<select style={{ ...FIELD, marginTop: 5 }} value={v.paymentMode} onChange={set('paymentMode')}><option value="prepaid">Prepaid</option><option value="cod">COD</option></select></label>
           {v.paymentMode === 'cod' && text('COD amount (₹)', 'codAmount', { inputMode: 'decimal' })}

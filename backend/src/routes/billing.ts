@@ -1,3 +1,4 @@
+import { bookingBaseSql, parcelBaseSql, parcelChargesSql } from '../lib/parcelCharges.js';
 import { codNetSql, deliveredDaySql, generateDueCycles } from '../lib/codCycles.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -47,9 +48,7 @@ export async function billingRoutes(app: FastifyInstance) {
     });
   });
 
-  // Per-shipment charge breakdown. Components the platform does not model (RTO / insurance surcharges)
-  // are not invented here; the client shows them as "–". gst_paise is the GST the wallet really paid (from the ledger): null = booked before
-  // wallet debits carried GST (migration 0091), so the page never shows a total the wallet was not charged.
+  // Display actual wallet GST and signed return adjustments, including legacy bookings.
   app.get('/v1/billing/shipping-charges', { preHandler: requireSeller }, async (request) => {
     const p = principal(request);
     const query = z.object({ from: day.optional(), to: day.optional(), q: z.string().trim().max(500).optional(), status: z.string().trim().max(30).optional(), ...page }).parse(request.query);
@@ -62,19 +61,16 @@ export async function billingRoutes(app: FastifyInstance) {
       const refs = refList(query.q);
       if (refs.length) add('s.awb = ANY(?::text[])', refs);
       const from = `FROM shipments s JOIN orders o ON o.id = s.order_id JOIN courier_providers cp ON cp.id = s.provider_id JOIN courier_services cs ON cs.id = s.service_id
-        LEFT JOIN LATERAL (SELECT COALESCE(sum(wd.additional_charge_paise), 0)::bigint AS extra FROM weight_disputes wd WHERE wd.shipment_id = s.id AND wd.status IN ('accepted', 'lost', 'withdrawn')) d ON true
-        LEFT JOIN (SELECT COALESCE(wd.shipment_id::text, w.reference_id) AS shipment_id, SUM(CASE WHEN w.entry_type = 'debit' THEN w.gst_paise ELSE -w.gst_paise END)::bigint AS gst
-                     FROM wallet_entries w LEFT JOIN weight_disputes wd ON w.reference_type = 'weight_dispute' AND wd.id::text = w.reference_id
-                    WHERE w.seller_id = $1 AND w.gst_paise IS NOT NULL AND w.reference_type IN ('shipment', 'shipment_cancel', 'shipment_rto_cod', 'weight_dispute') GROUP BY 1) g ON g.shipment_id = s.id::text
+        LEFT JOIN (${parcelChargesSql}) g ON g.shipment_id = s.id::text
         WHERE ${where.join(' AND ')}`;
-      const money = `CASE WHEN s.state = 'cancelled' THEN 0 ELSE s.shipping_charge_paise END`;
-      const total = await client.query<{ n: string; sum: string }>(`SELECT count(*) AS n, COALESCE(sum(${money} + d.extra + COALESCE(g.gst, 0)), 0)::bigint AS sum ${from}`, params);
+      const cod = `COALESCE((s.quote_snapshot->'price'->>'codFeePaise')::bigint, 0)`;
+      const total = await client.query<{ n: string; sum: string }>(`SELECT count(*) AS n, COALESCE(sum(${parcelBaseSql} + COALESCE(g.gst, 0)), 0)::bigint AS sum ${from}`, params);
       const rows = await client.query(
         `SELECT s.id, s.booked_at, s.awb, s.state, cp.name AS courier_name, cs.display_name AS service_name,
-                ${money}::bigint AS freight_paise,
-                COALESCE((s.quote_snapshot->'price'->>'codFeePaise')::bigint, 0) AS cod_fee_paise,
-                CASE WHEN s.state = 'cancelled' THEN COALESCE((s.quote_snapshot->'price'->>'codFeePaise')::bigint, 0) ELSE 0 END AS cod_reversed_paise,
-                o.total_weight_g AS entered_weight_g, s.chargeable_weight_g AS applied_weight_g, d.extra AS extra_weight_paise, (${money} + d.extra)::bigint AS total_paise, g.gst AS gst_paise
+                GREATEST(0, ${bookingBaseSql} - ${cod})::bigint AS freight_paise,
+                ${cod} AS cod_fee_paise, COALESCE(g.rto,0)::bigint AS rto_paise,
+                (CASE WHEN s.state='cancelled' THEN ${cod} ELSE COALESCE(g.reversal,0) END)::bigint AS cod_reversed_paise,
+                o.total_weight_g AS entered_weight_g, s.chargeable_weight_g AS applied_weight_g, COALESCE(g.extra,0)::bigint AS extra_weight_paise, ${parcelBaseSql}::bigint AS total_paise, g.gst::bigint AS gst_paise
          ${from} ORDER BY s.booked_at DESC, s.id LIMIT ${query.pageSize} OFFSET ${(query.page - 1) * query.pageSize}`, params);
       const n = Number(total.rows[0].n);
       return { items: rows.rows, total: n, page: query.page, pageSize: query.pageSize, pages: Math.max(1, Math.ceil(n / query.pageSize)), totalChargesPaise: Number(total.rows[0].sum) };

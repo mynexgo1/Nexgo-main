@@ -108,7 +108,7 @@ export class PerformanceService {
        JOIN courier_providers cp ON cp.id = s.provider_id
        WHERE s.provider_id = $1
          AND s.created_at >= $2
-         AND s.created_at <= $3
+         AND s.created_at < $3
        GROUP BY s.provider_id, cp.name`,
       [courierId, fromDate, toDate]
     );
@@ -208,25 +208,24 @@ export class PerformanceService {
       avg_delivery_days: number;
     }>(
       `SELECT
-         csc.zone,
+         coalesce(s.quote_snapshot->>'zone', 'unknown') AS zone,
          COUNT(*) as total_shipments,
          ROUND(100.0 * COUNT(*) FILTER (WHERE s.state = 'delivered') / NULLIF(COUNT(*), 0), 2) as delivery_rate,
          ROUND(AVG(EXTRACT(EPOCH FROM (s.delivered_at - s.booked_at)) / 86400) FILTER (WHERE s.delivered_at IS NOT NULL), 2) as avg_delivery_days
        FROM shipments s
-       LEFT JOIN courier_sla_config csc ON csc.courier_provider_id = s.provider_id
        WHERE s.provider_id = $1
          AND s.created_at >= $2
-         AND s.created_at <= $3
-       GROUP BY csc.zone
-       ORDER BY csc.zone`,
+         AND s.created_at < $3
+       GROUP BY 1
+       ORDER BY 1`,
       [courierId, fromDate, toDate]
     );
 
     return result.rows.map(row => ({
       zone: row.zone || 'unknown',
-      totalShipments: row.total_shipments || 0,
-      deliveryRate: row.delivery_rate || 0,
-      avgDeliveryDays: row.avg_delivery_days || 0
+      totalShipments: Number(row.total_shipments ?? 0),
+      deliveryRate: Number(row.delivery_rate ?? 0),
+      avgDeliveryDays: Number(row.avg_delivery_days ?? 0)
     }));
   }
 
@@ -269,7 +268,7 @@ export class PerformanceService {
        FROM shipments s
        JOIN courier_providers cp ON cp.id = s.provider_id
        WHERE s.created_at >= $1
-         AND s.created_at <= $2
+         AND s.created_at < $2
          AND cp.integration_state NOT IN ('disabled', 'maintenance')
        GROUP BY s.provider_id, cp.name
        ORDER BY delivery_rate DESC`,
@@ -303,24 +302,24 @@ export class PerformanceService {
       ndr_rate: number;
     }>(
       `SELECT
-         DATE_TRUNC($3::text, s.created_at)::date as metric_date,
+         DATE_TRUNC($3::text, s.created_at AT TIME ZONE 'Asia/Kolkata')::date::text as metric_date,
          COUNT(*) as total_shipments,
          ROUND(100.0 * COUNT(*) FILTER (WHERE s.state = 'delivered') / NULLIF(COUNT(*), 0), 2) as delivery_rate,
          ROUND(100.0 * COUNT(*) FILTER (WHERE s.state = 'ndr') / NULLIF(COUNT(*), 0), 2) as ndr_rate
        FROM shipments s
        WHERE s.provider_id = $1
          AND s.created_at >= $2
-         AND s.created_at <= $4
-       GROUP BY DATE_TRUNC($3::text, s.created_at)
+         AND s.created_at < $4
+       GROUP BY 1
        ORDER BY metric_date`,
       [courierId, fromDate, interval, toDate]
     );
 
     return result.rows.map(row => ({
       date: new Date(row.metric_date),
-      totalShipments: row.total_shipments || 0,
-      deliveryRate: row.delivery_rate || 0,
-      ndrRate: row.ndr_rate || 0
+      totalShipments: Number(row.total_shipments ?? 0),
+      deliveryRate: Number(row.delivery_rate ?? 0),
+      ndrRate: Number(row.ndr_rate ?? 0)
     }));
   }
 
@@ -337,12 +336,12 @@ export class PerformanceService {
       ndrCount: parseInt(row.ndr_count, 10),
       rtoCount: parseInt(row.rto_count, 10),
       cancelledCount: parseInt(row.cancelled_count, 10),
-      deliveryRate: row.delivery_rate || 0,
-      ndrRate: row.ndr_rate || 0,
-      rtoRate: row.rto_rate || 0,
-      avgDeliveryDays: row.avg_delivery_days || 0,
-      onTimeDeliveryRate: row.on_time_delivery_rate || 0,
-      pickupSuccessRate: row.pickup_success_rate || 0
+      deliveryRate: Number(row.delivery_rate ?? 0),
+      ndrRate: Number(row.ndr_rate ?? 0),
+      rtoRate: Number(row.rto_rate ?? 0),
+      avgDeliveryDays: Number(row.avg_delivery_days ?? 0),
+      onTimeDeliveryRate: Number(row.on_time_delivery_rate ?? 0),
+      pickupSuccessRate: Number(row.pickup_success_rate ?? 0)
     };
   }
 }

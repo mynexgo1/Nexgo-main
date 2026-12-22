@@ -30,7 +30,9 @@ export default function LiveCourierPerformance({ mobile }) {
   const [busy, setBusy] = useState(false);
   const [format, setFormat] = useState('csv');
 
-  const key = `${tab}#${dateFrom}#${dateTo}#${tick}`;
+  const [selected, setSelected] = useState('');
+  const courier = data.couriers.find((c) => c.courierId === selected) || data.couriers[0];
+  const key = `${tab}#${dateFrom}#${dateTo}#${tick}#${selected}`;
 
   useEffect(() => {
     let live = true;
@@ -38,34 +40,18 @@ export default function LiveCourierPerformance({ mobile }) {
 
     (async () => {
       try {
-        let result;
-        if (tab === 'comparison') {
-          result = await apiFetch(`/v1/admin/couriers/performance/all?from=${dateFrom}&to=${dateTo}`);
-        } else if (tab === 'zones') {
-          if (!data.couriers?.[0]) {
-            setData(d => ({ ...d, error: 'Select a courier first' }));
-            setBusy(false);
-            return;
-          }
-          result = await apiFetch(`/v1/admin/couriers/${data.couriers[0].courierId}/performance/zones?from=${dateFrom}&to=${dateTo}`);
-        } else {
-          if (!data.couriers?.[0]) {
-            setData(d => ({ ...d, error: 'Select a courier first' }));
-            setBusy(false);
-            return;
-          }
-          result = await apiFetch(`/v1/admin/couriers/${data.couriers[0].courierId}/performance/timeseries?from=${dateFrom}&to=${dateTo}&interval=day`);
+        if (!dateFrom || !dateTo || dateFrom > dateTo) throw new Error('Choose a valid start and end date.');
+        const query = `from=${dateFrom}&to=${dateTo}`;
+        const result = await apiFetch(`/v1/admin/couriers/performance/all?${query}`);
+        if (!live) return;
+        const couriers = result.couriers || [];
+        const current = couriers.find((c) => c.courierId === selected) || couriers[0];
+        const next = { couriers, summary: result.summary, zones: [], timeseries: [], error: '' };
+        if (tab !== 'comparison' && current) {
+          const detail = await apiFetch(`/v1/admin/couriers/${current.courierId}/performance/${tab}?${query}${tab === 'timeseries' ? '&interval=day' : ''}`);
+          next[tab] = detail.zones || detail.data || [];
         }
-
-        if (live) {
-          if (tab === 'comparison') {
-            setData({ couriers: result.couriers || [], summary: result.summary, zones: null, timeseries: null, error: '' });
-          } else if (tab === 'zones') {
-            setData(d => ({ ...d, zones: result.zones, error: '' }));
-          } else {
-            setData(d => ({ ...d, timeseries: result.data, error: '' }));
-          }
-        }
+        if (live) setData(next);
       } catch (e) {
         if (live) setData(d => ({ ...d, error: e.message || 'Failed to load data' }));
       } finally {
@@ -81,7 +67,11 @@ export default function LiveCourierPerformance({ mobile }) {
   const exportData = async () => {
     setBusy(true);
     try {
-      const rows = data.couriers.map(c => [
+      const rows = tab === 'zones'
+        ? data.zones.map((r) => [courier.courierName, r.zone, r.totalShipments, r.deliveryRate, r.avgDeliveryDays])
+        : tab === 'timeseries'
+        ? data.timeseries.map((r) => [courier.courierName, r.date.slice(0, 10), r.totalShipments, r.deliveryRate, r.ndrRate])
+        : data.couriers.map(c => [
         c.courierName,
         c.totalShipments,
         Number(c.deliveryRate).toFixed(2),
@@ -93,12 +83,12 @@ export default function LiveCourierPerformance({ mobile }) {
       ]);
 
       await saveRows(
-        [['Courier', 'Total Shipments', 'Delivery %', 'NDR %', 'RTO %', 'Avg Days', 'On-Time %', 'Pickup %'], ...rows],
-        `courier-performance-${isoDay()}`,
+        [tab === 'zones' ? ['Courier', 'Zone', 'Shipments', 'Delivery %', 'Avg Days'] : tab === 'timeseries' ? ['Courier', 'Date', 'Shipments', 'Delivery %', 'NDR %'] : ['Courier', 'Total Shipments', 'Delivery %', 'NDR %', 'RTO %', 'Avg Days', 'On-Time %', 'Pickup %'], ...rows],
+        `courier-${tab}-${dateFrom}-${dateTo}`,
         format,
         'Performance'
       );
-      showToast(`Exported ${data.couriers.length} couriers`);
+      showToast(`Exported ${rows.length} rows`);
     } catch (e) {
       showToast(e.message || 'Export failed', 'error');
     } finally {
@@ -136,10 +126,13 @@ export default function LiveCourierPerformance({ mobile }) {
 
         {/* Controls */}
         <div style={{ padding: 14, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          {tab !== 'comparison' && <select aria-label="Courier" style={{ ...FIELD, maxWidth: '100%' }} value={courier?.courierId || ''} onChange={(e) => setSelected(e.target.value)}>
+            {data.couriers.map((c) => <option key={c.courierId} value={c.courierId}>{c.courierName} · {c.courierId.slice(0, 6)}</option>)}
+          </select>}
           <input type="date" style={FIELD} value={dateFrom} onChange={(e) => { setDateFrom(e.target.value); setTick(t => t + 1); }} />
           <input type="date" style={FIELD} value={dateTo} onChange={(e) => { setDateTo(e.target.value); setTick(t => t + 1); }} />
           <select style={FIELD} value={format} onChange={(e) => setFormat(e.target.value)}>{FORMATS.map(([id, l]) => <option key={id} value={id}>{l}</option>)}</select>
-          <Btn onClick={exportData} disabled={busy || data.couriers.length === 0}>⤓ Export</Btn>
+          <Btn onClick={exportData} disabled={busy || !!data.error || !(tab === 'comparison' ? data.couriers.length : data[tab]?.length)}>⤓ Export</Btn>
         </div>
 
         {data.error && (
@@ -190,7 +183,7 @@ export default function LiveCourierPerformance({ mobile }) {
             minWidth={600}
             empty="No timeseries data available."
             columns={[
-              { h: 'Date', cell: (r) => new Date(r.date).toLocaleDateString() },
+              { h: 'Date', cell: (r) => new Date(r.date).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }) },
               { h: 'Shipments', cell: (r) => r.totalShipments },
               { h: 'Delivery %', cell: (r) => Number(r.deliveryRate).toFixed(2) },
               { h: 'NDR %', cell: (r) => Number(r.ndrRate).toFixed(2) }

@@ -97,9 +97,9 @@ async function run(item: Claimed, log: { error: (o: unknown, m?: string) => void
     await db.query(
       `UPDATE assign_batch_items SET state = $2, awb = $3, courier = $4, error = $5, duration_ms = $6, finished_at = now() WHERE id = $1`,
       [item.id, out.ok ? 'ok' : 'failed', out.awb ?? null, out.courier ?? null, out.ok ? null : sellerSafeMessage(out.error ?? 'Could not assign a courier').slice(0, 500), out.ms]);
-    // Out of money (or debit limit reached): the rest of this batch cannot succeed either, so stop it now instead of trying every order.
+    // Prices differ across lanes and weights. A cheaper parcel in the same batch
+    // may still fit the wallet. Each booking checks funds under the wallet lock.
     if (!out.ok && out.error && FUNDS.test(out.error)) {
-      await db.query(`UPDATE assign_batch_items SET state = 'failed', error = $2, finished_at = now() WHERE batch_id = $1 AND state = 'queued'`, [item.batch_id, sellerSafeMessage(out.error).slice(0, 500)]);
       await notifyFunds(item.seller_id, sellerSafeMessage(out.error));
     }
     if (out.ok && Date.now() - lastPausedAt > 30_000) openUntil = Date.now() + OPEN_MS; // bookings work: no need to probe (a booking that was already in flight when the pause began does not count)

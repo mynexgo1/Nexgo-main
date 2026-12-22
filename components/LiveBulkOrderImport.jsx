@@ -8,39 +8,15 @@ import { apiFetch, ApiError, isFundsMessage } from '@/lib/api';
 import { useClientPages } from '@/lib/useClientPages';
 import { Pagination, Spinner } from './Kit';
 import { useAppState } from '@/lib/AppStateContext';
-import { TEMPLATE_COLUMNS, TEMPLATE_HEADERS, TEMPLATE_SAMPLE_ROWS } from '@/lib/bulkTemplate.mjs';
+import { readRows, groupOrders, editedRow, payloadOf, failedRows, isFailed, needsCourier, failureReason } from '@/lib/bulkOrders.mjs';
+import { TEMPLATE_HEADERS, TEMPLATE_SAMPLE_ROWS } from '@/lib/bulkTemplate.mjs';
 import { saveRows } from '@/lib/exportFile';
 import * as T from '@/lib/theme';
 
 const CARD = { background: 'var(--nx-surface)', border: '1px solid var(--nx-border)', borderRadius: 10, boxShadow: '0 1px 2px rgba(20,44,66,.04), 0 8px 24px rgba(20,44,66,.045)' };
 const MAX_ORDERS = 5000;
-const MAX_PRODUCTS_PER_ORDER = 5; // hard cap, same as the API and the database
 const MAX_ROWS = 20000;
 
-// Header text (any case/spacing/punctuation) → field. Kept loose so seller-made sheets import too.
-const ALIASES = {
-  ordernumber: 'orderNumber', orderid: 'orderNumber', orderno: 'orderNumber',
-  customername: 'customerName', consigneename: 'customerName', fullname: 'customerName',
-  companyname: 'companyName', company: 'companyName',
-  phone: 'phone', mobile: 'phone', phonenumber: 'phone', alternatephone: 'alternatePhone', altphone: 'alternatePhone',
-  email: 'email', address: 'address', addressline1: 'address', addressline2: 'address2', landmark: 'landmark',
-  city: 'city', state: 'state', pincode: 'pincode', postcode: 'pincode', pin: 'pincode',
-  sku: 'sku', productname: 'productName', product: 'productName', hsn: 'hsn', hsncode: 'hsn',
-  quantity: 'quantity', qty: 'quantity', unitprice: 'price', price: 'price', unitpricers: 'price',
-  weightg: 'weight', unitweightg: 'weight', weight: 'weight',
-  lengthcm: 'length', breadthcm: 'width', widthcm: 'width', heightcm: 'height',
-  warehouseid: 'warehouseCode', pickupwarehouseid: 'warehouseCode', warehousecode: 'warehouseCode', whid: 'warehouseCode', whcode: 'warehouseCode',
-  pickupwarehouse: 'warehouseName', pickupwarehousename: 'warehouseName', warehouse: 'warehouseName', warehousename: 'warehouseName',
-  pickupwarehouseaddress: 'warehouseAddress', warehouseaddress: 'warehouseAddress', pickupaddress: 'warehouseAddress', pickupwarehousepincode: 'warehouseAddress',
-  paymentmode: 'paymentMode', payment: 'paymentMode', codamount: 'codAmount', cod: 'codAmount',
-  // SwiftCourier bulk sheet: one row per order, products in sku(1)/product(1)/quantity(1)/per_product_price(1)/total_price(1) ... columns.
-  firstname: 'firstName', lastname: 'lastName', address1: 'address', paymenttype: 'paymentMode', codcollectableamount: 'codAmount', weightkg: 'weightKg',
-};
-const WIDE_PRODUCT = /^(sku|product|quantity|perproductprice|totalprice)(\d{1,2})$/;
-const WIDE_FIELD = { sku: 'sku', product: 'productName', quantity: 'quantity', perproductprice: 'price', totalprice: 'totalPrice' };
-const cleanKey = (value) => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-const text = (value) => String(value ?? '').trim();
-const toPaise = (value) => Math.round((Number(value) || 0) * 100);
 const inr = (paise) => `₹${(paise / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 function Action({ children, onClick, primary = false, disabled = false }) {
@@ -59,125 +35,6 @@ function SummaryCard({ label, value, tone = T.ACCENT, icon }) {
   );
 }
 
-// Finds the header row (the first row with an "Order number" column) so title or
-// instruction rows above the table don't break the import.
-function readRows(workbook) {
-  for (const name of workbook.SheetNames) {
-    const grid = XLSX.utils.sheet_to_json(workbook.Sheets[name], { header: 1, defval: '', blankrows: false });
-    const headerIndex = grid.findIndex((row) => row.some((cell) => ALIASES[cleanKey(cell)] === 'orderNumber'));
-    if (headerIndex < 0) continue;
-    const keys = grid[headerIndex].map((cell) => cleanKey(cell));
-    const fields = keys.map((k) => ALIASES[k]);
-    // Wide (SwiftCourier) layout: product columns numbered 1..n on the same row as the order.
-    const wide = keys.map((k, i) => { const m = WIDE_PRODUCT.exec(k); return m ? { i, n: Number(m[2]), field: WIDE_FIELD[m[1]] } : null; }).filter(Boolean);
-    const out = [];
-    grid.slice(headerIndex + 1).forEach((cells, offset) => {
-      const row = { line: headerIndex + offset + 2 };
-      fields.forEach((field, i) => { if (field && row[field] === undefined) row[field] = text(cells[i]); });
-      if (!fields.some((field) => field && row[field])) return;
-      if (!row.customerName && (row.firstName || row.lastName)) row.customerName = [row.firstName, row.lastName].filter(Boolean).join(' ');
-      if (!wide.length) { out.push(row); return; }
-      const numbers = [...new Set(wide.map((w) => w.n))].sort((x, y) => x - y);
-      let first = true;
-      for (const n of numbers) {
-        const item = {};
-        wide.filter((w) => w.n === n).forEach((w) => { item[w.field] = text(cells[w.i]); });
-        if (!item.productName && !item.sku && !item.quantity && !item.price) continue;
-        const line = { ...row, ...item };
-        // The sheet gives one weight for the whole parcel: carry it on the first product line (per-unit grams).
-        if (row.weightKg && !row.weight) line.weight = first ? String((Number(row.weightKg) * 1000) / (Number(item.quantity) || 1)) : '0';
-        out.push(line); first = false;
-      }
-      if (first) out.push(row.weightKg && !row.weight ? { ...row, weight: String(Number(row.weightKg) * 1000) } : row);
-    });
-    return out;
-  }
-  return null;
-}
-
-// Rows sharing an order number become one order with several items; customer,
-// payment and package come from the order's first row.
-function groupOrders(rows, products) {
-  const orders = new Map();
-  for (const row of rows) {
-    const key = row.orderNumber || `__missing_${row.line}`;
-    if (!orders.has(key)) orders.set(key, { ...row, lines: [row.line], items: [], errors: [] });
-    const order = orders.get(key);
-    if (order.lines[0] !== row.line) {
-      order.lines.push(row.line);
-      // Rows under one order number are the products of ONE order. Another customer under the same number is a mistake in the sheet: taking the first customer would
-      // silently drop the second one's parcel. (A blank cell on a product row is fine.)
-      const differs = ['customerName', 'phone', 'address', 'pincode'].find((f) => row[f] && order[f] && row[f].toLowerCase() !== order[f].toLowerCase());
-      if (differs && row.orderNumber) order.clash = `Order number ${row.orderNumber} is used for two different customers (rows ${order.lines[0]} and ${row.line} differ in ${{ customerName: 'customer name', phone: 'phone', address: 'address', pincode: 'pincode' }[differs]}). Give each order its own number`;
-    }
-    const product = row.sku ? products.find((p) => p.sku?.toLowerCase() === row.sku.toLowerCase()) : null;
-    order.items.push({
-      productId: product?.id, sku: row.sku || product?.sku || 'CUSTOM', name: row.productName || product?.name || '',
-      hsn: row.hsn || product?.hsn_code || '', quantity: Number(row.quantity || 0),
-      pricePaise: row.price !== '' && row.price !== undefined ? toPaise(row.price) : Number(product?.unit_price_paise || 0),
-      weight: Number(row.weight || product?.weight_g || 0), line: row.line, totalPrice: row.totalPrice,
-    });
-  }
-  return [...orders.values()].map((order) => validate(order));
-}
-
-function validate(order) {
-  const errors = [];
-  const rawPayment = (order.paymentMode || '').toLowerCase().trim();
-  const paymentMode = rawPayment === 'cod' ? 'cod' : 'prepaid';
-  const phone = (order.phone || '').replace(/\D/g, '').slice(-10);
-  const alternatePhone = (order.alternatePhone || '').replace(/\D/g, '').slice(-10);
-  if (!order.orderNumber) errors.push('Order number is required');
-  if (order.clash) errors.push(order.clash);
-  if (rawPayment && !['cod', 'prepaid', 'pp', 'pre-paid', 'pre paid'].includes(rawPayment)) errors.push('Payment type must be COD or Prepaid');
-  if (!order.customerName || order.customerName.length < 2) errors.push('Customer name is required');
-  if (!/^[6-9]\d{9}$/.test(phone)) errors.push('Enter a valid 10-digit phone');
-  if (alternatePhone && !/^[6-9]\d{9}$/.test(alternatePhone)) errors.push('Alternate phone must be a 10-digit number');
-  if (!order.address || order.address.length < 3) errors.push('Address is required');
-  if (!/^\d{6}$/.test(order.pincode || '')) errors.push('Enter a 6-digit pincode');
-  if (order.items.length > MAX_PRODUCTS_PER_ORDER) errors.push(`An order can have at most ${MAX_PRODUCTS_PER_ORDER} products, but this order number has ${order.items.length} product rows. Split it into separate orders`);
-  order.items.forEach((item) => {
-    const at = order.items.length > 1 ? ` (row ${item.line})` : '';
-    if (!item.name || item.name.length < 2) errors.push(`Product name or a saved SKU is required${at}`);
-    if (!(item.quantity > 0 && Number.isInteger(item.quantity))) errors.push(`Quantity must be a whole number${at}`);
-    if (item.hsn && !/^\d{4,8}$/.test(item.hsn)) errors.push(`HSN must be 4–8 digits${at}`);
-    if (item.totalPrice !== undefined && item.totalPrice !== '' && Math.abs(item.quantity * (item.pricePaise / 100) - Number(item.totalPrice)) > 0.01) errors.push(`Total price does not match quantity × unit price${at}`);
-  });
-  const weightG = order.items.reduce((sum, item) => sum + item.quantity * item.weight, 0);
-  if (!(weightG > 0)) errors.push('Weight (g) is required');
-  const dims = [order.length, order.width, order.height].map((v) => Math.round((Number(v) || 0) * 10));
-  const dimCount = dims.filter((d) => d > 0).length;
-  if (dimCount !== 3) errors.push('Length, breadth and height (cm) are required');
-  const subtotal = order.items.reduce((sum, item) => sum + item.quantity * item.pricePaise, 0);
-  // Blank COD amount on a COD order means "collect the order value".
-  const codAmountPaise = paymentMode === 'cod' ? (order.codAmount ? toPaise(order.codAmount) : subtotal) : 0;
-  if (paymentMode === 'cod' && !(codAmountPaise > 0)) errors.push('COD orders need a value to collect');
-  if (paymentMode === 'cod' && codAmountPaise > subtotal) errors.push('COD amount cannot exceed the order value');
-  return { ...order, phone, alternatePhone, paymentMode, codAmountPaise, subtotal, weightG, dims: dimCount === 3 ? dims : null, errors, quote: null };
-}
-
-// A re-upload-ready file: the failed orders laid out in the same columns as the NEXGO template, plus an Error column.
-// Fix the cells, delete the Error column (or leave it, it is ignored) and upload the file again.
-// Only real problems are failures: bad data, an order that could not be created, or an assignment that failed after creation (with the courier's own reason).
-// A missing rate preview is not one: couriers are assigned only after the order is created.
-const isFailed = (o) => !o.created && !!(o.errors.length || o.failure); // not saved: goes into the re-upload file
-const needsCourier = (o) => !!(o.created && o.unassigned); // saved in NEXGO, no courier yet: assign from Track, never re-upload
-const failureReason = (o) => o.failure || o.errors.join(' | ');
-// How each template column is filled from a parsed order (and one of its product lines).
-const CELL = {
-  orderNumber: (o) => o.orderNumber || '', paymentMode: (o) => (o.paymentMode === 'cod' ? 'COD' : 'Prepaid'), codAmount: (o) => o.codAmount || '', customerName: (o) => o.customerName || '', phone: (o) => o.phone || '',
-  alternatePhone: (o) => o.alternatePhone || '', email: (o) => o.email || '', companyName: (o) => o.companyName || '', address: (o) => o.address || '', address2: (o) => o.address2 || '', landmark: (o) => o.landmark || '',
-  pincode: (o) => o.pincode || '', city: (o) => o.city || '', state: (o) => o.state || '', warehouseCode: (o) => o.whCode || o.warehouseCode || '',
-  sku: (o, i) => (i.sku && i.sku !== 'CUSTOM' ? i.sku : ''), productName: (o, i) => i.name || '', hsn: (o, i) => i.hsn || '', quantity: (o, i) => i.quantity || '', price: (o, i) => (i.pricePaise ? i.pricePaise / 100 : ''),
-  weight: (o, i) => i.weight || '', length: (o) => o.length || '', width: (o) => o.width || '', height: (o) => o.height || '',
-};
-function failedRows(orders) {
-  const rows = [];
-  for (const o of orders.filter(isFailed)) {
-    o.items.forEach((item, i) => rows.push([...TEMPLATE_COLUMNS.map((c) => CELL[c.key](o, item)), i === 0 ? failureReason(o) : '', i === 0 ? o.lines.join(', ') : '']));
-  }
-  return rows;
-}
 // Excel or CSV, same columns as the NEXGO template plus an Error column, so the file can be corrected and uploaded again.
 function downloadFailedOrders(orders, fileName, format = 'xlsx') {
   const base = `${fileName.replace(/\.[^.]+$/, '') || 'bulk-orders'}-failed-orders`;
@@ -216,7 +73,7 @@ function pickWarehouse(order, list, fallback) {
 }
 
 export default function LiveBulkOrderImport({ mobile, embedded = false }) {
-  const { nav, showToast } = useAppState();
+  const { nav, showToast, setTrackHandoff } = useAppState();
   const inputRef = useRef(null);
   const [orders, setOrders] = useState([]);
 
@@ -256,7 +113,7 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
       city: order.city || '',
       state: order.state || '',
       pincode: order.pincode || '',
-      weight: order.items[0]?.weight || '',
+      weight: order.weightG > 0 ? order.weightG : '',
       length: order.length || '',
       width: order.width || '',
       height: order.height || '',
@@ -352,23 +209,21 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
     try {
     const validOrders = list;
     // Orders are created 50 per request (POST /v1/orders/bulk): one request per order would take 15+ minutes for a big sheet under the API's rate limit.
-    const payloadOf = (o) => ({
-          warehouseId: o.warehouseId, orderNumber: o.orderNumber, orderFlow: 'forward', channel: 'bulk_upload', notes: 'Created from bulk order upload',
-          paymentMode: o.paymentMode, codAmountPaise: o.codAmountPaise,
-          customer: { fullName: o.customerName, companyName: o.companyName || undefined, email: o.email || undefined, phone: o.phone, alternatePhone: o.alternatePhone || undefined, addressLine1: o.address, addressLine2: o.address2 || undefined, landmark: o.landmark || undefined, city: o.city, state: o.state, pincode: o.pincode },
-          items: o.items.map((i) => ({ productId: i.productId, sku: i.sku, name: i.name, hsnCode: i.hsn || undefined, quantity: i.quantity, unitPricePaise: i.pricePaise, weightG: Math.round(i.weight) })),
-          package: { weightG: o.weightG, ...(o.dims ? { lengthMm: o.dims[0], widthMm: o.dims[1], heightMm: o.dims[2] } : {}) },
-        });
     // 50 orders per request (the server saves a whole request in one set-based transaction), 4 requests at a time: 5,000 orders = 100 requests, a few seconds.
     // Re-uploading the same file is safe: an order number that already exists comes back as { existing: true } and is counted as already in NEXGO.
     const chunks = []; for (let i = 0; i < validOrders.length; i += 50) chunks.push(validOrders.slice(i, i + 50));
-    let existing = 0; let finished = 0;
+    let finished = 0;
     const createWorker = async () => {
       while (chunks.length) {
         const chunk = chunks.shift();
         try {
           const res = await apiFetchPatient('/v1/orders/bulk', { method: 'POST', body: { orders: chunk.map(payloadOf) } });
-          chunk.forEach((o, k) => { const r = res.results?.find((x) => x.index === k); if (r?.existing) existing += 1; outcome.set(o.orderNumber, r?.ok ? { created: true, orderId: r.id, existing: !!r.existing } : { failure: r?.error || 'Not created' }); });
+          chunk.forEach((o, k) => {
+            const r = res.results?.find((x) => x.index === k);
+            outcome.set(o.orderNumber, r?.ok
+              ? { created: true, orderId: r.id, existing: !!r.existing, failure: undefined, retry: false }
+              : { failure: r?.error || 'Not created', retry: false });
+          });
         } catch (error) {
           chunk.forEach((o) => outcome.set(o.orderNumber, { failure: error instanceof ApiError ? error.message : 'Not created', retry: !(error instanceof ApiError) || error.status === 0 || error.status === 429 || error.status >= 500 })); // the request failed, not the row
         }
@@ -388,8 +243,9 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
       try {
         results = await assignInBatches(made.map((x) => x.orderId), { courier: assignMode === 'one' && pickProvider ? chosenCourier : undefined, onProgress: (n, total) => setProgress(`Assigning couriers… ${n} of ${total}`) });
       } catch (error) {
-        // The orders ARE saved; only the courier step (or reading its progress) failed. Never report the upload as failed: the batch keeps running on the server.
-        results = []; showToast(`Your orders are saved. The courier step could not be followed from here (${error instanceof ApiError ? error.message : 'connection problem'}); it continues on our servers. Check Track in a minute.`, 'error', 10000);
+        // A submission may have failed before the server accepted it. Do not
+        // promise automatic booking when the queue status is unknown.
+        results = made.map((o) => ({ orderId: o.orderId, ok: false, error: `Booking unconfirmed. ${error instanceof ApiError ? error.message : 'Connection lost.'} Check Track before retrying.` }));
       }
       // Sent for booking but no answer (courier booking paused, worker busy, progress unreadable): SAVED and waiting, never reported as booked (lib/bulkOutcome.js, UX-008).
       const merged = applyAssignmentResults(outcome, made.map((x) => x.orderId), results);
@@ -399,10 +255,10 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
     const next = all.map((o) => (outcome.has(o.orderNumber) ? { ...o, ...outcome.get(o.orderNumber) } : o));
     setOrders(next);
     const summary = summarizeBulk(next);
-    const { created, queued, booked } = summary;
+    const { created, queued, booked, existing, saved } = summary;
     const failed = next.filter(isFailed).length;
     setResult({ total: next.length, created, failed, existing, queued, booked });
-    if (existing) showToast(`${Math.max(created - existing, 0)} unique order${created - existing === 1 ? '' : 's'} added. ${existing} duplicate${existing === 1 ? '' : 's'} discarded (already in NEXGO).`);
+    if (existing) showToast(`${saved - existing} new, ${existing} already in NEXGO. ${booked} booked, ${queued} queued.`);
     if (summary.refused || (created && !existing)) {
       if (assignMode === 'none') showToast(`${created} order${created === 1 ? '' : 's'} created. Choose couriers in Track > Ready to ship.`);
       else showToast(bookingSentence(summary), queued || summary.refused ? 'error' : 'success', queued || summary.refused ? 9000 : undefined);
@@ -414,7 +270,7 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
   };
 
   // One-click save of a corrected failed order: apply the edits, re-validate the
-  // whole order (phone, pincode, parcel weight from the items, COD value), then
+  // whole order (phone, pincode, parcel weight, COD value), then
   // create it right away - the seller should not have to find a separate
   // "Create orders" button afterwards. If anything still fails the modal stays
   // open with the reason on screen. This creates the single order directly (the
@@ -426,24 +282,13 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
     setEditError('');
     const current = orders.find((o) => o.orderNumber === editingOrder.orderNumber);
     if (!current) return; // Safety check: order not found in current state
-    const base = { ...current, ...editForm };
-    // The parcel weight that is sent is the first item's weight: put the edited value there too.
-    const items = (base.items || []).map((item, i) => (i === 0 ? { ...item, weight: Number(editForm.weight) || 0 } : item));
-    const fixed = validate({ ...base, items, warehouseId: current.warehouseId, whCode: current.whCode, warehouseCode: current.warehouseCode });
+    const fixed = editedRow(current, editForm);
     if (fixed.errors.length) { setEditError(fixed.errors.join(' · ')); return; }
     setSavingEdit(true);
     try {
       const res = await apiFetchPatient('/v1/orders/bulk', {
         method: 'POST',
-        body: {
-          orders: [{
-            warehouseId: fixed.warehouseId, orderNumber: fixed.orderNumber, orderFlow: 'forward', channel: 'bulk_upload', notes: 'Created from bulk order upload (edited)',
-            paymentMode: fixed.paymentMode, codAmountPaise: fixed.codAmountPaise,
-            customer: { fullName: fixed.customerName, companyName: fixed.companyName || undefined, email: fixed.email || undefined, phone: fixed.phone, alternatePhone: fixed.alternatePhone || undefined, addressLine1: fixed.address, addressLine2: fixed.address2 || undefined, landmark: fixed.landmark || undefined, city: fixed.city, state: fixed.state, pincode: fixed.pincode },
-            items: fixed.items.map((i) => ({ productId: i.productId, sku: i.sku, name: i.name, hsnCode: i.hsn || undefined, quantity: i.quantity, unitPricePaise: i.pricePaise, weightG: Math.round(i.weight) })),
-            package: { weightG: fixed.weightG, ...(fixed.dims ? { lengthMm: fixed.dims[0], widthMm: fixed.dims[1], heightMm: fixed.dims[2] } : {}) },
-          }],
-        },
+        body: { orders: [payloadOf(fixed)] },
       });
       const r = (res.results || []).find((x) => x.index === 0);
       if (!r || !r.ok) {
@@ -458,22 +303,7 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
         const idx = prev.findIndex((o) => o.orderNumber === editingOrder.orderNumber);
         if (idx === -1) return prev; // Order no longer exists in state
         const updated = {
-          ...prev[idx],
-          orderNumber: fixed.orderNumber,
-          customerName: fixed.customerName,
-          phone: fixed.phone,
-          alternatePhone: fixed.alternatePhone || '',
-          address: fixed.address,
-          address2: fixed.address2 || '',
-          landmark: fixed.landmark || '',
-          city: fixed.city,
-          state: fixed.state,
-          pincode: fixed.pincode,
-          paymentMode: fixed.paymentMode,
-          codAmountPaise: fixed.codAmountPaise,
-          weightG: fixed.weightG,
-          dims: fixed.dims,
-          items: fixed.items,
+          ...fixed,
           created: true,
           orderId: r.id,
           existing: !!r.existing,
@@ -495,23 +325,9 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
       setOrders((prev) => {
         const idx = prev.findIndex((o) => o.orderNumber === editingOrder.orderNumber);
         if (idx === -1) return prev;
-        const current = prev[idx];
         const next = [...prev];
         next[idx] = {
-          ...current,
-          orderNumber: fixed.orderNumber,
-          customerName: editForm.customerName,
-          phone: editForm.phone,
-          alternatePhone: editForm.alternatePhone || '',
-          address: editForm.address,
-          address2: editForm.address2 || '',
-          landmark: editForm.landmark || '',
-          city: editForm.city,
-          state: editForm.state,
-          pincode: editForm.pincode,
-          weightG: fixed.weightG,
-          dims: fixed.dims,
-          items: fixed.items,
+          ...fixed,
           created: false,
           failure: reason,
           retry: true,
@@ -531,7 +347,7 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
   // Why the failed orders failed, grouped (digits and quoted values collapsed), so thousands of failures read as a few causes.
   const reasons = useMemo(() => {
     const counts = new Map();
-    for (const o of orders.filter(isFailed)) for (const text of [...o.errors, ...(o.failure ? [o.failure] : [])]) { const key = text.replace(/"[^"]*"/g, '"…"').replace(/\d{3,}/g, '#'); counts.set(key, (counts.get(key) || 0) + 1); }
+    for (const o of orders.filter(isFailed)) for (const text of [...o.errors, ...(o.failure ? [o.failure] : [])]) { const key = text.replace(/"[^"]*"/g, '"…"').replace(/\b\d{6,}\b/g, (n) => n === '500000' ? n : '#'); counts.set(key, (counts.get(key) || 0) + 1); }
     return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6);
   }, [orders]);
   const unassignedCount = orders.filter(isFailed).length; // rows for the re-upload file
@@ -567,6 +383,7 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
         {(result?.queued || 0) > 0 && <div role="status" style={{ marginTop: 12, padding: '10px 13px', borderRadius: 9, background: '#FFF7E0', border: '1px solid #E0B24A', color: '#6B4A00', fontSize: 12.5, lineHeight: 1.6 }}><b>{result.queued} order{result.queued === 1 ? ' is' : 's are'} saved but NOT booked yet.</b> Courier booking is paused or still running. They stay in the queue and book automatically; you do not need to upload again. {result.booked} of {result.created} created order{result.created === 1 ? ' is' : 's are'} booked so far. Check Track for the AWBs.</div>}
         {failedCount > 0 && <div style={{ marginTop: 12, padding: '10px 13px', borderRadius: 9, background: `${T.RED}0D`, fontSize: 12.5, lineHeight: 1.6 }}><b style={{ color: T.RED }}>Why {failedCount} order{failedCount === 1 ? ' was' : 's were'} not saved</b>{reasons.map(([text, n]) => <div key={text} style={{ color: T.TEXT_SECONDARY }}><b style={{ color: T.TEXT }}>{n}</b> × {text}</div>)}</div>}
         {noCourier.length > 0 && <div role="status" style={{ marginTop: 12, padding: '10px 13px', borderRadius: 9, background: '#FFF7E0', border: '1px solid #E0B24A', color: '#6B4A00', fontSize: 12.5, lineHeight: 1.6 }}><b>{noCourier.length} order{noCourier.length === 1 ? ' is' : 's are'} saved but no courier took {noCourier.length === 1 ? 'it' : 'them'}.</b> Do not upload {noCourier.length === 1 ? 'it' : 'them'} again: assign a courier in Track &gt; Ready to ship.{[...noCourier.reduce((m, o) => { const k = o.failure.replace('Order saved, but no courier yet: ', ''); return m.set(k, (m.get(k) || 0) + 1); }, new Map())].sort((x, y) => y[1] - x[1]).slice(0, 4).map(([text, n]) => <div key={text}><b>{n}</b> × {text}</div>)}</div>}
+        <p style={{ margin: '12px 0 0', color: T.TEXT_SECONDARY, fontSize: 12.5, lineHeight: 1.6 }}>Enter <b>Weight (g)</b> per unit or <b>Parcel weight (kg)</b> for the whole order. Parcel weight takes priority. Decimals are rounded to the nearest gram after totaling, up to 500 kg. Long addresses wrap to a second line, up to 200 characters each.</p>
         {warehouses && !warehouses.length && <div style={{ marginTop: 18 }}><Action onClick={() => nav('warehouse')}>Add a pickup warehouse first</Action></div>}
         {warehouses?.length > 0 && <div style={{ marginTop: 16, fontSize: 12.5, color: T.TEXT_SECONDARY, lineHeight: 1.7 }}><b style={{ color: T.TEXT }}>Your warehouse IDs</b> (use in the Warehouse ID column): {warehouses.filter((w) => w.is_active !== false).map((w) => <span key={w.id} style={{ display: 'inline-block', margin: '0 8px 0 0' }}><code style={{ fontFamily: T.MONO, fontWeight: 700, color: T.TEXT }}>{w.warehouse_code}</code> {w.name}</span>)}</div>}
 
@@ -633,7 +450,7 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
                         <span style={{ color: T.TEXT_MUTED, fontSize: 11.5 }}>row{o.lines.length > 1 ? 's' : ''} {o.lines.join(', ')}</span>
                       </div>
                       <div style={{ marginTop: 5, color: T.TEXT_SECONDARY, fontSize: 12.5 }}>
-                        {o.customerName || 'Customer missing'} · {o.city ? `${o.city}, ` : ''}{o.pincode || '—'} · {o.items.length} product{o.items.length === 1 ? '' : 's'} · {(o.weightG / 1000).toFixed(2)} kg
+                        {o.customerName || 'Customer missing'} · {o.city ? `${o.city}, ` : ''}{o.pincode || '—'} · {o.items.length} product{o.items.length === 1 ? '' : 's'} · {o.weightG > 0 ? `${(o.weightG / 1000).toFixed(3)} kg` : 'Check weight'}
                         {o.located && <span style={{ color: T.GREEN }}> · location from pincode</span>}
                       </div>
                     </div>
@@ -642,7 +459,10 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
                       {o.created && !o.unassigned && !bad && <div style={{ marginTop: 3, color: o.awb ? T.GREEN : o.queued ? '#8A5A00' : T.TEXT_MUTED, fontSize: 11.5 }}>{o.awb ? `Booked · ${o.courier} · ${o.awb}` : o.queued ? 'Saved · waiting for courier booking (books automatically)' : 'In Track > Ready to ship'}</div>}
                     </div>
                   </div>
-                  {bad && <><div style={{ marginTop: 10, padding: '9px 11px', borderRadius: 9, background: `${T.RED}0D`, color: T.RED, fontSize: 12.5, lineHeight: 1.5 }}>{o.failure || o.errors.join(' · ')}</div><button onClick={() => loadOrderForEdit(o)} style={{ marginTop: 8, padding: '6px 12px', borderRadius: 6, border: '1px solid var(--nx-border)', background: 'var(--nx-surface)', color: T.ACCENT, fontSize: 12, cursor: 'pointer' }}>Edit</button></>}
+                  {bad && <div style={{ marginTop: 10, padding: '9px 11px', borderRadius: 9, background: `${T.RED}0D`, color: T.RED, fontSize: 12.5, lineHeight: 1.5 }}>{o.failure || o.errors.join(' · ')}</div>}
+                  {o.created ? (
+                    <Action onClick={() => { setTrackHandoff({ tab: 'all', q: o.awb || o.orderNumber }); nav('shipments'); }}>View in Track</Action>
+                  ) : bad ? <Action onClick={() => loadOrderForEdit(o)}>Edit</Action> : null}
                 </div>
               );
             })}
@@ -698,8 +518,8 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
               {editForm.paymentMode === 'cod' && <div><label style={{ fontSize: 12, color: 'var(--nx-text-muted)' }}>COD Amount (₹)</label>
                 <input style={{ width: '100%', padding: '8px', border: '1px solid var(--nx-border)', borderRadius: 6 }} type="number" value={editForm.codAmount} onChange={(e) => setEditForm({...editForm, codAmount: e.target.value})} /></div>}
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                <div><label style={{ fontSize: 12, color: 'var(--nx-text-muted)' }}>Weight (g) *</label>
-                  <input style={{ width: '100%', padding: '8px', border: '1px solid var(--nx-border)', borderRadius: 6 }} type="number" value={editForm.weight} onChange={(e) => setEditForm({...editForm, weight: e.target.value})} /></div>
+                <div><label style={{ fontSize: 12, color: 'var(--nx-text-muted)' }}>Parcel weight (g) *</label>
+                  <input style={{ width: '100%', padding: '8px', border: '1px solid var(--nx-border)', borderRadius: 6 }} type="number" step="any" min="0" max="500000" value={editForm.weight} onChange={(e) => setEditForm({...editForm, weight: e.target.value})} /></div>
                 <div><label style={{ fontSize: 12, color: 'var(--nx-text-muted)' }}>Length (cm) *</label>
                   <input style={{ width: '100%', padding: '8px', border: '1px solid var(--nx-border)', borderRadius: 6 }} type="number" value={editForm.length} onChange={(e) => setEditForm({...editForm, length: e.target.value})} /></div>
               </div>

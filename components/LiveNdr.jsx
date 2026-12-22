@@ -1,4 +1,5 @@
 'use client';
+import FitTable from './FitTable';
 
 import { useEffect, useMemo, useState } from 'react';
 import { apiFetch, reportsApi, ApiError } from '@/lib/api';
@@ -194,7 +195,7 @@ export default function LiveNdr({ mobile }) {
 
           {data.error ? <div style={{ padding: 24, color: T.RED, fontSize: 13 }}>{data.error}</div> : (
             <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', minWidth: 900, borderCollapse: 'collapse' }}>
+              <FitTable style={{ width: '100%', minWidth: 900, borderCollapse: 'collapse' }}>
                 <thead><tr>
                   <th style={{ width: 40, padding: '10px 14px', background: T.TABLE_HEAD_BG }}><input type="checkbox" aria-label="Select all" checked={allOnPage} onChange={() => setSelected(allOnPage ? new Set() : new Set(data.items.map((r) => r.id)))} /></th>
                   {['Order / AWB Details', 'Customer Details', 'Courier / Service', 'NDR Reason', 'NDR Date', 'Status', 'Action'].map((h) => <th key={h} style={{ padding: '10px 12px', textAlign: 'left', fontSize: 11.5, color: T.TEXT_MUTED, background: T.TABLE_HEAD_BG, fontWeight: 700 }}>{h}</th>)}
@@ -218,7 +219,7 @@ export default function LiveNdr({ mobile }) {
                     );
                   })}
                 </tbody>
-              </table>
+              </FitTable>
             </div>
           )}
           <Pagination page={list.page} pages={list.pages} size={list.size} total={list.total} loading={list.loading && !list.items.length} onPage={list.setPage} onSize={list.setSize} noun="NDRs" />

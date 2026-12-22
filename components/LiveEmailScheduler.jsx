@@ -46,7 +46,7 @@ function ScheduleCard({ initial, onSaved, onCancel }) {
     try {
       const body = { reportType: s.reportType, frequency: s.frequency, runTimes: s.runTimes, fromDaysAgo: num(s.fromDaysAgo), toDaysAgo: num(s.toDaysAgo), toEmails: s.toEmails, ccEmails: s.ccEmails, bccEmails: s.bccEmails, statusFilter: s.reportType === 'mis' ? [] : s.statusFilter };
       await apiFetch(s.id ? `/v1/email-schedules/${s.id}` : '/v1/email-schedules', { method: s.id ? 'PUT' : 'POST', body });
-      showToast('Schedule saved'); onSaved();
+      showToast('Schedule saved. Automatic email delivery is unavailable.'); onSaved();
     } catch (e) { setError(errText(e, 'Schedule could not be saved')); } finally { setBusy(false); }
   };
   const toggleStatus = (st) => setS((x) => ({ ...x, statusFilter: x.statusFilter.includes(st) ? x.statusFilter.filter((y) => y !== st) : [...x.statusFilter, st] }));
@@ -89,7 +89,7 @@ export default function LiveEmailScheduler({ mobile }) {
   return (
     <main style={{ padding: mobile ? '14px 12px 42px' : '18px 28px 48px', maxWidth: 900 }}>
       <h2 style={{ margin: 0, color: T.TEXT, fontSize: 21 }}>Scheduled Email Reports</h2>
-      <p style={{ margin: '5px 0 16px', color: T.TEXT_SECONDARY, fontSize: 13 }}>Configure status-history reports to be sent automatically by email. Your schedules are saved now; emails start going out once an email provider is connected.</p>
+      <p style={{ margin: '5px 0 16px', color: T.TEXT_SECONDARY, fontSize: 13 }}>You can save report schedules here. Automatic email delivery is unavailable. Download reports manually from Reports.</p>
       <section style={{ ...CARD, overflow: 'hidden' }}>
         <div style={{ padding: '14px 18px', background: T.NAVY, color: '#fff', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <b style={{ fontSize: 14 }}>Report schedules</b>

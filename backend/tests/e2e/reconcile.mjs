@@ -52,7 +52,7 @@ const facts = async (id) => {
 const until = async (fn, ms = 30000) => { const end = Date.now() + ms; for (;;) { const v = await fn(); if (v || Date.now() > end) return v; await sleep(400); } };
 const atCourier = async (id) => { const n = (await one('SELECT nexgo_order_id AS n FROM orders WHERE id = $1', [id])).n; return [...fake.orders.values()].filter((o) => o.ref.startsWith(n)); };
 const liveAtCourier = async (id) => (await atCourier(id)).filter((o) => o.shipment && !o.cancelled);
-const good = (f, s, price, awb) => f.n === 1 && f.code === s.code && f.charge === price && f.debits.length === 1 && f.debits[0] === price && f.awb === awb && f.order === 'booked';
+const good = (f, s, price, awb) => f.n === 1 && f.code === s.code && f.charge === price && f.debits.length === 1 && f.debits[0] === price + Math.round(price * 0.18) && f.awb === awb && f.order === 'booked';
 const BLOCK = 'CREATE TRIGGER e2e_block BEFORE INSERT ON shipments FOR EACH ROW EXECUTE FUNCTION e2e_block()';
 await db.query(`CREATE OR REPLACE FUNCTION e2e_block() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'injected database failure'; END $$ LANGUAGE plpgsql`);
 
@@ -92,7 +92,7 @@ T('3. Courier 502: reported as being checked (not failed, not booked), nothing c
 fake.mode.dropShip = false; fake.mode.readsDown = false;
 r = await until(async () => { const x = await book(id, B); return x.s < 300 ? x : null; }, 25000) || { s: 0 };
 f = await facts(id);
-T('3. The courier confirms it has no booking, so another courier can be used: one shipment under B at its price', r.s === 201 && f.n === 1 && f.code === B.code && f.charge === 9000 && f.debits.length === 1 && f.debits[0] === 9000, JSON.stringify(f));
+T('3. The courier confirms it has no booking, so another courier can be used: one shipment under B at its price', r.s === 201 && f.n === 1 && f.code === B.code && f.charge === 9000 && f.debits.length === 1 && f.debits[0] === 10620, JSON.stringify(f));
 T('3. ...and only one live parcel at the courier', (await liveAtCourier(id)).length === 1);
 
 // 4. a batch of 12 in the queue while every answer is lost
@@ -174,8 +174,8 @@ T('9. Both decisions are in the audit trail', audit9 === 2, String(audit9));
 const left = table ? (await one("SELECT count(*)::int AS n FROM booking_attempts WHERE state IN ('started','accepted','unknown','cancel_needed','needs_review')")).n : -1;
 T('No unfinished booking record is left behind, and finished ones keep no customer data', left === 0 && (await one('SELECT count(*)::int AS n FROM booking_attempts WHERE context IS NOT NULL')).n === 0, `open=${left}`);
 const wallet = Number((await one(`SELECT COALESCE(SUM(amount_paise),0)::bigint AS b FROM wallet_entries WHERE seller_id = $1 AND entry_type='debit' AND reference_type='shipment'`, [sellerId])).b);
-const charged = Number((await one('SELECT COALESCE(sum(shipping_charge_paise),0)::bigint AS c FROM shipments WHERE seller_id = $1', [sellerId])).c);
-T('Total debits equal total shipment charges', wallet === charged && wallet > 0, JSON.stringify({ wallet, charged }));
+const charged = Number((await one('SELECT COALESCE(sum(shipping_charge_paise + round(shipping_charge_paise * 0.18)),0)::bigint AS c FROM shipments WHERE seller_id = $1', [sellerId])).c);
+T('Total debits equal shipment charges plus GST rounded per booking', wallet === charged && wallet > 0, JSON.stringify({ wallet, charged }));
 
 console.log(out.join('\n')); console.log(`\n${out.filter((x) => x.startsWith('PASS')).length}/${out.length} passed`);
 await db.end(); fake.close(); process.exit(0);

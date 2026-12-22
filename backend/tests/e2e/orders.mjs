@@ -209,5 +209,44 @@ T('13. An unpriced courier is neither quoted, listed as unavailable, nor in the 
   r = await call('POST', '/v1/shipments/book', { orderId: all.cancelled.src, providerCode: svc.pcode, serviceCode: svc.code }, key());
   T('14. A restored order books as one parcel', r.s === 201 && !!r.j.shipment?.awb, `${r.s} ${JSON.stringify(r.j)}`); }
 
+// Replay an older uploader sending fractional grams, independent of browser normalization.
+{
+  const long = '12 Market Road ' + 'Garden Colony '.repeat(15) + 'Gate A';
+  const batch = Array.from({ length: 140 }, (_, i) => {
+    const o = body('DEC' + i, i === 139 ? { addressLine1: long, addressLine2: 'Unit 72' } : {});
+    o.channel = 'bulk_upload';
+    o.package.weightG = i === 139 ? 300 : i % 2 ? 1.005 * 1000 : 333.75;
+    return o;
+  });
+  const send = async () => {
+    const results = [];
+    for (let i = 0; i < batch.length; i += 50) {
+      const res = await call('POST', '/v1/orders/bulk', { orders: batch.slice(i, i + 50) });
+      results.push(...(res.j.results || []));
+    }
+    return results;
+  };
+  const saved = await send();
+  T('15. All 140 rows save in batches', saved.length === 140 && saved.every(x => x.ok && !x.existing), JSON.stringify(saved.find(x => !x.ok)));
+  const rows = (await db.query('SELECT id, total_weight_g FROM orders WHERE seller_id=$1 AND id=ANY($2::uuid[])', [sellerId, saved.map(x => x.id)])).rows;
+  const weights = new Map(rows.map(x => [x.id, x.total_weight_g]));
+  T('15. Stored weights are whole grams with no duplicate rows', rows.length === 140 && saved.every((x, i) => weights.get(x.id) === Math.round(batch[i].package.weightG)));
+  const address = await consignee(saved[139]?.id);
+  T('15. No address text lost', address && address.address_line_1 + ' ' + address.address_line_2 === long + ' Unit 72');
+  const replay = await send();
+  T('15. Re-upload returns identical IDs', replay.length === 140 && replay.every((x, i) => x.existing && x.id === saved[i].id));
+  const test = body('FRACTION');
+  delete test.package.weightG;
+  test.items[0].quantity = 3; test.items[0].weightG = 166.6;
+  const mixed = (await call('POST', '/v1/orders/bulk', { orders: [
+    test, body('LONG', { addressLine1: 'word '.repeat(90) }),
+    body('HEAVY', {}, { package: { ...test.package, weightG: 500000.1 } }),
+    body('QTY', {}, { items: [{ ...test.items[0], quantity: 1.2 }] }),
+  ] })).j;
+  T('15. Bad rows isolated, limits visible, unit weights totaled before rounding', mixed.created === 1 && mixed.failed === 3 && mixed.results[1].error.includes('200') && (await one('SELECT total_weight_g FROM orders WHERE id=$1', [mixed.results[0].id]))?.total_weight_g === 500);
+  const assigned = await call('POST', '/v1/shipments/auto-assign', { orderIds: [saved[0]?.id, saved[139]?.id], providerCode: svc.pcode, serviceCode: svc.code });
+  T('15. Both decimal and long address orders get AWBs from the simulated courier', assigned.j.results?.length === 2 && assigned.j.results.every(x => x.ok && x.awb), JSON.stringify(assigned.j));
+}
+
 console.log(out.join('\n')); console.log(`\n${out.filter((x) => x.startsWith('PASS')).length}/${out.length} passed`);
 await db.end(); fake.close(); process.exit(0);

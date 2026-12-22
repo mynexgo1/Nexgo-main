@@ -1,5 +1,8 @@
 'use client';
 
+import { kgToGrams, QUOTE_MAX_G } from '../backend/src/shared/orderValues.ts';
+import FitTable from './FitTable';
+
 import { useEffect, useState } from 'react';
 import { apiFetch, ApiError } from '@/lib/api';
 import { useAppState } from '@/lib/AppStateContext';
@@ -30,12 +33,13 @@ export default function LivePincodeServiceability({ mobile }) {
     }).catch(() => {});
   }, []);
 
-  const valid = /^\d{6}$/.test(form.pickup) && /^\d{6}$/.test(form.delivery) && Number(form.weightKg) > 0;
+  const weightG = kgToGrams(form.weightKg, QUOTE_MAX_G);
+  const valid = /^\d{6}$/.test(form.pickup) && /^\d{6}$/.test(form.delivery) && weightG > 0;
   const check = async (e) => {
     e.preventDefault();
     if (!valid) return setError('Enter a 6-digit pickup pincode, a 6-digit delivery pincode and the weight.');
     setBusy(true); setError('');
-    try { setResult(await apiFetch('/v1/shipping/serviceability', { method: 'POST', body: { pickupPincode: form.pickup, deliveryPincode: form.delivery, weightG: Math.round(Number(form.weightKg) * 1000) } })); }
+    try { setResult(await apiFetch('/v1/shipping/serviceability', { method: 'POST', body: { pickupPincode: form.pickup, deliveryPincode: form.delivery, weightG } })); }
     catch (x) { setResult(null); setError(x instanceof ApiError ? x.message : 'Serviceability could not be checked.'); }
     finally { setBusy(false); }
   };
@@ -53,7 +57,7 @@ export default function LivePincodeServiceability({ mobile }) {
       <form onSubmit={check} style={{ ...CARD, padding: 18, display: 'grid', gridTemplateColumns: mobile ? '1fr' : '1fr 1fr .8fr auto', gap: 14, alignItems: 'start' }}>
         <PincodeInput label="Pickup Pincode" value={form.pickup} onChange={(v) => setForm((f) => ({ ...f, pickup: v }))} />
         <PincodeInput label="Delivery Pincode" value={form.delivery} onChange={(v) => setForm((f) => ({ ...f, delivery: v }))} />
-        <label style={{ display: 'block', fontSize: 12.5, fontWeight: 650, color: T.TEXT_LABEL }}>Shipment Weight (kg) <span style={{ color: T.RED }}>*</span><input style={{ ...FIELD, marginTop: 6 }} type="number" min="0.01" step="0.01" value={form.weightKg} onChange={(e) => setForm((f) => ({ ...f, weightKg: e.target.value }))} /></label>
+        <label style={{ display: 'block', fontSize: 12.5, fontWeight: 650, color: T.TEXT_LABEL }}>Shipment Weight (kg, max 50) <span style={{ color: T.RED }}>*</span><input style={{ ...FIELD, marginTop: 6 }} type="number" min="0" max="50" step="any" value={form.weightKg} onChange={(e) => setForm((f) => ({ ...f, weightKg: e.target.value }))} /></label>
         <button type="submit" disabled={busy || !valid} style={{ marginTop: mobile ? 0 : 22, height: 44, padding: '0 22px', border: 0, borderRadius: 9, background: '#3877fc', color: '#fff', fontWeight: 800, fontSize: 14, cursor: busy ? 'wait' : 'pointer', opacity: busy || !valid ? 0.6 : 1 }}>{busy ? 'Checking…' : 'Check Serviceability →'}</button>
       </form>
       {error && <div style={{ marginTop: 12, color: T.RED, fontSize: 13 }}>{error}</div>}
@@ -75,7 +79,7 @@ export default function LivePincodeServiceability({ mobile }) {
 
             <section style={{ ...CARD, overflow: 'hidden' }}>
               <div style={{ overflowX: 'auto' }}>
-                <table style={{ width: '100%', minWidth: 820, borderCollapse: 'collapse' }}>
+                <FitTable style={{ width: '100%', minWidth: 820, borderCollapse: 'collapse' }}>
                   <thead><tr>{['Courier', 'Service', 'Delivery Estimate', 'COD Availability', 'Serviceability', 'Action'].map((h) => <th key={h} style={{ padding: '12px 14px', textAlign: 'left', fontSize: 12, color: T.TEXT_MUTED, background: T.TABLE_HEAD_BG, fontWeight: 700 }}>{h}</th>)}</tr></thead>
                   <tbody>{result.items.map((i) => {
                     const [fg, bg] = WINDOW_TONE(i.tat);
@@ -90,7 +94,7 @@ export default function LivePincodeServiceability({ mobile }) {
                       </tr>
                     );
                   })}</tbody>
-                </table>
+                </FitTable>
               </div>
             </section>
           </div>

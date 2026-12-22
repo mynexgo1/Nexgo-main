@@ -1,4 +1,5 @@
 'use client';
+import FitTable from './FitTable';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiFetch } from '@/lib/api';
@@ -137,7 +138,7 @@ export function Table({ rows, paged, noun, ...rest }) {
 function TableRows({ columns, rows, loading, error, empty = 'Nothing to show yet.', minWidth = 760, rowKey }) {
   return (
     <div style={{ overflowX: 'auto' }}>
-      <table style={{ width: '100%', minWidth, borderCollapse: 'collapse' }}>
+      <FitTable style={{ width: '100%', minWidth, borderCollapse: 'collapse' }}>
         <thead><tr>{columns.map((c) => <th key={c.h} style={{ padding: '10px 12px', textAlign: c.right ? 'right' : 'left', fontSize: 10.5, letterSpacing: '.06em', textTransform: 'uppercase', color: T.TEXT_MUTED, background: T.TABLE_HEAD_BG, fontWeight: 800, whiteSpace: 'nowrap' }}>{c.h}</th>)}</tr></thead>
         <tbody>
           {error && <tr><td colSpan={columns.length} style={{ padding: 24, color: T.RED, fontSize: 13 }}>{error}</td></tr>}
@@ -145,7 +146,7 @@ function TableRows({ columns, rows, loading, error, empty = 'Nothing to show yet
           {!error && !loading && !rows.length && <tr><td colSpan={columns.length} style={{ padding: 32, textAlign: 'center', color: T.TEXT_SECONDARY, fontSize: 13 }}>{empty}</td></tr>}
           {!error && !loading && rows.map((r, i) => <tr key={rowKey ? rowKey(r) : r.id || i}>{columns.map((c) => <td key={c.h} style={{ padding: '12px', borderTop: `1px solid ${T.DIVIDER}`, fontSize: 13, color: T.TEXT_LABEL, textAlign: c.right ? 'right' : 'left', whiteSpace: c.wrap ? 'normal' : 'nowrap' }}>{c.cell(r, i)}</td>)}</tr>)}
         </tbody>
-      </table>
+      </FitTable>
     </div>
   );
 }

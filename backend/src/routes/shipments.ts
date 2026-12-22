@@ -87,7 +87,7 @@ async function whyNotBookable(client: PoolClient, sellerId: string, input: z.inf
   return `${r.courier} cannot take this order. Choose another courier.`;
 }
 
-export async function prepareBooking(client: PoolClient, p: ReturnType<typeof principal>, input: z.infer<typeof bookingInput>, key: string): Promise<{ replay: true; shipment: Record<string, unknown> } | { replay: false; ctx: BookingContext }> {
+export async function prepareBooking(client: PoolClient, p: ReturnType<typeof principal>, input: z.infer<typeof bookingInput>, key: string, manual = false): Promise<{ replay: true; shipment: Record<string, unknown> } | { replay: false; ctx: BookingContext }> {
     const previous = await client.query('SELECT * FROM shipments WHERE seller_id=$1 AND idempotency_key=$2', [p.sellerId, key]); if (previous.rows[0]) return { replay: true as const, shipment: previous.rows[0] };
     // The order row is locked until this transaction (which also records the booking attempt) ends: an edit or a cancel that starts now waits and then sees
     // the attempt, so the courier can never be given details the seller is changing at that moment.
@@ -97,19 +97,32 @@ export async function prepareBooking(client: PoolClient, p: ReturnType<typeof pr
     if (locked.seller_state === 'suspended') throw Object.assign(new Error('This account is suspended, so no new shipments can be booked. Please contact support.'), { statusCode: 403, code: 'SELLER_SUSPENDED' });
     if (!locked.wh_active) throw Object.assign(new Error(`The pickup warehouse "${locked.wh_name}" is switched off. Switch it on in Settings > Warehouse, or move the order to another warehouse.`), { statusCode: 422, code: 'WAREHOUSE_INACTIVE' });
     if ((await client.query('SELECT 1 FROM shipments WHERE seller_id=$1 AND order_id=$2', [p.sellerId, input.orderId])).rows[0]) throw await alreadyBooked(p.sellerId, input.orderId);
+    if (manual && (await client.query("SELECT 1 FROM assign_batch_items WHERE seller_id=$1 AND order_id=$2 AND state IN ('queued','running') LIMIT 1", [p.sellerId, input.orderId])).rowCount) {
+      throw Object.assign(new Error('A courier assignment is already in progress. Check Track for the result.'), { statusCode: 409, code: 'ASSIGNMENT_IN_PROGRESS' });
+    }
     await assertOrderReady(client, p.sellerId, input.orderId); // BEFORE any quote, wallet check or courier call (ORD-004, BOOK-010)
-    const zone = (await orderLane(client, p.sellerId, input.orderId))?.zone ?? 'rest_of_india'; // the same lane read as the quote for this order
+    const order = await orderLane(client, p.sellerId, input.orderId);
+    if (!order) throw Object.assign(new Error('Order not found'), { statusCode: 404 });
+    const lane = (await client.query<{ zone: string; is_serviceable: boolean; transit_days: number | null }>(
+      `SELECT l.zone, l.is_serviceable, l.transit_days FROM courier_service_lanes l
+       JOIN courier_providers cp ON cp.id = l.courier_provider_id
+       JOIN courier_services cs ON cs.provider_id = cp.id
+       WHERE cp.code = $1 AND cs.code = $2 AND l.origin_pincode = $3 AND l.destination_pincode = $4
+         AND (l.service_type IS NULL OR l.service_type = cs.service_type)`,
+      [input.providerCode, input.serviceCode, order.pickupPincode, order.destinationPincode])).rows[0];
+    if (lane && !lane.is_serviceable) throw Object.assign(new Error('This courier is disabled for this pickup and delivery route. Choose another courier.'), { statusCode: 422 });
+    const zone = lane?.zone ?? order.zone;
     const rate = await client.query<Rate>(`SELECT cp.id AS provider_id,cp.code AS provider_code,cp.aggregator,cp.name AS provider_name,cs.id AS service_id,cs.code AS service_code,cs.display_name AS service_name,rcr.base_weight_g,rcr.base_price_paise,rcr.additional_weight_g,rcr.additional_price_paise,rcr.cod_fee_paise,rcr.fuel_surcharge_bps,rcr.cod_percent_bps,rcr.rto_base_price_paise,rcr.rto_additional_price_paise,o.payment_mode,o.cod_amount_paise,GREATEST(o.total_weight_g,o.volumetric_weight_g) AS total_weight_g,c.pincode AS destination_pincode FROM orders o JOIN customers c ON c.id=o.customer_id JOIN seller_courier_access sca ON sca.seller_id=o.seller_id AND sca.state='enabled' JOIN courier_services cs ON cs.id=sca.service_id AND cs.is_active JOIN courier_providers cp ON cp.id=cs.provider_id AND cp.integration_state='live' AND (cp.aggregator IS NULL OR cs.external_service_id IS NOT NULL) JOIN LATERAL (SELECT id FROM rate_cards WHERE seller_id=o.seller_id AND state='active' AND effective_from<=now() AND (effective_to IS NULL OR effective_to>now()) ORDER BY effective_from DESC LIMIT 1) card ON true JOIN rate_card_rates rcr ON rcr.rate_card_id=card.id AND rcr.service_id=cs.id AND rcr.zone_code IN ($5,'national') AND rcr.min_weight_g<=GREATEST(o.total_weight_g,o.volumetric_weight_g) WHERE o.id=$1 AND o.seller_id=$2 AND o.state='ready_to_ship' AND cp.code=$3 AND cs.code=$4 AND (o.payment_mode='prepaid' OR (sca.cod_enabled=true AND cp.supports_cod)) AND NOT EXISTS (SELECT 1 FROM seller_pincode_blocks sb WHERE sb.seller_id=o.seller_id AND (sb.service_id IS NULL OR sb.service_id=cs.id) AND sb.pincode=c.pincode) AND NOT EXISTS (SELECT 1 FROM platform_pincode_blocks pb WHERE pb.pincode=c.pincode) AND NOT EXISTS (SELECT 1 FROM courier_pincode_rules blocked WHERE blocked.service_id=cs.id AND blocked.rule_type='blocked' AND c.pincode LIKE blocked.destination_prefix || '%') AND (NOT EXISTS (SELECT 1 FROM courier_pincode_rules allowed WHERE allowed.service_id=cs.id AND allowed.rule_type='allowed') OR EXISTS (SELECT 1 FROM courier_pincode_rules allowed WHERE allowed.service_id=cs.id AND allowed.rule_type='allowed' AND c.pincode LIKE allowed.destination_prefix || '%')) ORDER BY (rcr.zone_code=$5) DESC, rcr.min_weight_g DESC LIMIT 1`, [input.orderId, p.sellerId, input.providerCode, input.serviceCode, zone]);
     const selection = rate.rows[0]; if (!selection) throw Object.assign(new Error(await whyNotBookable(client, p.sellerId, input, zone)), { statusCode: 422 });
-    const pinLane = (await client.query<{ is_oda: boolean; cod_available: boolean; serves_oda: boolean; zone: string | null; city: string | null; state: string | null; is_active: boolean | null; typical_delivery_days: number | null; max_delivery_days: number | null }>(`SELECT p.is_oda, p.cod_available, cs.serves_oda, p.zone, p.city, p.state, p.is_active, cs.typical_delivery_days, cs.max_delivery_days FROM courier_services cs LEFT JOIN pincodes p ON p.pincode=$1 WHERE cs.id=$2`, [selection.destination_pincode, selection.service_id])).rows[0];
-    const promisedDays = 1 + deliveryWindow({ typical: pinLane?.typical_delivery_days ?? null, max: pinLane?.max_delivery_days ?? null }, pinLane?.zone ? { pincode: selection.destination_pincode, city: pinLane.city ?? '', state: pinLane.state ?? '', zone: pinLane.zone as PincodeInfo['zone'], cod_available: pinLane.cod_available, is_oda: pinLane.is_oda, is_active: pinLane.is_active ?? true } : null, null).maxDays;
+    const pinLane = (await client.query<{ pickup_city: string | null; pickup_state: string | null; is_oda: boolean; cod_available: boolean; serves_oda: boolean; zone: string | null; city: string | null; state: string | null; is_active: boolean | null; typical_delivery_days: number | null; max_delivery_days: number | null }>(`SELECT orig.city AS pickup_city, orig.state AS pickup_state, p.is_oda, p.cod_available, cs.serves_oda, p.zone, p.city, p.state, p.is_active, cs.typical_delivery_days, cs.max_delivery_days FROM courier_services cs LEFT JOIN pincodes p ON p.pincode=$1 LEFT JOIN pincodes orig ON orig.pincode=$3 WHERE cs.id=$2`, [selection.destination_pincode, selection.service_id, order.pickupPincode])).rows[0];
+    const promisedDays = 1 + deliveryWindow({ laneDays: lane?.transit_days, typical: pinLane?.typical_delivery_days ?? null, max: pinLane?.max_delivery_days ?? null }, pinLane?.zone ? { pincode: selection.destination_pincode, city: pinLane.city ?? '', state: pinLane.state ?? '', zone: pinLane.zone as PincodeInfo['zone'], cod_available: pinLane.cod_available, is_oda: pinLane.is_oda, is_active: pinLane.is_active ?? true } : null, pinLane?.pickup_city && pinLane.pickup_state ? { city: pinLane.pickup_city, state: pinLane.pickup_state } : null).maxDays;
     if (pinLane?.is_active === false) throw Object.assign(new Error('This pincode is currently suspended. No courier delivers there right now.'), { statusCode: 422 }); // the same rule as the quote
     if (pinLane?.is_oda && !pinLane.serves_oda) throw Object.assign(new Error('This courier does not deliver to this pincode (out of delivery area). Choose another courier.'), { statusCode: 422 });
     if (selection.payment_mode === 'cod' && pinLane && pinLane.cod_available === false) throw Object.assign(new Error('Cash on delivery is not available at this pincode. Switch the order to prepaid or choose another courier.'), { statusCode: 422 });
     const price = calculateRate(selection, selection.total_weight_g || 1, selection.payment_mode === 'cod', selection.cod_amount_paise || 0);
     // A quick look at the wallet before the (slow) courier call; it is checked again under the wallet lock once the courier has answered.
     const short = await fundsShort(client, p.sellerId, price.totalWithGstPaise);
-    if (short) throw noFunds(short);
+    if (short) throw Object.assign(noFunds(short), { beforeCourier: true });
     const details = await loadBookingDetails(client, p.sellerId, input.orderId, selection.service_id);
     return { replay: false, ctx: { input, key, zone, selection, price, details, promisedDays } };
 }
@@ -174,10 +187,10 @@ export async function recordBooking(p: ReturnType<typeof principal>, requestId: 
 }
 
 /** One booking with no connection held during the courier call, so many run at once. Safe to retry: the key makes it idempotent and one order has one open attempt. */
-async function bookDetachedInner(p: ReturnType<typeof principal>, requestId: string, input: z.infer<typeof bookingInput>, key: string, resolveOpen = true): Promise<{ shipment: Record<string, unknown>; replay: boolean }> {
+async function bookDetachedInner(p: ReturnType<typeof principal>, requestId: string, input: z.infer<typeof bookingInput>, key: string, manual: boolean, resolveOpen = true): Promise<{ shipment: Record<string, unknown>; replay: boolean }> {
   const t0 = Date.now();
   const prep = await withSellerTransaction(p.sellerId, async (client) => {
-    const ready = await prepareBooking(client, p, input, key);
+    const ready = await prepareBooking(client, p, input, key, manual);
     if (ready.replay) return ready;
     const begun = await beginAttempt(client, { sellerId: p.sellerId, userId: p.userId, orderId: input.orderId, aggregator: ready.ctx.selection.aggregator, providerCode: input.providerCode, serviceCode: input.serviceCode, key, context: ready.ctx });
     return { replay: false as const, ctx: ready.ctx, begun };
@@ -198,7 +211,7 @@ async function bookDetachedInner(p: ReturnType<typeof principal>, requestId: str
     const outcome = await resolveAttempt(begun.attempt).catch(() => 'open' as const);
     if (outcome === 'recorded') throw await alreadyBooked(p.sellerId, input.orderId);
     if (outcome === 'open') throw bookingUnconfirmed();
-    return bookDetachedInner(p, requestId, input, key, false); // released: the order is free
+    return bookDetachedInner(p, requestId, input, key, manual, false); // released: the order is free
   }
   if (begun.kind === 'resume') return recordBooking(p, requestId, begun.attempt.context as unknown as BookingContext, begun.attempt.id, attemptBooking(begun.attempt));
   let booking: CourierBookingResult;
@@ -230,11 +243,11 @@ export { READY_SQL, assertOrderReady, assertNoOpenBooking };
 /** The seller's courier priority list (Settings > Courier rules) as a ranking function: lower = tried first; unlisted couriers last. */
 export type CourierRank = (name: string, code: string) => number;
 /** bookDetachedInner plus: a booking refused for lack of money (empty wallet or debit limit used up) tells the seller once an hour in their notifications. */
-export async function bookDetached(p: ReturnType<typeof principal>, requestId: string, input: z.infer<typeof bookingInput>, key: string) {
-  try { return await bookDetachedInner(p, requestId, input, key); }
+export async function bookDetached(p: ReturnType<typeof principal>, requestId: string, input: z.infer<typeof bookingInput>, key: string, manual = false) {
+  try { return await bookDetachedInner(p, requestId, input, key, manual); }
   catch (e) {
     const code = (e as { code?: string }).code;
-    if (code === 'DEBIT_LIMIT_REACHED' || code === 'INSUFFICIENT_BALANCE') void notifyFunds(p.sellerId, (e as Error).message);
+    if (manual && (code === 'DEBIT_LIMIT_REACHED' || code === 'INSUFFICIENT_BALANCE')) void notifyFunds(p.sellerId, (e as Error).message);
     // Another request booked this very order a moment earlier (two tabs, a double click with a new key, the queue and a manual booking at once): the database allows
     // one shipment per order, so this attempt loses. Say exactly that, with the AWB, instead of the generic "this record already exists" (BOOK-002).
     if (code === '23505' && (e as { table?: string }).table === 'shipments') throw await alreadyBooked(p.sellerId, input.orderId); // whichever unique index fired first
@@ -273,7 +286,8 @@ export async function assignOneOrder(p: { userId: string; sellerId: string; role
       try { await assertOrderReady(client, p.sellerId, orderId); } catch (e) { return { ok: false as const, error: sellerSafeMessage((e as Error).message) }; }
       if (order.rows[0].state === 'new') await client.query(`UPDATE orders SET state = 'ready_to_ship', updated_at = now() WHERE id = $1`, [orderId]);
       const services = await client.query<{ pcode: string; pname: string; scode: string; agg: string | null }>(
-        `SELECT cp.code AS pcode, cp.name AS pname, cs.code AS scode, cp.aggregator AS agg FROM seller_courier_access sca JOIN courier_services cs ON cs.id = sca.service_id AND cs.is_active JOIN courier_providers cp ON cp.id = cs.provider_id AND cp.integration_state = 'live' AND (cp.aggregator IS NULL OR cs.external_service_id IS NOT NULL) WHERE sca.seller_id = $1 ORDER BY cp.name, cs.display_name`, [p.sellerId]);
+        `SELECT cp.code AS pcode, cp.name AS pname, cs.code AS scode, cp.aggregator AS agg FROM seller_courier_access sca JOIN courier_services cs ON cs.id = sca.service_id AND cs.is_active JOIN courier_providers cp ON cp.id = cs.provider_id AND cp.integration_state = 'live' AND (cp.aggregator IS NULL OR cs.external_service_id IS NOT NULL) WHERE sca.seller_id = $1 AND sca.state = 'enabled' AND ($2::boolean OR sca.auto_assign_eligible)
+         ORDER BY cp.name, cs.display_name`, [p.sellerId, !!providerCode]);
       const ordered = services.rows.filter((c) => !providerCode || (c.pcode === providerCode && (!serviceCode || c.scode === serviceCode))).sort((a, b) => rank(a.pname, a.pcode) - rank(b.pname, b.pcode));
       if (!ordered.length) return { ok: false as const, error: providerCode ? 'The courier you chose is not enabled for this account' : 'No courier is enabled for this account' };
       return { ok: true as const, ordered };
@@ -292,6 +306,7 @@ export async function assignOneOrder(p: { userId: string; sellerId: string; role
     const funded = planned.ordered.filter((c) => !(c.agg && pausedAggs.has(c.agg)));
     const toTry = funded.length ? funded : planned.ordered;
     let skippedForBalance = funded.length < planned.ordered.length;
+    let fundsError = '';
     for (const c of toTry) {
       try {
         const booked = await bookDetached(p, requestId, { orderId, providerCode: c.pcode, serviceCode: c.scode }, `auto-assign:${orderId}:${c.pcode}:${c.scode}`);
@@ -303,6 +318,8 @@ export async function assignOneOrder(p: { userId: string; sellerId: string; role
         const status = (e as { statusCode?: number }).statusCode;
         lastError = sellerSafeMessage((e as Error).message || lastError);
         const lane = laneRefusalOf(e); if (lane) refusals.push({ lane, reason: lastError });
+        // A cheaper service later in the priority list may still fit the wallet.
+        if (status === 402 && (e as { beforeCourier?: boolean }).beforeCourier) { fundsError = lastError; continue; }
         if (status === 402 || status === 403) return { ok: false, error: lastError, ms: Date.now() - started }; // wallet short / account suspended: no point trying other couriers
         if ((e as { code?: string }).code === 'WAREHOUSE_INACTIVE') return { ok: false, error: lastError, ms: Date.now() - started }; // the same for every courier
         // The outcome with this courier is not known yet (lost answer, or an earlier attempt still being checked): never try another courier for this order now.
@@ -312,6 +329,7 @@ export async function assignOneOrder(p: { userId: string; sellerId: string; role
         if (!said.has(lastError.replace(c.pname, ''))) said.set(lastError.replace(c.pname, ''), lastError.startsWith(c.pname) ? lastError : `${c.pname}: ${lastError}`);
       }
     }
+    if (fundsError) return { ok: false, error: fundsError, ms: Date.now() - started };
     if (skippedForBalance && (lastError === 'No serviceable courier for this order' || lastError === BOOKING_PAUSED)) return { ok: false, error: BOOKING_PAUSED, ms: Date.now() - started };
     // Every courier refused for one and the same reason: say it once. Otherwise say the first two, so the seller knows it is not one problem.
     const combined = said.size > 1 ? [...said.values()].slice(0, 2).join(' ') + (said.size > 2 ? ` (+${said.size - 2} more couriers)` : '') : toTry.length > 1 && /^(?!No |This |The )/.test(lastError) ? `None of your ${toTry.length} couriers could take it, for example: ${lastError}` : lastError;
@@ -482,11 +500,12 @@ export async function shipmentRoutes(app: FastifyInstance) {
   app.post('/v1/shipments/book', { preHandler: [requireSeller, requireOnboarded('ship')] }, async (request, reply) => {
     const input = bookingInput.parse(request.body); const p = principal(request); const key = request.headers['idempotency-key'];
     if (typeof key !== 'string' || key.length < 16 || key.length > 200) throw Object.assign(new Error('A 16-200 character Idempotency-Key header is required'), { statusCode: 400 });
-    const result = await bookDetached(p, request.id, input, key).catch(async (e) => {
+    const result = await bookDetached(p, request.id, input, key, true).catch(async (e) => {
       const lane = laneRefusalOf(e); if (lane) await rememberLaneRefusals([{ lane, reason: (e as Error).message }]);
       throw e;
     });
-    if (!result.replay) await pushTrackingForShipment(p.sellerId, result.shipment.order_id as string, result.shipment.awb as string);
+    if (!result.replay) void pushTrackingForShipment(p.sellerId, result.shipment.order_id as string, result.shipment.awb as string)
+      .catch((e) => console.error('Storefront tracking push failed', (e as Error).message));
     return reply.code(result.replay ? 200 : 201).send({ ...result, shipment: publicShipment(result.shipment) });
   });
   // Courier allocation by the seller's priority list (Settings > Courier rules: priority 1, 2, 3 ...). For each order the first courier

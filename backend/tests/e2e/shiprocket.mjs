@@ -124,6 +124,10 @@ let pb = await until(pausedBatch, (x) => x.paused === 8, 20000);
 T('Empty Shiprocket wallet: all 8 orders are PAUSED, none failed, nothing charged for them', pb && pb.paused === 8 && pb.failed === 0 && pb.assigned === 0 && !pb.finished_at, JSON.stringify(pb && { paused: pb.paused, failed: pb.failed, assigned: pb.assigned }));
 const sum = (await call('GET', '/v1/shipments/summary')).j;
 T('Track is told booking is paused (the balance is never sent)', sum.bookingPaused === true && !JSON.stringify(sum).includes('250'), JSON.stringify({ bookingPaused: sum.bookingPaused }));
+const repeated = await call('POST', '/v1/shipments/assign-batch', { orderIds: orders });
+T('Repeated assignment reports the existing queue', repeated.j.alreadyQueued === 8 && !repeated.j.id, JSON.stringify(repeated.j));
+const overlap = await call('POST','/v1/shipments/book',{orderId:orders[0],providerCode:code,serviceCode:code+'-surface'},{'idempotency-key':'manual-overlap-'+stamp});
+T('Manual booking cannot compete with a queued assignment', overlap.s === 409 && overlap.j.code === 'ASSIGNMENT_IN_PROGRESS', JSON.stringify(overlap.j));
 const wPaused = await wallet(); fake.mode.nobalance = false; fake.mode.balance = 9000;
 pb = await until(pausedBatch, (x) => !!x.finished_at, 60000);
 T('After the top-up all 8 are booked automatically', pb && pb.assigned === 8 && pb.failed === 0, JSON.stringify(pb && { assigned: pb.assigned, failed: pb.failed, paused: pb.paused }));
@@ -265,7 +269,8 @@ const charges = (await call('GET', '/v1/billing/shipping-charges?pageSize=1000')
 const paid = Number((await db.query(`SELECT COALESCE(SUM(CASE WHEN entry_type = 'debit' THEN amount_paise ELSE -amount_paise END),0)::bigint v FROM wallet_entries WHERE seller_id = $1 AND reference_type IN ('shipment','shipment_cancel','weight_dispute')`, [sellerId])).rows[0].v);
 const oldRow = charges.items.find((r) => r.awb === old.awb);
 T('Shipping charges: a pre-GST parcel shows no GST, the others do', oldRow.gst_paise === null && charges.items.some((r) => Number(r.gst_paise) > 0), JSON.stringify(oldRow));
-T('Shipping charges total = exactly what the wallet paid', charges.totalChargesPaise === paid && charges.items.reduce((n, r) => n + Number(r.total_paise) + Number(r.gst_paise || 0), 0) === paid, JSON.stringify([charges.totalChargesPaise, paid]));
+const paidWithReturns = paid + Number((await db.query("SELECT COALESCE(sum(CASE WHEN entry_type='debit' THEN amount_paise ELSE -amount_paise END),0) v FROM wallet_entries WHERE seller_id=$1 AND reference_type IN ('shipment_rto','shipment_rto_cod')",[sellerId])).rows[0].v);
+T('Shipping charges total includes returns and matches the wallet', charges.totalChargesPaise === paidWithReturns && charges.items.reduce((n, r) => n + Number(r.total_paise) + Number(r.gst_paise || 0), 0) === paidWithReturns, JSON.stringify([charges.totalChargesPaise, paidWithReturns]));
 const dash = (await call('GET', '/v1/analytics/dashboard?days=29')).j;
 T('Dashboard shipping spend = exactly what the wallet paid', dash.metrics.shippingSpendPaise === paid, JSON.stringify([dash.metrics.shippingSpendPaise, paid]));
 
@@ -332,6 +337,75 @@ const ledger = (await db.query('SELECT reference_type, entry_type, amount_paise:
 T('RTO on a COD parcel: return freight + 18% debited, COD charges + 18% reversed, each once', wR - (await wallet()) === g18(leg) - g18(codShip.p.codFeePaise) && ledger.filter((x) => x.reference_type === 'shipment_rto_cod').length === 1, JSON.stringify({ leg, cod: codShip.p.codFeePaise, paid: wR - (await wallet()), ledger }));
 const total = ledger.reduce((n, x) => n + (x.entry_type === 'debit' ? x.a : -x.a), 0);
 T('...so the parcel cost in all = (forward + additional + RTO freight) + 18%, no COD charge', total === g18(codShip.p.transportPaise) + g18(leg) || Math.abs(total - Math.round((codShip.p.transportPaise + leg) * 1.18)) <= 1, JSON.stringify({ total, p: codShip.p }));
+const [laneOrder] = await makeOrders(1);
+const laneQuery = { orderId: laneOrder };
+const savedQuote = await call('POST', '/v1/shipping/quotes', laneQuery);
+T('The saved order alone gives bookable rates', savedQuote.s === 200 && savedQuote.j.chargeableWeightG === 300 && savedQuote.j.quotes.some(q => q.service.code === svcCode), JSON.stringify(savedQuote.j));
+const laneId = (await db.query("INSERT INTO courier_service_lanes (courier_provider_id, origin_pincode, destination_pincode, zone, is_serviceable) VALUES ($1,'400001','400002','national',false) RETURNING id", [provider])).rows[0].id;
+const denied = await call('POST', '/v1/shipping/quotes', laneQuery);
+T('A disabled lane disappears from quotes', denied.j.unavailable?.some(q => q.service.code === svcCode) && !denied.j.quotes.some(q => q.service.code === svcCode));
+const pinned = { orderIds: [laneOrder], providerCode: code, serviceCode: svcCode };
+const deniedBatch = await until((await call('POST','/v1/shipments/assign-batch', pinned)).j.id, x => !!x.finished_at);
+const readyRows = await call('GET','/v1/shipments/list?tab=ready');
+const attempt = readyRows.j.items?.find(x => x.id === laneOrder)?.assignment;
+T('Track keeps the reason for an unbookable order after reload', deniedBatch.failed === 1 && attempt?.state === 'failed' && !!attempt.reason, JSON.stringify({deniedBatch,attempt}));
+await db.query('UPDATE courier_service_lanes SET is_serviceable = true, transit_days = 3 WHERE id=$1',[laneId]);
+const retryQuote = (await call('POST','/v1/shipping/quotes',laneQuery)).j.quotes.find(q => q.service.code === svcCode);
+T('Reopening the lane restores its rate and delivery estimate', retryQuote?.laneZone === 'national' && retryQuote?.tat.maxDays === 3, JSON.stringify(retryQuote));
+const readyAgain = await call('PATCH', '/v1/orders/' + laneOrder + '/state', { state: 'ready_to_ship' });
+// The upstream pickup disappeared while the seller still has a cached registration.
+fake.pickups.clear();
+const bookedBeforeRecovery = fake.stats.shipmentsBooked;
+const retryBooking = await call('POST','/v1/shipments/book',{orderId:laneOrder,providerCode:code,serviceCode:svcCode},{'idempotency-key':'retry-lane-' + stamp});
+T('A retry books the same order with one AWB at the quoted price', readyAgain.s === 200 && retryBooking.s === 201 && !!retryBooking.j.shipment?.awb && Number(retryBooking.j.shipment.shipping_charge_paise) === Math.round(retryQuote.price.total*100), JSON.stringify([readyAgain.s,retryBooking.s,retryBooking.j]));
+T('Missing cached pickup is registered again and the retry makes just one shipment', fake.pickups.size === 1 && fake.stats.shipmentsBooked === bookedBeforeRecovery + 1);
+await db.query('DELETE FROM courier_service_lanes WHERE id=$1',[laneId]);
+// Returns and billing must reconcile to the signed wallet entries, including free returns.
+const billed = (await call('GET', '/v1/billing/shipping-charges?q=' + codShip.awb)).j;
+const rtoLine = billed.items[0];
+T('The returned COD row includes both the return and COD credit', Number(rtoLine?.cod_reversed_paise) === 3000 && Number(rtoLine?.rto_paise) === leg && billed.totalChargesPaise === total, JSON.stringify(rtoLine));
+await db.query('UPDATE rate_card_rates SET rto_base_price_paise=0, rto_additional_price_paise=0 WHERE rate_card_id=$1 AND service_id=$2',[actCard,svc]);
+const freeOrders = await makeOrders(2, true);
+for (const [i,id] of freeOrders.entries()) {
+  const result = await until((await call('POST','/v1/shipments/assign-batch',{...pinned, orderIds:[id]})).j.id,x=>!!x.finished_at);
+  const awb = result.results[0]?.awb;
+  const ship = await shipRow(awb);
+  if (i === 1) {
+    await db.query('ALTER TABLE wallet_entries DISABLE TRIGGER USER');
+    try { await db.query("UPDATE wallet_entries SET amount_paise=amount_paise-gst_paise, gst_paise=NULL WHERE reference_type='shipment' AND reference_id=$1",[ship.id]); }
+    finally { await db.query('ALTER TABLE wallet_entries ENABLE TRIGGER USER'); }
+  }
+  const before = await wallet();
+  await hook({...rtoScan,awb}); await hook({...rtoScan,awb});
+  const credit = (await wallet()) - before;
+  T('Zero return freight credits COD exactly once ' + (i ? 'without legacy GST' : 'with GST'), credit === (i ? 3000 : 3540), JSON.stringify({credit,awb}));
+}
+const rtoStats = (await call('GET','/v1/rto/stats')).j;
+const netRto = (await db.query(`SELECT sum(CASE WHEN w.entry_type='debit' THEN w.amount_paise ELSE -w.amount_paise END)::bigint AS net
+  FROM wallet_entries w JOIN shipments s ON w.reference_id=s.id::text AND s.seller_id=w.seller_id
+  WHERE s.seller_id=$1 AND s.state IN ('rto','rto_in_transit') AND w.reference_type IN ('shipment','shipment_rto_cod','shipment_rto')`, [sellerId])).rows[0];
+T('RTO dashboard agrees with the signed wallet total', rtoStats.freightOnRtoPaise === Number(netRto.net),JSON.stringify([rtoStats,netRto]));
+// Simulate a pre-existing invoice mid-month with uncovered shipments on either side.
+const priorMonth = (await db.query("SELECT to_char(date_trunc('month',now()) - interval '2 months','YYYY-MM') m")).rows[0].m;
+await db.query("UPDATE shipments SET booked_at=($1::date + time '12:00') AT TIME ZONE 'Asia/Kolkata' WHERE order_id=$2",[priorMonth+'-15',laneOrder]);
+for (const [i,id] of freeOrders.entries()) await db.query("UPDATE shipments SET booked_at=($1::date + time '12:00') AT TIME ZONE 'Asia/Kolkata' WHERE order_id=$2",[priorMonth+(i ? '-25' : '-05'),id]);
+const manual = await adm.c('POST','/v1/admin/invoices/generate',{sellerId,periodStart:priorMonth+'-15',periodEnd:priorMonth+'-15'});
+const gaps = await adm.c('POST','/v1/admin/invoices/generate-month',{month:priorMonth});
+const againGaps = await adm.c('POST','/v1/admin/invoices/generate-month',{month:priorMonth});
+T('A partial invoice leaves two billable gaps and a repeat generates nothing',manual.s===201 && gaps.j.created===2 && againGaps.j.created===0 && !againGaps.j.failed.length,JSON.stringify([manual.j,gaps.j,againGaps.j]));
+// Day filters are inclusive in India and each shipment belongs to one historical zone.
+const istToday = day(0);
+const perfRange = '?from=' + istToday + '&to=' + istToday;
+const perf = (await adm.c('GET','/v1/admin/couriers/performance/all'+perfRange)).j;
+const zoneReport = (await adm.c('GET','/v1/admin/couriers/'+provider+'/performance/zones'+perfRange)).j;
+const trendReport = (await adm.c('GET','/v1/admin/couriers/'+provider+'/performance/timeseries'+perfRange)).j;
+const countNow = (await db.query("SELECT count(*)::int n FROM shipments WHERE provider_id=$1 AND (created_at AT TIME ZONE 'Asia/Kolkata')::date=$2",[provider,istToday])).rows[0].n;
+const perfRow = perf.couriers?.find(c=>c.courierId === provider);
+T('Courier comparison includes the full IST day and returns numeric rates',countNow>0 && perfRow?.totalShipments===countNow && typeof perfRow?.deliveryRate==='number', JSON.stringify(perfRow));
+T('Zone totals and daily trends count each parcel once',zoneReport.zones?.some(z=>z.zone==='national') && zoneReport.zones.reduce((n,z)=>n+z.totalShipments,0)===countNow && trendReport.data?.[0]?.totalShipments===countNow, JSON.stringify([zoneReport,trendReport]));
+const otherStore = await call('POST','/v1/channels',{provider:'woocommerce',displayName:'Sample store'});
+const syncOther = await call('POST','/v1/channels/'+otherStore.j.id+'/sync',{});
+T('Unsupported imports cannot queue a fake success',otherStore.s===201 && syncOther.s===422,JSON.stringify(syncOther.j));
 console.log(out.join('\n'));
 console.log(`\n${out.filter((x) => x.startsWith('PASS')).length}/${out.length} passed`);
 await db.end(); fake.close(); process.exit(0);

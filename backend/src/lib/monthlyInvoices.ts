@@ -31,15 +31,19 @@ export async function createInvoice(client: PoolClient, input: { sellerId: strin
   if (shipmentCount === 0) throw Object.assign(new Error('No billable shipments in this period'), { statusCode: 422 });
   const gstPaise = (subtotalPaise * BigInt(GST_BPS)) / 10_000n;
   const totalPaise = subtotalPaise + gstPaise;
-  // Sequence increment and invoice insert share this transaction: a failed insert rolls the increment back, so the series never has a gap.
-  // The first call for a seller inserts the row at its default (1); every later call increments and returns the new value.
+  // Invoice numbers are unique across sellers. Serialize allocation in this
+  // financial year, retaining each seller's existing sequence as a lower bound.
+  const prefix = `NX/${financialYearLabel(input.periodStart)}/`;
+  await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))', [prefix]);
   const seq = await client.query<{ next_number: number }>(
-    `INSERT INTO invoice_sequences (seller_id) VALUES ($1)
-     ON CONFLICT (seller_id) DO UPDATE SET next_number = invoice_sequences.next_number + 1
+    `INSERT INTO invoice_sequences (seller_id, next_number)
+     SELECT $1, COALESCE(MAX(substring(invoice_number FROM '[0-9]+$')::int),0)+1
+       FROM invoices WHERE invoice_number LIKE $2
+     ON CONFLICT (seller_id) DO UPDATE SET next_number = GREATEST(invoice_sequences.next_number + 1, EXCLUDED.next_number)
      RETURNING next_number`,
-    [input.sellerId],
+    [input.sellerId, prefix + '%'],
   );
-  const invoiceNumber = `NX/${financialYearLabel(input.periodStart)}/${String(seq.rows[0].next_number).padStart(6, '0')}`;
+  const invoiceNumber = prefix + String(seq.rows[0].next_number).padStart(6, '0');
   const result = await client.query(
     `INSERT INTO invoices (seller_id, invoice_number, period_start, period_end, subtotal_paise, gst_paise, total_paise, shipment_count, status)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'draft') RETURNING *`,
@@ -62,18 +66,27 @@ export function previousMonth(now = new Date()): { start: string; end: string } 
 }
 
 /**
- * Monthly invoices: one per seller that shipped in the month, created on the 1st of the next month (the worker runs this every hour, so it is
- * idempotent: a seller who already has an invoice touching that month is skipped). Each seller in its own transaction.
+ * For each uncovered shipping day, find the nearest invoice on either side.
+ * Days in the same gap share one draft. Never alter a previous invoice.
  */
 export async function generateMonthlyInvoices(period = previousMonth(), actorUserId: string | null = null, requestId = 'monthly-invoices') {
-  const sellers = (await db.query<{ seller_id: string }>(
-    `SELECT DISTINCT s.seller_id FROM shipments s
-      WHERE s.state <> 'cancelled' AND ${bookedDaySql('s.booked_at')} BETWEEN $1 AND $2
-        AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.seller_id = s.seller_id AND i.status <> 'void' AND i.period_start <= $2::date AND i.period_end >= $1::date)`,
+  const gaps = (await db.query<{ seller_id: string; ps: string; pe: string }>(
+    `WITH days AS (
+       SELECT DISTINCT s.seller_id, ${bookedDaySql('s.booked_at')} AS booked
+       FROM shipments s WHERE s.state <> 'cancelled' AND ${bookedDaySql('s.booked_at')} BETWEEN $1::date AND $2::date
+     )
+     SELECT DISTINCT d.seller_id,
+       COALESCE(MAX(i.period_end + 1) FILTER (WHERE i.period_end < d.booked), $1::date)::text AS ps,
+       COALESCE(MIN(i.period_start - 1) FILTER (WHERE i.period_start > d.booked), $2::date)::text AS pe
+     FROM days d LEFT JOIN invoices i ON i.seller_id=d.seller_id AND i.status<>'void'
+       AND i.period_start <= $2::date AND i.period_end >= $1::date
+     GROUP BY d.seller_id, d.booked
+     HAVING count(*) FILTER (WHERE d.booked BETWEEN i.period_start AND i.period_end) = 0
+     ORDER BY d.seller_id, ps`,
     [period.start, period.end])).rows;
   let created = 0; const failed: { sellerId: string; error: string }[] = [];
-  for (const { seller_id: sellerId } of sellers) {
-    try { await withTransaction((client) => createInvoice(client, { sellerId, periodStart: period.start, periodEnd: period.end, actorUserId, requestId })); created += 1; }
+  for (const { seller_id: sellerId, ps: periodStart, pe: periodEnd } of gaps) {
+    try { await withTransaction((client) => createInvoice(client, { sellerId, periodStart, periodEnd, actorUserId, requestId })); created += 1; }
     catch (e) { const code = (e as { statusCode?: number }).statusCode; if (code !== 409 && code !== 422) failed.push({ sellerId, error: (e as Error).message }); }
   }
   return { period, created, failed };

@@ -1,4 +1,5 @@
 'use client';
+import FitTable from './FitTable';
 
 import { useEffect, useMemo, useState } from 'react';
 import { apiFetch } from '@/lib/api';
@@ -91,7 +92,7 @@ export default function LiveRateCard({ mobile, embedded = false }) {
       {services.length > 0 && (
         <section style={{ ...CARD, overflow: 'hidden' }}>
           <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', minWidth: 1120, borderCollapse: 'collapse' }}>
+            <FitTable style={{ width: '100%', minWidth: 1120, borderCollapse: 'collapse' }}>
               <thead>
                 <tr>
                   <th style={{ ...HEAD, textAlign: 'left', borderLeft: 0, minWidth: 190 }}>Couriers</th>
@@ -122,7 +123,7 @@ export default function LiveRateCard({ mobile, embedded = false }) {
                   );
                 })}
               </tbody>
-            </table>
+            </FitTable>
           </div>
         </section>
       )}

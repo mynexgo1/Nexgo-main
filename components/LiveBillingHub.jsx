@@ -1,4 +1,5 @@
 'use client';
+import FitTable from './FitTable';
 
 import { useEffect, useMemo, useState } from 'react';
 import { apiFetch } from '@/lib/api';
@@ -91,10 +92,10 @@ function CodTab() {
           <div style={{ ...CARD, padding: 14, marginBottom: 12 }}>
             <b style={{ fontSize: 13.5, color: T.TEXT }}>Delivered COD waiting for its payout day</b>
             <div style={{ fontSize: 12.5, color: T.TEXT_SECONDARY, margin: '2px 0 8px' }}>Each parcel is paid on its delivery date + {d.summary?.remittanceDays ?? 2} days. It then moves into a remittance below.</div>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+            <FitTable style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
               <thead><tr style={{ textAlign: 'left', color: T.TEXT_SECONDARY }}><th style={{ padding: '4px 0' }}>Payout day</th><th>Parcels</th><th style={{ textAlign: 'right' }}>Amount</th></tr></thead>
               <tbody>{d.upcoming.map((u) => <tr key={u.due_date} style={{ borderTop: `1px solid ${T.DIVIDER}` }}><td style={{ padding: '6px 0' }}>{new Date(u.due_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}{u.due_date.slice(0, 10) <= new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) ? ' · due now' : ''}</td><td>{u.shipments}</td><td style={{ textAlign: 'right', fontWeight: 650 }}>{inr(u.amount_paise).replace('.00', '')}</td></tr>)}</tbody>
-            </table>
+            </FitTable>
           </div>
         )}
         </>
@@ -133,14 +134,14 @@ function ChargesTab() {
         { h: 'Shipment created', cell: (r) => dateTime(r.booked_at) }, { h: 'Courier', cell: (r) => <span><b>{r.courier_name}</b><small style={{ display: 'block', color: T.TEXT_MUTED }}>{r.service_name}</small></span> },
         { h: 'AWB number', cell: (r) => <span style={{ fontFamily: T.MONO, color: BLUE }}>{r.awb}</span> }, { h: 'Status', cell: (r) => <Pill color={SHIP_STATUS_COLOR(r.state)}>{titleCase(r.state)}</Pill> },
         { h: 'Freight charges (₹)', cell: (r) => inr(r.freight_paise) }, { h: 'COD charges (₹)', cell: (r) => money(r.cod_fee_paise) }, { h: 'Entered wgt (kg)', cell: (r) => kg(r.entered_weight_g).replace(' kg', '') },
-        { h: 'Applied wgt (kg)', cell: (r) => kg(r.applied_weight_g).replace(' kg', '') }, { h: 'Extra wgt charges (₹)', cell: (r) => money(r.extra_weight_paise) }, { h: 'RTO charges', cell: () => dash },
+        { h: 'Applied wgt (kg)', cell: (r) => kg(r.applied_weight_g).replace(' kg', '') }, { h: 'Extra wgt charges (₹)', cell: (r) => money(r.extra_weight_paise) }, { h: 'RTO charges (₹)', cell: (r) => money(r.rto_paise) },
         { h: 'COD charge reversed', cell: (r) => money(r.cod_reversed_paise) }, { h: 'Total excl. GST (₹)', cell: (r) => inr(r.total_paise) }, { h: 'GST 18% (₹)', cell: (r) => (r.gst_paise != null ? inr(r.gst_paise) : notCharged) }, { h: 'Total incl. GST (₹)', cell: (r) => <b>{inr(Number(r.total_paise) + Number(r.gst_paise || 0))}</b> },
         { h: 'Action', cell: (r) => <Btn small onClick={() => { if (r.awb) setTrackFocus(r.awb); nav('shipments'); }}>View</Btn> },
       ]}
       exportColumns={[
         { h: 'Shipment created', value: (r) => r.booked_at?.slice(0, 19).replace('T', ' ') }, { h: 'Courier', value: (r) => r.courier_name }, { h: 'Service', value: (r) => r.service_name }, { h: 'AWB', value: (r) => r.awb }, { h: 'Status', value: (r) => r.state },
         { h: 'Freight INR', value: (r) => r.freight_paise / 100 }, { h: 'COD charges INR', value: (r) => r.cod_fee_paise / 100 }, { h: 'Entered weight kg', value: (r) => r.entered_weight_g / 1000 }, { h: 'Applied weight kg', value: (r) => r.applied_weight_g / 1000 },
-        { h: 'Extra weight charges INR', value: (r) => r.extra_weight_paise / 100 }, { h: 'COD charge reversed INR', value: (r) => r.cod_reversed_paise / 100 }, { h: 'Total excl. GST INR', value: (r) => r.total_paise / 100 }, { h: 'GST 18% INR', value: (r) => Number(r.gst_paise || 0) / 100 }, { h: 'Total incl. GST INR', value: (r) => (Number(r.total_paise) + Number(r.gst_paise || 0)) / 100 },
+        { h: 'Extra weight charges INR', value: (r) => r.extra_weight_paise / 100 }, { h: 'RTO charges INR', value: (r) => r.rto_paise / 100 }, { h: 'COD charge reversed INR', value: (r) => r.cod_reversed_paise / 100 }, { h: 'Total excl. GST INR', value: (r) => r.total_paise / 100 }, { h: 'GST 18% INR', value: (r) => Number(r.gst_paise || 0) / 100 }, { h: 'Total incl. GST INR', value: (r) => (Number(r.total_paise) + Number(r.gst_paise || 0)) / 100 },
       ]}
     >
       {(d) => d.totalChargesPaise !== undefined && <div style={{ margin: '0 0 12px', fontSize: 14, color: T.TEXT_SECONDARY }}>Total charged for this selection (incl. GST): <b style={{ color: T.TEXT, fontSize: 18 }}>{inr(d.totalChargesPaise)}</b></div>}

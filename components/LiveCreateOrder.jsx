@@ -1,9 +1,11 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
-import { apiFetch, ApiError, bookingErrorToast } from '@/lib/api';
+import { ADDRESS_ERROR, WEIGHT_ERROR, addressLines, decimal, dimensionsMm, grams, itemTotalG, kgToGrams } from '../backend/src/shared/orderValues.ts';
+
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { apiFetch, ApiError } from '@/lib/api';
 import { Spinner } from './Kit';
-import { priceParts } from '@/lib/priceParts';
+import CourierChooser from './CourierChooser';
 import { useAppState } from '@/lib/AppStateContext';
 import * as T from '@/lib/theme';
 
@@ -58,28 +60,29 @@ export default function LiveCreateOrder({ mobile, flow = 'forward', embedded = f
   const { nav, showToast } = useAppState();
   const isReverse = flow === 'reverse';
   const [setup, setSetup] = useState(null);
+  const [setupRetry, setSetupRetry] = useState(0);
   const [busy, setBusy] = useState(false);
   const [orderNumber, setOrderNumber] = useState(() => newOrderNumber(flow));
   const [warehouseId, setWarehouseId] = useState('');
   const [paymentMode, setPaymentMode] = useState('prepaid');
   const [customer, setCustomer] = useState({ fullName: '', companyName: '', phone: '', alternatePhone: '', email: '', address: '', address2: '', landmark: '', pincode: '', city: '', state: '' });
-  const [located, setLocated] = useState('');
+  const [pinRetry, setPinRetry] = useState(0);
   const [pinInfo, setPinInfo] = useState({ pin: '', info: null });
   const [items, setItems] = useState(() => [blankItem()]);
   const [charges, setCharges] = useState(EMPTY_CHARGES);
   const [pkg, setPkg] = useState({ weightKg: '', length: '', width: '', height: '' });
   // After "Create order": the order exists and the serviceable couriers are listed under the button to pick one and book.
   const [placed, setPlaced] = useState(null); // { id, orderNumber }
-  const [offer, setOffer] = useState({ loading: false, quotes: [], error: '' });
-  const [pick, setPick] = useState('');
-  const [refused, setRefused] = useState([]); // couriers that were offered but refused the parcel at booking: [{ name, reason }]
-  const [booking, setBooking] = useState(false);
+  const [choosing, setChoosing] = useState(false);
+  const saving = useRef(false);
 
   useEffect(() => {
-    Promise.all([apiFetch('/v1/warehouses'), apiFetch('/v1/products')])
+    let live = true;
+    Promise.all([apiFetch('/v1/warehouses'), apiFetch('/v1/products').catch(() => null)])
       .then(([w, p]) => {
+        if (!live) return;
         const active = (w.items || []).filter((x) => x.is_active !== false);
-        setSetup({ warehouses: active, products: p.items || [] });
+        setSetup({ warehouses: active, products: p?.items || [], catalogUnavailable: !p });
         setWarehouseId((active.find((x) => x.is_default) || active[0])?.id || '');
         // A courier picked in Rate calculator / Pincode serviceability arrives here pre-filled.
         try {
@@ -93,8 +96,9 @@ export default function LiveCreateOrder({ mobile, flow = 'forward', embedded = f
           }
         } catch { /* prefill is optional */ }
       })
-      .catch(() => setSetup({ warehouses: [], products: [] }));
-  }, []);
+      .catch(() => { if (live) setSetup({ error: true }); });
+    return () => { live = false; };
+  }, [setupRetry]);
 
   const warehouses = setup?.warehouses || [];
   const warehouse = warehouses.find((w) => w.id === warehouseId) || null;
@@ -103,11 +107,16 @@ export default function LiveCreateOrder({ mobile, flow = 'forward', embedded = f
   useEffect(() => {
     if (!/^\d{6}$/.test(customer.pincode)) return;
     const pin = customer.pincode;
+    let live = true;
     const timer = window.setTimeout(() => apiFetch(`/v1/locations/pincode/${pin}`)
-      .then((x) => { setCustomer((c) => (c.pincode === pin ? { ...c, city: x.city, state: x.state } : c)); setLocated(pin); setPinInfo({ pin, info: x }); })
-      .catch(() => setPinInfo({ pin, info: null })), 220);
-    return () => window.clearTimeout(timer);
-  }, [customer.pincode]);
+      .then((x) => {
+        if (!live) return;
+        setCustomer((c) => (c.pincode === pin ? { ...c, city: x.city, state: x.state } : c));
+        setPinInfo({ pin, info: x });
+      })
+      .catch((e) => { if (live) setPinInfo({ pin, info: null, failed: e.status !== 404 }); }), 220);
+    return () => { live = false; window.clearTimeout(timer); };
+  }, [customer.pincode, pinRetry]);
 
   // Money in integer paise, computed exactly as the API does (routes/operations.ts orderTotals).
   const totals = useMemo(() => {
@@ -120,15 +129,16 @@ export default function LiveCreateOrder({ mobile, flow = 'forward', embedded = f
     return { subtotal, taxRateBps, tax, ...lines, gross, total: gross - lines.discount };
   }, [items, charges, isReverse]);
 
-  const itemWeightG = items.reduce((sum, i) => sum + (Number(i.quantity) || 0) * (Number(i.weight) || 0), 0);
-  const deadWeightG = pkg.weightKg !== '' ? Math.round(Number(pkg.weightKg) * 1000) : itemWeightG;
-  const dims = [pkg.length, pkg.width, pkg.height].map((v) => Math.round((Number(v) || 0) * 10));
-  const hasDims = dims.every((d) => d > 0);
+  const units = items.map((i) => ({ quantity: Number(i.quantity), weightG: decimal(i.weight || 0) }));
+  const itemWeightG = itemTotalG(units);
+  const deadWeightG = (pkg.weightKg !== '' ? kgToGrams(pkg.weightKg) : itemWeightG) || 0;
+  const dims = dimensionsMm([pkg.length, pkg.width, pkg.height]);
+  const hasDims = dims.every(Number.isFinite);
   const volumetricG = hasDims ? Math.ceil((dims[0] * dims[1] * dims[2]) / VOLUMETRIC_DIVISOR) : 0;
   const chargeableG = Math.max(deadWeightG, volumetricG);
 
   const quoteMode = isReverse ? 'prepaid' : paymentMode;
-  const pinStatus = !/^\d{6}$/.test(customer.pincode) ? 'idle' : pinInfo.pin === customer.pincode ? (pinInfo.info ? 'found' : 'missing') : 'loading';
+  const pinStatus = !/^\d{6}$/.test(customer.pincode) ? 'idle' : pinInfo.pin === customer.pincode ? (pinInfo.info ? 'found' : pinInfo.failed ? 'error' : 'missing') : 'loading';
 
   const setCust = (k) => (e) => setCustomer({ ...customer, [k]: k === 'pincode' ? e.target.value.replace(/\D/g, '').slice(0, 6) : e.target.value });
   const setCharge = (k) => (e) => setCharges({ ...charges, [k]: e.target.value });
@@ -154,19 +164,25 @@ export default function LiveCreateOrder({ mobile, flow = 'forward', embedded = f
 
   const submit = async (e) => {
     e?.preventDefault();
+    if (saving.current || placed) return;
     if (!warehouse) return showToast('Select the pickup warehouse first.', 'error');
     // Checked before anything is saved or any courier is asked: wrong customer details are the most common cause of failed bookings.
     if (customer.fullName.trim().length < 2) return showToast('Enter the customer name.', 'error');
     if (!/^[6-9]\d{9}$/.test(customer.phone.trim())) return showToast('Enter a valid 10-digit mobile number (it starts with 6, 7, 8 or 9).', 'error');
-    if (customer.address.trim().length < 5) return showToast('Enter the full delivery address.', 'error');
+    if (customer.address.trim().length < 3) return showToast('Enter the full delivery address.', 'error');
+    const delivery = addressLines(customer.address, customer.address2);
+    if (!delivery) return showToast(ADDRESS_ERROR, 'error');
     if (!/^\d{6}$/.test(customer.pincode)) return showToast('Enter the 6-digit delivery pincode.', 'error');
     if (pinStatus === 'loading') return showToast('Checking the pincode. Try again in a moment.', 'error');
+    if (pinStatus === 'error') return showToast('Retry the pincode lookup before saving.', 'error');
     if (pinStatus === 'missing') return showToast(`Pincode ${customer.pincode} was not found. Check it before continuing.`, 'error');
     if (!customer.city.trim() || !customer.state.trim()) return showToast('City and state are missing. Check the pincode.', 'error');
     if (totals.discount > totals.gross) return showToast('Discount cannot exceed the order value.', 'error');
     if (quoteMode === 'cod' && totals.total <= 0) return showToast('COD orders need a value to collect.', 'error');
-    if (!hasDims) return showToast('Length, breadth and height are required.', 'error');
-    if (deadWeightG <= 0) return showToast('Enter the package weight.', 'error');
+    if (!hasDims) return showToast('Length, breadth and height must each be 1 to 500 cm.', 'error');
+    if (units.some((i) => !Number.isFinite(grams(i.weightG)))) return showToast('Enter a valid unit weight in grams.', 'error');
+    if (deadWeightG <= 0) return showToast(WEIGHT_ERROR, 'error');
+    saving.current = true;
     setBusy(true);
     try {
       const c = customer;
@@ -174,56 +190,26 @@ export default function LiveCreateOrder({ mobile, flow = 'forward', embedded = f
       const created = await apiFetch('/v1/orders', { method: 'POST', body: {
         warehouseId: warehouse.id, orderNumber: orderNumber.trim(), orderFlow: flow,
         paymentMode: quoteMode, codAmountPaise: quoteMode === 'cod' ? totals.total : 0,
-        customer: { fullName: c.fullName.trim(), companyName: opt(c.companyName), phone: c.phone.trim(), alternatePhone: opt(c.alternatePhone), email: opt(c.email), addressLine1: c.address.trim(), addressLine2: opt(c.address2), landmark: opt(c.landmark), city: c.city.trim(), state: c.state.trim(), pincode: c.pincode },
-        items: items.map((i) => ({ productId: i.productId || undefined, sku: i.sku.trim() || 'CUSTOM', name: i.name.trim(), hsnCode: opt(i.hsn), quantity: Number(i.quantity), unitPricePaise: toPaise(i.price), weightG: Math.round(Number(i.weight) || 0) })),
+        customer: { fullName: c.fullName.trim(), companyName: opt(c.companyName), phone: c.phone.trim(), alternatePhone: opt(c.alternatePhone), email: opt(c.email), ...delivery, landmark: opt(c.landmark), city: c.city.trim(), state: c.state.trim(), pincode: c.pincode },
+        items: items.map((i, index) => ({ productId: i.productId || undefined, sku: i.sku.trim() || 'CUSTOM', name: i.name.trim(), hsnCode: opt(i.hsn), quantity: Number(i.quantity), unitPricePaise: toPaise(i.price), weightG: grams(units[index].weightG) })),
         package: { weightG: deadWeightG, lengthMm: dims[0], widthMm: dims[1], heightMm: dims[2] },
         charges: isReverse ? {} : { shippingPaise: totals.shipping, giftWrapPaise: totals.giftWrap, transactionPaise: totals.transaction, otherPaise: totals.other, discountPaise: totals.discount, taxRateBps: totals.taxRateBps },
       } });
       if (isReverse) { showToast('Return pickup created. Book a courier from All orders.'); nav('orders'); return; }
-      setPlaced({ id: created.id, orderNumber: orderNumber.trim() });
-      showToast('Order created. Choose a courier below.');
-      setOffer({ loading: true, quotes: [], error: '' });
-      try {
-        const [res, rules] = await Promise.all([
-          apiFetch('/v1/shipping/quotes', { method: 'POST', body: { destinationPincode: customer.pincode.trim(), pickupPincode: warehouse.pincode, orderValue: Math.max(totals.total, 0) / 100, weightG: deadWeightG, paymentMode: quoteMode, lengthMm: dims[0], widthMm: dims[1], heightMm: dims[2] } }),
-          apiFetch('/v1/settings/courier-rules').then((x) => x.values || {}).catch(() => ({})),
-        ]);
-        const quotes = res.quotes || [];
-        // Pre-select by the seller's courier priority (Settings > Courier rules), else the cheapest.
-        const order = [1, 2, 3, 4, 5, 6].map((n) => String(rules[`priority${n}`] || '').toLowerCase().replace(/[^a-z]/g, '')).filter((x) => x && x !== 'notset');
-        const rank = (q) => { const k = q.provider.name.toLowerCase().replace(/[^a-z]/g, ''); const i = order.findIndex((o) => k.includes(o) || (o === 'xb' && k.includes('xpressbees'))); return i < 0 ? order.length : i; };
-        const best = [...quotes].sort((a, b) => rank(a) - rank(b) || a.price.total - b.price.total)[0];
-        setOffer({ loading: false, quotes, error: quotes.length ? '' : 'No courier is available for this pincode, weight and payment mode.' });
-        // Only pre-select when the seller has set a courier priority list; otherwise they choose (same rule as Track > Ready to ship > Book now).
-        setPick(best && order.length ? `${best.provider.code}:${best.service.code}` : '');
-      } catch (y) { setOffer({ loading: false, quotes: [], error: y instanceof ApiError ? y.message : 'Courier rates could not be loaded.' }); }
+      setPlaced({
+        id: created.id, order_number: orderNumber.trim(), customer_city: c.city, customer_pincode: c.pincode,
+        total_weight_g: deadWeightG, payment_mode: quoteMode, cod_amount_paise: totals.total, warehouse_name: warehouse.name,
+      });
+      setChoosing(true);
+      showToast('Order saved in Track. Choose a courier now or book it later.');
     } catch (x) {
       showToast(x instanceof ApiError ? x.message : 'Unable to create order', 'error');
     } finally {
+      saving.current = false;
       setBusy(false);
     }
   };
 
-  const bookCourier = async () => {
-    const q = offer.quotes.find((x) => `${x.provider.code}:${x.service.code}` === pick);
-    if (!q || !placed) return;
-    setBooking(true);
-    try {
-      await apiFetch(`/v1/orders/${placed.id}/state`, { method: 'PATCH', body: { state: 'ready_to_ship' } }).catch((e) => { if (!(e instanceof ApiError && e.status === 409)) throw e; }); // already ready (409) is fine; anything else is shown
-      await apiFetch('/v1/shipments/book', { method: 'POST', headers: { 'Idempotency-Key': `book-${placed.id}-${q.provider.code}-${q.service.code}` }, body: { orderId: placed.id, providerCode: q.provider.code, serviceCode: q.service.code } });
-      showToast(`Booked with ${q.provider.name}. Find it in Track.`);
-      nav('shipments');
-    } catch (x) {
-      const reason = x instanceof ApiError ? x.message : 'Booking failed';
-      bookingErrorToast(x instanceof ApiError ? x : new Error(reason), showToast);
-      // 422 = this courier cannot take this parcel (lane not served, COD not available...): take it off the list and keep the reason on screen.
-      if (x instanceof ApiError && x.status === 422) {
-        setOffer((o) => ({ ...o, quotes: o.quotes.filter((c) => `${c.provider.code}:${c.service.code}` !== pick) }));
-        setRefused((r) => [...r, { name: `${q.provider.name} ${q.service.name}`.trim(), reason }]);
-        setPick('');
-      }
-    } finally { setBooking(false); }
-  };
 
   const two = mobile ? '1fr' : '1fr 1fr';
   const three = mobile ? '1fr' : 'repeat(3, minmax(0,1fr))';
@@ -231,10 +217,15 @@ export default function LiveCreateOrder({ mobile, flow = 'forward', embedded = f
   const money = (value, onChange) => input(value, onChange, { type: 'number', min: 0, step: '0.01', inputMode: 'decimal', placeholder: '0.00' });
 
   return (
+    <>
+    {choosing && placed && <CourierChooser orders={[placed]} onClose={() => setChoosing(false)} onDone={() => { setChoosing(false); nav('shipments'); }} />}
     <form onSubmit={submit} style={{ padding: embedded ? 0 : mobile ? '14px 12px 42px' : '18px 28px 48px', display: 'grid', gridTemplateColumns: mobile ? '1fr' : 'minmax(0,1fr) 320px', gap: 16, alignItems: 'start' }}>
-      <div style={{ display: 'grid', gap: 14, minWidth: 0 }}>
+      <fieldset disabled={busy || !!placed} style={{ display: 'grid', gap: 14, minWidth: 0, padding: 0, margin: 0, border: 0 }}>
         <Section title={isReverse ? '1. Return to warehouse' : '1. Pickup warehouse'} hint="Courier rates and delivery times depend on where the parcel is picked up, so choose this first.">
-          {setup === null ? <span style={{ fontSize: 12.5, color: T.TEXT_MUTED }}>Loading warehouses…</span> : !warehouses.length ? (
+          {setup?.catalogUnavailable && <small role="status">The catalog could not load. You can enter products manually.</small>}
+          {setup === null ? <span style={{ fontSize: 12.5, color: T.TEXT_MUTED }}>Loading warehouses…</span> : setup.error ? (
+            <div role="alert">Could not load warehouses. <button type="button" onClick={() => { setSetup(null); setSetupRetry((n) => n + 1); }}>Retry</button></div>
+          ) : !warehouses.length ? (
             <button type="button" onClick={() => nav('warehouse')} style={{ ...FIELD, cursor: 'pointer', fontWeight: 700, maxWidth: 320 }}>Add a warehouse first</button>
           ) : (
             <Grid cols={two}>
@@ -282,10 +273,11 @@ export default function LiveCreateOrder({ mobile, flow = 'forward', embedded = f
             <Field label="Phone" required>{input(customer.phone, setCust('phone'), { required: true, type: 'tel', pattern: '[6-9][0-9]{9}', title: '10-digit Indian mobile number', placeholder: '10-digit mobile' })}</Field>
             <Field label="Alternate phone">{input(customer.alternatePhone, setCust('alternatePhone'), { type: 'tel', pattern: '[6-9][0-9]{9}', title: '10-digit Indian mobile number' })}</Field>
             <Field label="Email">{input(customer.email, setCust('email'), { type: 'email' })}</Field>
-            <Field label="Address line 1" required>{input(customer.address, setCust('address'), { required: true, minLength: 3, maxLength: 200, placeholder: 'House / flat, street' })}</Field>
-            <Field label="Address line 2">{input(customer.address2, setCust('address2'), { maxLength: 200, placeholder: 'Area, locality' })}</Field>
+            <Field label="Address line 1" required>{input(customer.address, setCust('address'), { required: true, minLength: 3, placeholder: 'House / flat, street' })}</Field>
+            <Field label="Address line 2" note="Long addresses wrap automatically, up to 200 characters per line.">{input(customer.address2, setCust('address2'), { placeholder: 'Area, locality' })}</Field>
             <Field label="Landmark">{input(customer.landmark, setCust('landmark'), { maxLength: 200 })}</Field>
-            <Field label="Pincode" required note={pinStatus === 'found' ? `${pinInfo.info.city}, ${pinInfo.info.state} — city and state filled${pinInfo.info.outOfDeliveryArea ? ' · remote area, fewer couriers' : ''}` : pinStatus === 'missing' ? 'Pincode not in our directory. Enter city and state manually.' : pinStatus === 'loading' ? 'Looking up pincode…' : undefined} noteTone={pinStatus === 'missing' ? undefined : 'ok'}>{input(customer.pincode, setCust('pincode'), { required: true, inputMode: 'numeric', pattern: '[0-9]{6}', placeholder: '6-digit pincode' })}</Field>
+            <Field label="Pincode" required note={pinStatus === 'found' ? `${pinInfo.info.city}, ${pinInfo.info.state} — city and state filled${pinInfo.info.outOfDeliveryArea ? ' · remote area, fewer couriers' : ''}` : pinStatus === 'missing' ? 'Pincode unavailable. Check the six digits before continuing.' : pinStatus === 'loading' ? 'Looking up pincode…' : undefined} noteTone={pinStatus === 'found' ? 'ok' : undefined}>{input(customer.pincode, setCust('pincode'), { required: true, inputMode: 'numeric', pattern: '[0-9]{6}', placeholder: '6-digit pincode' })}</Field>
+            {pinStatus === 'error' && <div role="alert">Could not verify the pincode. <button type="button" onClick={() => { setPinInfo({ pin: '', info: null }); setPinRetry((n) => n + 1); }}>Retry lookup</button></div>}
             <Field label="City" required>{input(customer.city, setCust('city'), { required: true, minLength: 2 })}</Field>
             <Field label="State" required>{input(customer.state, setCust('state'), { required: true, minLength: 2 })}</Field>
             <Field label="Country"><input value="India" readOnly style={{ ...FIELD, background: T.SURFACE_SOFT }} /></Field>
@@ -310,7 +302,7 @@ export default function LiveCreateOrder({ mobile, flow = 'forward', embedded = f
                   <Grid cols={three}>
                     <Field label="Quantity" required>{input(item.quantity, setItem(item.key, 'quantity'), { required: true, type: 'number', min: 1, max: 10000, step: 1 })}</Field>
                     <Field label="Unit price ₹" required>{input(item.price, setItem(item.key, 'price'), { required: true, type: 'number', min: 0, step: '0.01', inputMode: 'decimal' })}</Field>
-                    <Field label="Unit weight (g)">{input(item.weight, setItem(item.key, 'weight'), { type: 'number', min: 0, step: 1 })}</Field>
+                    <Field label="Unit weight (g)">{input(item.weight, setItem(item.key, 'weight'), { type: 'number', min: 0, max: 500000, step: 'any' })}</Field>
                   </Grid>
                 </div>
               </div>
@@ -321,11 +313,11 @@ export default function LiveCreateOrder({ mobile, flow = 'forward', embedded = f
         <Section title="Package details" hint="Couriers bill the higher of dead weight and volumetric weight (L × B × H ÷ 5000).">
           <Grid cols={mobile ? '1fr 1fr' : 'repeat(4, minmax(0,1fr))'}>
             <Field label="Dead weight (kg)" required note={pkg.weightKg === '' && itemWeightG > 0 ? `From products: ${(itemWeightG / 1000).toFixed(3)} kg` : undefined}>
-              {input(pkg.weightKg, setPack('weightKg'), { required: pkg.weightKg === '' && itemWeightG <= 0, type: 'number', min: 0.01, step: '0.01', placeholder: itemWeightG > 0 ? (itemWeightG / 1000).toFixed(3) : '0.50' })}
+              {input(pkg.weightKg, setPack('weightKg'), { required: pkg.weightKg === '' && itemWeightG <= 0, type: 'number', min: 0, max: 500, step: 'any', placeholder: itemWeightG > 0 ? (itemWeightG / 1000).toFixed(3) : '0.50' })}
             </Field>
-            <Field label="Length (cm)" required>{input(pkg.length, setPack('length'), { required: true, type: 'number', min: 1, step: '0.1' })}</Field>
-            <Field label="Breadth (cm)" required>{input(pkg.width, setPack('width'), { required: true, type: 'number', min: 1, step: '0.1' })}</Field>
-            <Field label="Height (cm)" required>{input(pkg.height, setPack('height'), { required: true, type: 'number', min: 1, step: '0.1' })}</Field>
+            <Field label="Length (cm)" required>{input(pkg.length, setPack('length'), { required: true, type: 'number', min: 1, max: 500, step: 'any' })}</Field>
+            <Field label="Breadth (cm)" required>{input(pkg.width, setPack('width'), { required: true, type: 'number', min: 1, max: 500, step: 'any' })}</Field>
+            <Field label="Height (cm)" required>{input(pkg.height, setPack('height'), { required: true, type: 'number', min: 1, max: 500, step: 'any' })}</Field>
           </Grid>
           <div style={{ marginTop: 12, display: 'flex', gap: 18, flexWrap: 'wrap', fontSize: 12.5, color: T.TEXT_SECONDARY }}>
             <span>Dead: <b style={{ color: T.TEXT }}>{(deadWeightG / 1000).toFixed(3)} kg</b></span>
@@ -333,7 +325,7 @@ export default function LiveCreateOrder({ mobile, flow = 'forward', embedded = f
             <span>Chargeable: <b style={{ color: T.ACCENT }}>{(chargeableG / 1000).toFixed(3)} kg</b></span>
           </div>
         </Section>
-      </div>
+      </fieldset>
 
       <aside style={{ display: 'grid', gap: 14, alignContent: 'start', ...(mobile ? {} : { position: 'sticky', top: 76 }) }}>
         <Section title="Total summary">
@@ -351,33 +343,15 @@ export default function LiveCreateOrder({ mobile, flow = 'forward', embedded = f
             {busy ? <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, justifyContent: 'center' }}><Spinner size={14} />Creating…</span> : placed ? 'Order created ✓' : isReverse ? 'Create return pickup' : 'Create order'}
           </button>
           {placed && (
-            <div style={{ marginTop: 14, borderTop: `1px solid ${T.DIVIDER}`, paddingTop: 12 }}>
-              <b style={{ display: 'block', fontSize: 13, color: T.TEXT }}>Available couriers</b>
-              <small style={{ display: 'block', color: T.TEXT_MUTED, margin: '2px 0 10px' }}>Order {placed.orderNumber} · pick one to book</small>
-              {offer.loading && <div style={{ padding: 14, textAlign: 'center', fontSize: 12.5, color: T.TEXT_MUTED }}>Fetching courier rates…</div>}
-              {offer.error && <div style={{ padding: 12, fontSize: 12.5, color: T.RED, border: `1px dashed ${T.BORDER}`, borderRadius: 9 }}>{offer.error}</div>}
-              {refused.map((r) => <div key={r.name} role="alert" style={{ marginBottom: 8, padding: 10, fontSize: 12.5, color: T.RED, border: `1px solid ${T.RED}`, borderRadius: 9, lineHeight: 1.45 }}><b>{r.name} could not take this parcel.</b> {r.reason}{/choose another courier.?$/i.test(r.reason || "") ? "" : " Choose another courier."}</div>)}
-              <div style={{ display: 'grid', gap: 7 }}>
-                {offer.quotes.map((q) => {
-                  const key = `${q.provider.code}:${q.service.code}`; const on = pick === key;
-                  return (
-                    <label key={key} style={{ display: 'flex', gap: 9, alignItems: 'center', padding: '9px 10px', borderRadius: 9, cursor: 'pointer', border: `1px solid ${on ? T.NAVY : T.BORDER}`, background: on ? 'rgba(56,119,252,.09)' : T.SURFACE }}>
-                      <input type="radio" name="courier" checked={on} onChange={() => setPick(key)} />
-                      <span style={{ flex: 1, minWidth: 0 }}>
-                        <b style={{ display: 'block', fontSize: 13, color: T.TEXT }}>{q.provider.name} <span style={{ fontWeight: 500, color: T.TEXT_SECONDARY }}>{q.service.name.replace(new RegExp(`^${q.provider.name}\s*`, 'i'), '') || 'Standard'}</span></b>
-                        <small style={{ color: T.TEXT_MUTED }}>{q.tat.minDays === q.tat.maxDays ? `${q.tat.minDays} day${q.tat.minDays === 1 ? '' : 's'}` : `${q.tat.minDays}–${q.tat.maxDays} days`}{q.tags?.includes('cheapest') ? ' · Cheapest' : ''}{q.tags?.includes('fastest') ? ' · Fastest' : ''}</small>
-                      </span>
-                      <span style={{ textAlign: 'right' }}><b style={{ fontSize: 13.5, color: T.TEXT }}>{inr(Math.round(q.price.totalWithGst * 100))}</b><small style={{ display: 'block', color: T.TEXT_MUTED }}>{priceParts(q.price)}</small></span>
-                    </label>
-                  );
-                })}
-              </div>
-              {offer.quotes.length > 0 && <button type="button" disabled={booking || !pick} onClick={bookCourier} style={{ marginTop: 10, width: '100%', height: 40, border: 0, borderRadius: 9, background: T.ACCENT, color: '#fff', fontWeight: 800, fontSize: 13.5, cursor: booking ? 'wait' : 'pointer' }}>{booking ? <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, justifyContent: 'center' }}><Spinner size={14} />Booking…</span> : 'Book selected courier'}</button>}
-              <button type="button" onClick={() => nav('orders')} style={{ marginTop: 8, width: '100%', height: 34, border: `1px solid ${T.INPUT_BORDER}`, borderRadius: 9, background: T.SURFACE, color: T.TEXT_SECONDARY, fontWeight: 650, fontSize: 12.5, cursor: 'pointer' }}>Book later from All orders</button>
+            <div style={{ display: 'grid', gap: 8, marginTop: 12 }}>
+              <small role="status">Order {placed.order_number} saved in Track</small>
+              <button type="button" style={{ ...FIELD, cursor: 'pointer' }} onClick={() => setChoosing(true)}>Choose courier</button>
+              <button type="button" style={{ ...FIELD, cursor: 'pointer' }} onClick={() => nav('shipments')}>Book later in Track</button>
             </div>
           )}
         </Section>
       </aside>
     </form>
+    </>
   );
 }

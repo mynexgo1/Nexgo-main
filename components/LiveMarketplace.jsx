@@ -67,7 +67,7 @@ export default function LiveMarketplace({ id, mobile }) {
   const connect = async (e) => {
     e.preventDefault(); if (!nameOk || !urlOk) return;
     setBusy(true);
-    try { await apiFetch('/v1/channels', { method: 'POST', body: { provider: cfg.api, displayName: form.name.trim(), storeUrl: form.url.trim() || undefined } }); setForm({ name: '', url: '' }); showToast(`${cfg.name} store saved. Complete authorization to start syncing.`); load(); }
+    try { await apiFetch('/v1/channels', { method: 'POST', body: { provider: cfg.api, displayName: form.name.trim(), storeUrl: form.url.trim() || undefined } }); setForm({ name: '', url: '' }); showToast(`${cfg.name} store saved. Use bulk upload to import orders.`); load(); }
     catch (x) { showToast(x instanceof ApiError ? (x.status === 409 || /unique|duplicate/i.test(x.message) ? 'A store with this name is already connected.' : x.message) : 'Could not connect this store', 'error'); }
     finally { setBusy(false); }
   };
@@ -124,18 +124,18 @@ export default function LiveMarketplace({ id, mobile }) {
       )}
 
       {cfg.api !== 'shopify' && <form onSubmit={connect} style={{ ...CARD, padding: 18, marginBottom: 14 }}>
-        <b style={{ color: T.TEXT, fontSize: 15 }}>Connect a {cfg.name} store</b>
+        <b style={{ color: T.TEXT, fontSize: 15 }}>Save a {cfg.name} store</b>
         <div style={{ marginTop: 12, display: 'grid', gridTemplateColumns: mobile ? '1fr' : '1fr 1.4fr auto', gap: 12, alignItems: 'end' }}>
           <label style={{ fontSize: 12.5, fontWeight: 650, color: T.TEXT_LABEL }}>Store name <span style={{ color: T.RED }}>*</span><input style={{ ...FIELD, width: '100%', height: 42, marginTop: 6 }} value={form.name} maxLength={120} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder={cfg.nameHint} /></label>
           <label style={{ fontSize: 12.5, fontWeight: 650, color: T.TEXT_LABEL }}>Store URL<input style={{ ...FIELD, width: '100%', height: 42, marginTop: 6, borderColor: urlOk ? T.INPUT_BORDER : T.RED }} value={form.url} onChange={(e) => setForm({ ...form, url: e.target.value })} placeholder={cfg.urlHint} inputMode="url" />{!urlOk && <small style={{ color: T.RED }}>Start with https://</small>}</label>
-          <Btn primary type="submit" disabled={busy || !nameOk || !urlOk} style={{ height: 42 }}>{busy ? 'Connecting…' : 'Connect store'}</Btn>
+          <Btn primary type="submit" disabled={busy || !nameOk || !urlOk} style={{ height: 42 }}>{busy ? 'Saving…' : 'Save store'}</Btn>
         </div>
-        <small style={{ display: 'block', marginTop: 10, color: T.TEXT_MUTED }}>Your store credentials are never typed here. Authorization happens through the provider&apos;s secure hand-off.</small>
+        <small style={{ display: 'block', marginTop: 10, color: T.TEXT_MUTED }}>Saving these details does not import orders. Automatic sync is unavailable for {cfg.name}. Use bulk upload for orders.</small>
       </form>}
 
       <section style={{ ...CARD, overflow: 'hidden' }}>
-        <div style={{ padding: '14px 16px', borderBottom: `1px solid ${T.DIVIDER}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><b style={{ color: T.TEXT, fontSize: 15 }}>Connected {cfg.name} stores</b><small style={{ color: T.TEXT_MUTED }}>{mine.length} store{mine.length === 1 ? '' : 's'}</small></div>
-        <Table loading={items === null} error={error} rows={mine} empty={`No ${cfg.name} stores connected yet. Add one above to start importing orders.`} minWidth={760}
+        <div style={{ padding: '14px 16px', borderBottom: `1px solid ${T.DIVIDER}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><b style={{ color: T.TEXT, fontSize: 15 }}>{cfg.api === 'shopify' ? 'Connected' : 'Saved'} {cfg.name} stores</b><small style={{ color: T.TEXT_MUTED }}>{mine.length} store{mine.length === 1 ? '' : 's'}</small></div>
+        <Table loading={items === null} error={error} rows={mine} empty={`No ${cfg.name} stores saved yet.`} minWidth={760}
           columns={[
             { h: 'Store', cell: (c) => <b>{c.display_name}</b> },
             { h: 'URL', cell: (c) => (c.store_url ? <a href={c.store_url} target="_blank" rel="noopener noreferrer" style={{ color: BLUE }}>{c.store_url.replace(/^https?:\/\//, '')}</a> : <span style={{ color: T.TEXT_MUTED }}>–</span>) },
@@ -143,7 +143,7 @@ export default function LiveMarketplace({ id, mobile }) {
             { h: 'Last sync', cell: (c) => (c.pending_syncs ? <Pill color={BLUE}>Sync queued</Pill> : c.last_synced_at ? dateTime(c.last_synced_at) : <span style={{ color: T.TEXT_MUTED }}>Never</span>) },
             { h: 'Actions', cell: (c) => (
               <span style={{ display: 'inline-flex', gap: 8 }}>
-                <Btn small disabled={syncing === c.id || c.pending_syncs > 0} onClick={() => sync(c)}>{syncing === c.id ? 'Queuing…' : '↻ Sync now'}</Btn>
+                {cfg.api === 'shopify' ? <Btn small disabled={syncing === c.id || c.pending_syncs > 0} onClick={() => sync(c)}>{syncing === c.id ? 'Queuing…' : '↻ Sync now'}</Btn> : <Btn small onClick={() => nav('bulk-orders')}>Bulk upload</Btn>}
                 {confirm === c.id ? <><Btn small danger onClick={() => remove(c)}>Confirm</Btn><Btn small onClick={() => setConfirm('')}>Keep</Btn></> : <Btn small onClick={() => setConfirm(c.id)} style={{ color: T.RED }}>Remove</Btn>}
               </span>) },
           ]} />

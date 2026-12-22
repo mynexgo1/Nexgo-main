@@ -1,4 +1,5 @@
 'use client';
+import FitTable from './FitTable';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -173,7 +174,7 @@ function RateMatrix({ rates }) {
       </div>
     </div>
     <div style={{ overflowX: 'auto' }}>
-      <table style={{ width: '100%', minWidth: 980, borderCollapse: 'separate', borderSpacing: '0 8px' }}>
+      <FitTable style={{ width: '100%', minWidth: 980, borderCollapse: 'separate', borderSpacing: '0 8px' }}>
         <thead><tr>{['Courier partner', 'Weight', ...ZONES.map(([, l]) => l), 'COD'].map((h, i) => <th key={h} style={{ padding: '14px 12px', textAlign: i === 0 ? 'left' : 'center', fontSize: 11.5, fontWeight: 700, letterSpacing: '.06em', textTransform: 'uppercase', color: 'var(--ops-muted)', background: 'var(--ops-surface-soft)', borderRadius: i === 0 ? '10px 0 0 10px' : i === 7 ? '0 10px 10px 0' : 0 }}>{h}{i >= 2 && i <= 6 && <small title={ZONES[i - 2][2]} style={{ display: 'block', fontWeight: 500, textTransform: 'none', letterSpacing: 0 }}>{ZONES[i - 2][2]}</small>}</th>)}</tr></thead>
         <tbody>{!shown.length ? <tr><td colSpan={8} style={{ padding: 24, textAlign: 'center', color: 'var(--ops-muted)' }}>No rates match these filters.</td></tr> : shown.flatMap((row) => {
           const first = rateFor(row, 'within_city') || row.rows[0]; const isOpen = !!open[row.key];
@@ -191,7 +192,7 @@ function RateMatrix({ rates }) {
           </tr>);
           return out;
         })}</tbody>
-      </table>
+      </FitTable>
     </div>
   </div>;
 }
@@ -336,7 +337,7 @@ function Reports({ sellerId }) {
     {error ? <div role="alert" style={{ color: '#B23A2B', fontSize: 13 }}>{error}</div> : !perf || !profit ? <div style={{ color: 'var(--ops-muted)' }}>Loading…</div> : <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10 }}>
       {stat('Packets given', perf.packets, `${perf.cancelled} cancelled not counted`)}
       {stat('Delivered', perf.delivered, `${perf.in_transit} in transit · ${perf.ndr} NDR · ${perf.rto} RTO`)}
-      {stat('Delivery %', `${perf.deliveryPercent}%`, 'Delivered ÷ packets booked')}
+      {stat('Delivery %', `${perf.deliveryPercent}%`, 'Delivered ÷ finished parcels')}
       {stat('Rate given to seller', money(profit.sellerChargedPaise), `${profit.packets} packets`)}
       {stat('Rate from courier', profit.costCardConfigured ? money(profit.courierCostPaise) : 'Not set', profit.costCardConfigured ? `${profit.costedPackets} of ${profit.packets} packets priced` : 'Publish the courier cost card in Partners')}
       {stat('Profit', profit.costCardConfigured ? money(profit.profitPaise) : '—', 'Seller rate − courier rate, per packet')}

@@ -1,4 +1,5 @@
 'use client';
+import FitTable from './FitTable';
 
 import { assignInBatches } from '@/lib/assignBatches';
 import { askConfirm } from '@/lib/dialog';
@@ -49,6 +50,9 @@ const isDelayed = (r) => !!r.promised_delivery_at && !CLOSED.includes(r.state) &
 
 // Orders with no courier yet: 'ready' = the order is complete and only needs a courier assigned, 'failed' = something in the order must be fixed first.
 const isUnassigned = (r) => r.state === 'failed' || r.state === 'ready';
+
+const assigning = (r) => ['queued', 'running'].includes(r.assignment?.state);
+const bookable = (r) => r.state === 'ready' && !assigning(r);
 
 const TABS = [
   ['all', 'All', (r) => r.state !== 'failed'],
@@ -170,7 +174,7 @@ function Detail({ shipment, mobile, onClose, reload, onChoose, onEdit }) {
         ))}
       </div>
       <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', marginBottom: 14 }}>
-        {failedOrder ? <>{shipment.state === 'ready' && <Btn primary onClick={() => onChoose([shipment])}>Choose courier</Btn>}<Btn primary={shipment.state === 'failed'} onClick={() => onEdit(shipment)}>{shipment.state === 'failed' ? 'Edit order' : 'Edit'}</Btn></> : <><Btn primary onClick={() => openDocs('label', [shipment.id], showToast)}>Print label</Btn><Btn onClick={() => openDocs('invoice', [shipment.id], showToast)}>Invoice</Btn><Btn onClick={() => copyText(shipment.awb, showToast, 'AWB copied')}>Copy AWB</Btn></>}
+        {failedOrder ? <>{bookable(shipment) && <Btn primary onClick={() => onChoose([shipment])}>Choose courier</Btn>}<Btn disabled={assigning(shipment)} primary={shipment.state === 'failed'} onClick={() => onEdit(shipment)}>{shipment.state === 'failed' ? 'Edit order' : 'Edit'}</Btn></> : <><Btn primary onClick={() => openDocs('label', [shipment.id], showToast)}>Print label</Btn><Btn onClick={() => openDocs('invoice', [shipment.id], showToast)}>Invoice</Btn><Btn onClick={() => copyText(shipment.awb, showToast, 'AWB copied')}>Copy AWB</Btn></>}
         {cancellable && <Btn danger loading={cancelling} onClick={cancelShipment}>Cancel shipment</Btn>}
         {shipment.state === 'ndr' && <Btn onClick={() => nav('ndr')}>Resolve NDR</Btn>}
         {RTO.includes(shipment.state) && <Btn onClick={() => nav('rto')}>View RTO</Btn>}
@@ -301,11 +305,12 @@ export default function LiveTrack({ mobile }) {
   // Reload what is on screen after something changed: replace the first batch quietly, or start over if the user had scrolled further.
   const load = useCallback(async () => {
     setStale(false);
-    await listRef.current.refreshQuiet();
-    await Promise.all([loadSummary(), loadTags()]);
+    const fresh = await listRef.current.refreshQuiet();
+    const [summary] = await Promise.all([loadSummary(), loadTags()]);
+    return fresh && !!summary;
   }, [loadSummary, loadTags]);
   const [refreshing, setRefreshing] = useState(false);
-  const refresh = async () => { setRefreshing(true); try { await load(); showToast('Shipments refreshed'); } finally { setRefreshing(false); } };
+  const refresh = async () => { setRefreshing(true); try { if (await load()) showToast('Shipments refreshed'); else showToast('Could not refresh all shipment details. Please retry.', 'error'); } finally { setRefreshing(false); } };
   // Orders created or cancelled elsewhere (another tab, a bulk upload, a webhook) show up without a reload: only the small count request runs
   // every 30 s; the list is refreshed when a count moved (or at once when the tab is shown again). If the user has scrolled down, a notice offers the refresh.
   useEffect(() => {
@@ -349,18 +354,24 @@ export default function LiveTrack({ mobile }) {
   const [picked, setPicked] = useState(() => new Map());
   const [editOrder, setEditOrder] = useState(null); const [cloning, setCloning] = useState(false);
   const pickedList = useMemo(() => [...picked.values()], [picked]);
+  const pickedShipments = pickedList.filter((r) => !isUnassigned(r) && r.kind !== 'order');
+  const cancellableShipments = pickedShipments.filter((r) => ['booked', 'pickup_pending', 'pickup_scheduled'].includes(r.state));
   useEffect(() => { setPicked(new Map()); }, [tab, qf]); // eslint-disable-line react-hooks/set-state-in-effect -- a selection belongs to one tab and filter set
   const set = (k) => (e) => { setF((x) => ({ ...x, [k]: e.target.value })); };
 
   // Walks the list endpoint (1000 per request) to gather every row matching the tab and filters, for exports, manifests and fixing orders.
   const fetchAll = async ({ tab: wantedTab = tab, filters = qf, cap = 100000 } = {}) => {
     const out = []; let cursor = null;
-    do {
-      setWorking(`Collecting shipments… ${out.length.toLocaleString('en-IN')}`);
-      const x = await apiFetch(`/v1/shipments/list?${qs({ tab: wantedTab, limit: 1000, cursor }, filters)}`);
-      out.push(...(x.items || []).map(norm)); cursor = x.nextCursor;
-    } while (cursor && out.length < cap);
-    setWorking('');
+    try {
+      do {
+        setWorking(`Collecting shipments… ${out.length.toLocaleString('en-IN')}`);
+        const x = await apiFetch(`/v1/shipments/list?${qs({ tab: wantedTab, limit: 1000, cursor }, filters)}`);
+        out.push(...(x.items || []).map(norm)); cursor = x.nextCursor;
+      } while (cursor && out.length < cap);
+    } catch (e) {
+      showToast(e.message || 'Could not load the full list. Please retry.', 'error');
+      throw e;
+    } finally { setWorking(''); }
     if (cursor) showToast(`Only the newest ${cap.toLocaleString('en-IN')} are included. Narrow the filters to get the rest.`, 'error');
     return out;
   };
@@ -515,25 +526,33 @@ export default function LiveTrack({ mobile }) {
   };
   // Only shipments the courier has not picked up can be cancelled; the rest are left alone and counted so nothing is silently skipped.
   const cancelSelected = async () => {
-    const orders = pickedList.filter(isUnassigned).map((r) => r.id);
-    const ids = pickedList.filter((r) => !isUnassigned(r) && ['booked', 'pickup_pending', 'pickup_scheduled'].includes(r.state)).map((r) => r.id);
-    if (!ids.length && !orders.length) return;
-    const parts = [];
-    if (ids.length) parts.push(`${ids.length} shipment${ids.length === 1 ? '' : 's'} (charges credited back to your wallet)`);
-    if (orders.length) parts.push(`${orders.length} order${orders.length === 1 ? '' : 's'} not yet shipped`);
-    if (!(await askConfirm({ title: 'Are you sure?', message: `Cancel ${parts.join(' and ')}?`, confirmLabel: 'Yes, continue', danger: true }))) return;
-    await runCancel({ shipmentIds: ids, orderIds: orders });
+    const ids = cancellableShipments.map((r) => r.id);
+    if (!ids.length) return;
+    if (!(await askConfirm({ title: 'Cancel selected shipments?', message: `Cancel ${ids.length} eligible shipment${ids.length === 1 ? '' : 's'} and refund their charges? Unbooked orders and other shipments will stay unchanged.`, confirmLabel: 'Cancel shipments', danger: true }))) return;
+    await runCancel({ shipmentIds: ids, orderIds: [] });
   };
   const allOnPage = items.length > 0 && items.every((r) => picked.has(r.id));
   const togglePage = () => setPicked((m) => { const n = new Map(m); items.forEach((r) => (allOnPage ? n.delete(r.id) : n.set(r.id, r))); return n; });
   const toggleOne = (r) => setPicked((m) => { const n = new Map(m); if (n.has(r.id)) n.delete(r.id); else n.set(r.id, r); return n; });
   // Everything ready for a courier (all matching rows, not only the loaded ones).
+  const chooseReady = async (rows) => {
+    const ready = rows.filter(bookable);
+    if (!ready.length) {
+      showToast('No available orders. Check queued bookings and edit incomplete orders first.', 'error');
+      await load();
+      return;
+    }
+    if (ready.length !== 1 || ready[0].order_number) return setChooser(ready);
+    const one = items.find((r) => r.id === ready[0].id) || (await fetchAll({ tab: 'ready' })).find((r) => r.id === ready[0].id);
+    if (one && bookable(one)) setChooser([one]);
+    else { showToast('The order changed. Check its latest status in Track.', 'error'); await load(); }
+  };
   const assignAllReady = async () => {
     setWorking('Collecting the orders…');
     try {
       const x = await apiFetch(`/v1/shipments/ids?${qs({ tab: 'ready', limit: 5000 })}`);
       const rows = x.items || [];
-      if (rows.length === 1) { const one = items.find((r) => r.id === rows[0].id) || (await fetchAll({ tab: 'ready' }))[0]; setChooser(one ? [one] : []); } else setChooser(rows);
+      await chooseReady(rows);
       if (x.truncated) showToast('The first 5,000 orders are included. Assign them, then repeat for the rest.', 'error');
     } catch (e) { showToast(e.message || 'Could not collect the orders', 'error'); }
     setWorking('');
@@ -616,17 +635,17 @@ export default function LiveTrack({ mobile }) {
       {picked.size > 0 && (
         <div style={{ ...CARD, padding: '9px 12px', marginBottom: 12, display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', background: 'rgba(56,119,252,.08)', boxShadow: 'none' }}>
           <b style={{ fontSize: 13, color: T.TEXT }}>{picked.size} selected</b>
-          <Btn small onClick={() => fullPicked().then((rows) => copyText(rows.map((r) => r.awb).filter(Boolean).join('\n'), showToast, 'AWBs copied'))}>Copy AWBs</Btn>
+          <Btn small disabled={!pickedShipments.length} onClick={() => fullPicked().then((rows) => copyText(rows.map((r) => r.awb).filter(Boolean).join('\n'), showToast, 'AWBs copied'))}>Copy AWBs</Btn>
           <Btn small loading={cloning} onClick={cloneSelected}>Clone order{picked.size === 1 ? '' : 's'}</Btn>
-          {pickedList.some(isUnassigned) && <><Btn small primary onClick={() => setChooser(pickedList.filter(isUnassigned))}>Choose courier</Btn><Btn small loading={!!cancelDlg?.running} onClick={cancelOrders}>Cancel orders</Btn></>}
-          {pickedList.some((r) => !isUnassigned(r) && r.kind !== 'order') && <><Btn small onClick={async () => downloadManifest((await fullPicked()).filter((r) => !isUnassigned(r)), 'xlsx')}>Manifest (Excel)</Btn><Btn small onClick={async () => downloadManifest((await fullPicked()).filter((r) => !isUnassigned(r)), 'csv')}>Manifest (CSV)</Btn></>}
-          <Btn small onClick={() => printSelected('label')}>Print labels</Btn>
-          <Btn small onClick={() => printSelected('invoice')}>Print invoices</Btn>
-          <Btn small loading={!!cancelDlg?.running} onClick={cancelSelected}>Cancel shipments</Btn>
+          {pickedList.some(isUnassigned) && <>{pickedList.some(bookable) && <Btn small primary onClick={() => chooseReady(pickedList)}>Choose courier ({pickedList.filter(bookable).length})</Btn>}<Btn small loading={!!cancelDlg?.running} onClick={cancelOrders}>Cancel orders</Btn></>}
+          {pickedShipments.length > 0 && <><Btn small onClick={async () => downloadManifest((await fullPicked()).filter((r) => !isUnassigned(r)), 'xlsx')}>Manifest (Excel)</Btn><Btn small onClick={async () => downloadManifest((await fullPicked()).filter((r) => !isUnassigned(r)), 'csv')}>Manifest (CSV)</Btn></>}
+          <Btn small disabled={!pickedShipments.length} onClick={() => printSelected('label')}>Print labels</Btn>
+          <Btn small disabled={!pickedShipments.length} onClick={() => printSelected('invoice')}>Print invoices</Btn>
+          <Btn small disabled={!cancellableShipments.length} loading={!!cancelDlg?.running} onClick={cancelSelected}>Cancel shipments</Btn>
           {canExport && <Btn small onClick={exportRows}>Export selected</Btn>}
-          <input aria-label="Tag name" value={tagInput} onChange={(e) => setTagInput(e.target.value)} placeholder="Tag name" maxLength={30} style={{ ...FIELD, height: 28, width: 130 }} />
-          <Btn small disabled={!tagInput.trim()} onClick={() => tagSelected('add')}>Add tag</Btn>
-          <Btn small disabled={!tagInput.trim()} onClick={() => tagSelected('remove')}>Remove tag</Btn>
+          <input disabled={!pickedShipments.length} aria-label="Tag name" value={tagInput} onChange={(e) => setTagInput(e.target.value)} placeholder="Tag name" maxLength={30} style={{ ...FIELD, height: 28, width: 130 }} />
+          <Btn small disabled={!pickedShipments.length || !tagInput.trim()} onClick={() => tagSelected('add')}>Add tag</Btn>
+          <Btn small disabled={!pickedShipments.length || !tagInput.trim()} onClick={() => tagSelected('remove')}>Remove tag</Btn>
           {list.total > picked.size && list.total > items.length && <Btn small onClick={selectAllMatching}>Select all {list.total.toLocaleString('en-IN')} matching</Btn>}
           <Btn small onClick={() => setPicked(new Map())}>Clear selection</Btn>
         </div>
@@ -640,7 +659,7 @@ export default function LiveTrack({ mobile }) {
             {!items.length && !list.loading ? <div style={{ padding: 26, color: T.TEXT_MUTED, fontSize: 13 }}>No shipments match these filters.{activeFilters && <> <button onClick={clearAll} style={{ border: 0, background: 'transparent', color: T.ACCENT, fontWeight: 700, cursor: 'pointer' }}>Clear filters</button></>}</div> : (
               <>
                 <div style={{ overflowX: 'auto' }}>
-                  <table style={{ width: '100%', minWidth: 1060, borderCollapse: 'collapse' }}>
+                  <FitTable className="nx-track" style={{ width: '100%', borderCollapse: 'collapse' }}>
                     <thead><tr>
                       <th style={{ ...HEAD, width: 34 }}><input type="checkbox" aria-label="Select all loaded rows" checked={allOnPage} onChange={togglePage} /></th>
                       {['Channel', 'Order ID', 'NEXGO order ID', 'Date', 'Payment / Method', 'Customer', 'Carrier', 'AWB', 'WhatsApp status', 'Status', ''].map((h) => <th key={h || 'act'} style={HEAD}>{h}</th>)}
@@ -657,20 +676,20 @@ export default function LiveTrack({ mobile }) {
                             <td style={{ ...CELL, whiteSpace: 'nowrap' }}>{day(r.booked_at)}<small style={SUB}>{new Date(r.booked_at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}</small></td>
                             <td style={{ ...CELL, whiteSpace: 'nowrap' }}>{r.payment_mode === 'cod' ? <><b style={{ color: '#6d28d9' }}>COD</b> {inr0(r.cod_amount_paise)}</> : <><b style={{ color: T.TEXT_SECONDARY }}>Prepaid</b> {inr0(r.subtotal_paise)}</>}</td>
                             <td style={CELL}><b>{r.customer_name}</b><AddressPeek r={r} /><small style={SUB}>{r.customer_city} · {r.customer_pincode}</small></td>
-                            <td style={CELL}>{r.courier_name ? <><b>{r.courier_name}</b><small style={SUB}>{r.service_name}</small></> : <span style={{ color: T.TEXT_MUTED }}>Not assigned</span>}</td>
+                            <td style={CELL}>{r.courier_name ? <><b>{r.courier_name}</b><small style={SUB}>{r.service_name}</small></> : <span style={{ color: T.TEXT_MUTED }}>{assigning(r) ? (r.assignment.state === 'running' ? 'Assigning…' : 'Queued') : 'Not assigned'}</span>}</td>
                             <td style={CELL}>{r.awb ? <b style={{ fontFamily: T.MONO }}>{r.awb}</b> : <span style={{ color: T.TEXT_MUTED }}>—</span>}</td>
                             <td style={CELL}><span style={{ color: waTone(r.whatsapp_status), fontWeight: 650 }}>{WHATSAPP[r.whatsapp_status] || 'Not sent'}</span></td>
-                            <td style={CELL}><Pill state={r.state} />{late && <small style={{ ...SUB, color: T.RED }}>Delayed · due {day(r.promised_delivery_at)}</small>}{(() => { const n = courierNote(r); return n ? <small style={{ ...SUB, color: n.tone, maxWidth: 190, whiteSpace: 'normal' }}>{n.text}</small> : null; })()}</td>
-                            <td style={CELL} onClick={(e) => e.stopPropagation()}><div style={{ display: 'flex', gap: 6 }}>{r.state === 'ready' && <Btn small primary onClick={() => setChooser([r])}>Book now</Btn>}{r.state === 'ready' && <Btn small onClick={() => setEditOrder(r)}>Edit</Btn>}{r.state === 'failed' && <Btn small primary onClick={() => setEditOrder(r)}>Edit</Btn>}<Btn small onClick={() => setSelectedId(r.id)}>{isUnassigned(r) ? 'Details' : 'Track'}</Btn>{r.awb && <Btn small onClick={() => openDocs('label', [r.id], showToast)}>Label</Btn>}<RowMenu label={`More actions for ${r.order_number}`} items={[
+                            <td style={CELL}><Pill state={r.state} />{r.state === 'ready' && r.assignment?.reason && <small style={{ ...SUB, color: assigning(r) ? T.TEXT_SECONDARY : T.RED }}>{r.assignment.reason}</small>}{late && <small style={{ ...SUB, color: T.RED }}>Delayed · due {day(r.promised_delivery_at)}</small>}{(() => { const n = courierNote(r); return n ? <small style={{ ...SUB, color: n.tone, maxWidth: 190, whiteSpace: 'normal' }}>{n.text}</small> : null; })()}</td>
+                            <td style={CELL} onClick={(e) => e.stopPropagation()}><div style={{ display: 'flex', gap: 6 }}>{bookable(r) && <Btn small primary onClick={() => setChooser([r])}>Book now</Btn>}{bookable(r) && <Btn small onClick={() => setEditOrder(r)}>Edit</Btn>}{r.state === 'failed' && <Btn small primary onClick={() => setEditOrder(r)}>Edit</Btn>}<Btn small onClick={() => setSelectedId(r.id)}>{isUnassigned(r) ? 'Details' : 'Track'}</Btn>{r.awb && <Btn small onClick={() => openDocs('label', [r.id], showToast)}>Label</Btn>}<RowMenu label={`More actions for ${r.order_number}`} items={[
                               { label: 'Clone order', onClick: () => cloneRows([r]) },
-                              { label: 'Edit order', onClick: () => setEditOrder(r), disabled: !isUnassigned(r) || r.state === 'cancelled', hint: 'Only orders without a courier can be edited' },
+                              { label: 'Edit order', onClick: () => setEditOrder(r), disabled: !isUnassigned(r) || assigning(r), hint: 'Only orders without a courier can be edited' },
                               { label: 'Delete order', danger: true, onClick: () => cancelOrderRows([r]), disabled: !isUnassigned(r) || r.state === 'cancelled', hint: r.state === 'cancelled' ? 'Already cancelled' : 'Booked: cancel the shipment instead' },
                             ]} /></div></td>
                           </tr>
                         );
                       })}
                     </tbody>}
-                  </table>
+                  </FitTable>
                 </div>
                 <Pagination page={list.page} pages={list.pages} size={list.size} total={list.total} reachable={list.reachable} loading={list.loading && !items.length} onPage={(n) => { list.setPage(n); tableTop.current?.scrollIntoView({ block: 'start', behavior: 'smooth' }); }} onSize={list.setSize} noun="shipments" />
               </>
@@ -682,18 +701,18 @@ export default function LiveTrack({ mobile }) {
               order={editOrder}
               onClose={() => setEditOrder(null)}
               onSaved={async () => {
-                const { id, state } = editOrder;
+                const { id, state } = editOrder; // The original state determines whether saving starts assignment.
                 setEditOrder(null); setPicked(new Map()); setSelectedId(null);
                 // A fixed Channel orders order goes straight to by-priority courier booking, as the corrected-Excel path does; a Ready order just refreshes.
                 if (state === 'failed') {
                   try {
-                    const { results } = await assignInBatches([id]);
+                    const results = await assignInBatches([id]);
                     const a = results?.[0];
                     if (a?.ok) showToast(`Order fixed and booked${a.awb ? ` · ${a.courier || ''} · ${a.awb}` : ''}`);
                     else if (a) showToast(`Details saved, but no courier yet: ${a.error || 'no courier could take this order'}`, 'error');
-                    else showToast('Details saved. The courier booking is running; check Track in a minute.');
+                    else showToast(results.stalled ? 'Details saved. Processing is delayed. Check Track before retrying.' : results.confirming ? 'Details saved. Waiting for courier confirmation.' : 'Details saved. Courier assignment is queued in Track.');
                   } catch (e) {
-                    showToast(`Details saved, but courier booking could not be followed from here (${e instanceof ApiError ? e.message : 'connection problem'}). It continues on our servers; check Track in a minute.`, 'error', 10000);
+                    showToast(`Details saved, but courier booking could not be followed from here (${e instanceof ApiError ? e.message : 'connection problem'}). Check Track before retrying.`, 'error', 10000);
                   }
                 } else showToast('Order updated.');
                 await load();

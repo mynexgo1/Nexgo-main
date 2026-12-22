@@ -1,3 +1,4 @@
+import { ADDRESS_ERROR, MAX_WEIGHT_G, WEIGHT_ERROR, addressLines, grams, itemTotalG } from '../shared/orderValues.js';
 import { pageOf, pageWithTotal } from '../lib/paging.js';
 import { consigneeKey, customerIdFor, customerIdsFor } from '../lib/customers.js';
 import { assertNoOpenBooking } from '../lib/bookingAttempts.js';
@@ -36,16 +37,27 @@ const warehouseChecks = (v: { opensAt?: string; closesAt?: string; latitude?: nu
 };
 const warehouseInput = warehouseBase.superRefine(warehouseChecks);
 const warehousePatch = warehouseBase.partial().superRefine(warehouseChecks);
-const productInput = z.object({ sku: z.string().trim().min(1).max(80), name: z.string().trim().min(2).max(200), description: z.string().trim().max(2000).optional(), hsnCode: z.string().trim().max(20).optional(), unitPricePaise: z.number().int().min(0).default(0), weightG: z.number().int().positive().optional(), lengthMm: z.number().int().positive().optional(), widthMm: z.number().int().positive().optional(), heightMm: z.number().int().positive().optional() });
-const consignee = address.extend({ phone: mobile, companyName: z.string().trim().max(120).optional(), alternatePhone: mobile.optional(), landmark: z.string().trim().max(200).optional() });
+const parcelWeight = z.number().positive(WEIGHT_ERROR).max(MAX_WEIGHT_G, WEIGHT_ERROR).transform((v) => grams(v));
+const productInput = z.object({ sku: z.string().trim().min(1).max(80), name: z.string().trim().min(2).max(200), description: z.string().trim().max(2000).optional(), hsnCode: z.string().trim().max(20).optional(), unitPricePaise: z.number().int().min(0).default(0), weightG: parcelWeight.optional(), lengthMm: z.number().int().positive().optional(), widthMm: z.number().int().positive().optional(), heightMm: z.number().int().positive().optional() });
+const consignee = address.extend({
+  phone: mobile, companyName: z.string().trim().max(120).optional(), alternatePhone: mobile.optional(), landmark: z.string().trim().max(200).optional(),
+  addressLine1: z.string().trim().min(3), addressLine2: z.string().trim().optional(),
+}).transform((customer, ctx) => {
+  const lines = addressLines(customer.addressLine1, customer.addressLine2);
+  if (!lines) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['addressLine1'], message: ADDRESS_ERROR });
+    return z.NEVER;
+  }
+  return { ...customer, ...lines };
+});
 const paise = z.number().int().min(0).max(1_000_000_000);
 const orderInput = z.object({
   warehouseId: uuid, orderNumber: z.string().trim().min(1).max(100), externalReference: z.string().trim().min(1).max(150).optional(),
   orderFlow: z.enum(['forward','reverse','dropship','ship_now']).default('forward'), channel: z.enum(['single', 'bulk_upload', 'shopify', 'amazon', 'woocommerce', 'opencart', 'magento']).default('single'), paymentMode: z.enum(['prepaid', 'cod']).default('prepaid'),
   codAmountPaise: paise.default(0), notes: z.string().trim().max(2000).optional(), customer: consignee,
-  items: z.array(z.object({ productId: uuid.optional(), sku: z.string().trim().min(1).max(80), name: z.string().trim().min(2).max(200), hsnCode: z.string().trim().regex(/^\d{4,8}$/).optional(), quantity: z.number().int().min(1).max(10_000), unitPricePaise: paise, weightG: z.number().int().min(0).default(0) })).min(1, 'Add at least one product').max(5, 'An order can contain at most 5 products'),
+  items: z.array(z.object({ productId: uuid.optional(), sku: z.string().trim().min(1).max(80), name: z.string().trim().min(2).max(200), hsnCode: z.string().trim().regex(/^\d{4,8}$/).optional(), quantity: z.number().int().min(1).max(10_000), unitPricePaise: paise, weightG: z.number().min(0).max(MAX_WEIGHT_G).default(0) })).min(1, 'Add at least one product').max(5, 'An order can contain at most 5 products'),
   // Physical parcel. weightG overrides the item-weight sum (it includes packaging); dimensions drive volumetric weight.
-  package: z.object({ weightG: z.number().int().min(1).max(500_000).optional(), lengthMm: z.number().int().min(10).max(5_000).optional(), widthMm: z.number().int().min(10).max(5_000).optional(), heightMm: z.number().int().min(10).max(5_000).optional() }).default({}),
+  package: z.object({ weightG: parcelWeight.optional(), lengthMm: z.number().int().min(10).max(5_000).optional(), widthMm: z.number().int().min(10).max(5_000).optional(), heightMm: z.number().int().min(10).max(5_000).optional() }).default({}),
   charges: z.object({ shippingPaise: paise.default(0), giftWrapPaise: paise.default(0), transactionPaise: paise.default(0), otherPaise: paise.default(0), discountPaise: paise.default(0), taxRateBps: z.number().int().min(0).max(10_000).default(0) }).default({}),
 }).superRefine((value, ctx) => {
   if (value.paymentMode === 'cod' && value.codAmountPaise <= 0) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'COD orders require a positive COD amount', path: ['codAmountPaise'] });
@@ -55,6 +67,17 @@ const orderInput = z.object({
   const manual = value.channel === 'single' || value.channel === 'bulk_upload';
   if (manual && dims !== 3) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Length, breadth and height are required', path: ['package'] });
   else if (dims !== 0 && dims !== 3) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Provide length, width and height together', path: ['package'] });
+}).transform((value, ctx) => {
+  // Old clients may send fractional grams even when the spreadsheet used whole kg.
+  const weightG = value.package.weightG ?? itemTotalG(value.items);
+  if (!Number.isFinite(weightG) || (!weightG && ['single', 'bulk_upload'].includes(value.channel))) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['package', 'weightG'], message: WEIGHT_ERROR });
+    return z.NEVER;
+  }
+  return {
+    ...value, package: { ...value.package, weightG },
+    items: value.items.map((item) => ({ ...item, weightG: grams(item.weightG) })),
+  };
 });
 
 // Server-side money for an order: clients send line inputs, never totals.
@@ -65,10 +88,9 @@ function orderTotals(input: z.infer<typeof orderInput>) {
   if (c.discountPaise > gross) throw Object.assign(new Error('Discount cannot exceed the order value'), { statusCode: 422 });
   const total = gross - c.discountPaise;
   if (input.paymentMode === 'cod' && input.codAmountPaise > total) throw Object.assign(new Error('COD amount cannot exceed the order total'), { statusCode: 422 });
-  const itemWeight = input.items.reduce((sum, item) => sum + item.quantity * item.weightG, 0);
   const { lengthMm, widthMm, heightMm } = input.package;
   const volumetric = lengthMm && widthMm && heightMm ? volumetricWeightG(lengthMm, widthMm, heightMm) : 0;
-  return { subtotal, tax, total, deadWeight: input.package.weightG ?? itemWeight, volumetric };
+  return { subtotal, tax, total, deadWeight: input.package.weightG, volumetric };
 }
 // The states a SELLER may set by hand. The others (booked, returned) are set by the system as a courier acts.
 const SELLER_SETTABLE = new Set(['draft', 'new', 'ready_to_ship', 'cancelled']);
@@ -258,8 +280,7 @@ export async function operationsRoutes(app: FastifyInstance) {
         return { results: fast, created: made.filter((m) => !m.existing).length, existing: made.filter((m) => m.existing).length, failed: 0 };
       } catch (error) { if (!(error as { fallback?: boolean }).fallback) request.log.warn({ err: error }, 'bulk batch refused, creating one by one'); }
     }
-    for (const [index, raw] of orders.entries()) {
-      const parsed = orderInput.safeParse(raw);
+    for (const [index, parsed] of parsedAll.entries()) {
       if (!parsed.success) { const issue = parsed.error.issues[0]; results.push({ index, ok: false, error: `${issue.path.join('.') || 'order'}: ${issue.message}` }); continue; }
       try { results.push({ index, ok: true, id: (await createOrder(p, request.id, parsed.data)).id as string }); }
       catch (error) {
@@ -285,7 +306,7 @@ export async function operationsRoutes(app: FastifyInstance) {
     const p = getPrincipal(request); const orderId = uuid.parse((request.params as { orderId: string }).orderId);
     const input = z.object({
       customer: consignee, paymentMode: z.enum(['prepaid', 'cod']), codAmountPaise: paise.default(0),
-      package: z.object({ weightG: z.number().int().min(1).max(500_000), lengthMm: z.number().int().min(10).max(5_000), widthMm: z.number().int().min(10).max(5_000), heightMm: z.number().int().min(10).max(5_000) }),
+      package: z.object({ weightG: parcelWeight, lengthMm: z.number().int().min(10).max(5_000), widthMm: z.number().int().min(10).max(5_000), heightMm: z.number().int().min(10).max(5_000) }),
     }).superRefine((v, ctx) => {
       if (v.paymentMode === 'cod' && v.codAmountPaise <= 0) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'COD orders require a positive COD amount', path: ['codAmountPaise'] });
       if (v.paymentMode === 'prepaid' && v.codAmountPaise !== 0) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Prepaid orders cannot have a COD amount', path: ['codAmountPaise'] });
@@ -337,7 +358,7 @@ export async function operationsRoutes(app: FastifyInstance) {
       // `booked` and `returned` belong to the system: an order is booked only when a courier has booked it (a shipment with an AWB exists) and returned only from
       // tracking. A seller used to be able to set them directly: the order then had no courier, no AWB and no debit, and vanished from every list.
       if (!SELLER_SETTABLE.has(state)) throw Object.assign(new Error('An order becomes "booked" only when a courier books it. Use Book now or Assign courier instead.'), { statusCode: 409, code: 'ORDER_STATE_SYSTEM_ONLY' });
-      if (!transitions[current.rows[0].state].includes(state)) throw Object.assign(new Error(`Cannot transition order from ${current.rows[0].state} to ${state}`), { statusCode: 409, code: 'ORDER_TRANSITION_NOT_ALLOWED' });
+      if (!(state === 'ready_to_ship' && current.rows[0].state === state) && !transitions[current.rows[0].state].includes(state)) throw Object.assign(new Error(`Cannot transition order from ${current.rows[0].state} to ${state}`), { statusCode: 409, code: 'ORDER_TRANSITION_NOT_ALLOWED' });
       if (state === 'ready_to_ship') await assertOrderReady(client, p.sellerId, orderId); // an incomplete order must not be marked ready (ORD-004)
       if (state === 'cancelled' && (await client.query('SELECT 1 FROM shipments WHERE order_id=$1 LIMIT 1', [orderId])).rows[0]) throw Object.assign(new Error('This order has a shipment. Cancel the shipment instead; the order follows it.'), { statusCode: 409, code: 'ORDER_HAS_SHIPMENT' });
       if (state === 'cancelled') await assertNoOpenBooking(client, orderId);

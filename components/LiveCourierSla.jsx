@@ -74,7 +74,7 @@ export default function LiveCourierSla({ mobile }) {
   return (
     <div style={{ padding: mobile ? '14px 12px 42px' : '18px 22px 48px', display: 'grid', gap: 14 }}>
       <section style={{ ...CARD, padding: 16, display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'end' }}>
-        <label style={{ minWidth: 220 }}><Label>Courier</Label><select aria-label="Courier" style={{ ...FIELD, width: '100%', height: 40 }} value={courierId} onChange={(e) => { setLoading(true); setCourierId(e.target.value); }}>{couriers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+        <label style={{ minWidth: 220 }}><Label>Courier</Label><select aria-label="Courier" style={{ ...FIELD, width: '100%', height: 40 }} value={courierId} onChange={(e) => { setLoading(true); setCourierId(e.target.value); }}>{couriers.map((c) => <option key={c.id} value={c.id}>{c.name} · {c.aggregator || c.code}</option>)}</select></label>
         <div style={{ flex: 1 }} />
         <select aria-label="Export format" value={format} onChange={(e) => setFormat(e.target.value)} style={{ ...FIELD, height: 38 }}>{FORMATS.map(([id, l]) => <option key={id} value={id}>{l}</option>)}</select>
         <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12.5, color: T.TEXT_SECONDARY, cursor: 'pointer' }}><input type="checkbox" checked={showOff} onChange={(e) => setShowOff(e.target.checked)} style={{ accentColor: BLUE }} />Show switched-off</label>

@@ -1,3 +1,4 @@
+import { parcelBaseSql, parcelChargesSql } from '../lib/parcelCharges.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { withSellerTransaction } from '../db/client.js';
@@ -57,10 +58,12 @@ export async function rtoRoutes(app: FastifyInstance) {
     const args = [p.sellerId, q.from ?? null, q.to ?? null, q.courier ?? null];
     const returned = `s.seller_id = $1 AND s.state IN ('rto','rto_in_transit') AND ${optWindowSql(STARTED_SQL, 2, 3)} AND ($4::text IS NULL OR cp.code = $4)`;
     return withSellerTransaction(p.sellerId, async (client) => {
-      const [totals, stageRows, couriers, attempts, cohort, returnFreight] = await Promise.all([
+      const [totals, stageRows, couriers, attempts, cohort] = await Promise.all([
         client.query(`SELECT count(*)::int AS total, count(*) FILTER (WHERE (${STAGE_SQL}) = 'rto_in_transit')::int AS in_transit_back, count(*) FILTER (WHERE (${STAGE_SQL}) = 'rto_delivered')::int AS delivered_back,
-                             COALESCE(sum(o.cod_amount_paise) FILTER (WHERE o.payment_mode = 'cod'), 0)::bigint AS cod_paise, COALESCE(sum(s.shipping_charge_paise), 0)::bigint AS forward_paise
-                      FROM shipments s JOIN orders o ON o.id = s.order_id JOIN courier_providers cp ON cp.id = s.provider_id WHERE ${returned}`, args),
+                             COALESCE(sum(o.cod_amount_paise) FILTER (WHERE o.payment_mode = 'cod'), 0)::bigint AS cod_paise, COALESCE(sum(${parcelBaseSql} + COALESCE(g.gst,0)),0)::bigint AS paid_paise,
+                             COALESCE(sum(COALESCE(g.rto,0) + COALESCE(g.rto_tax,0)),0)::bigint AS return_paise
+                      FROM shipments s JOIN orders o ON o.id = s.order_id JOIN courier_providers cp ON cp.id = s.provider_id
+                      LEFT JOIN (${parcelChargesSql}) g ON g.shipment_id = s.id::text WHERE ${returned}`, args),
         client.query(`SELECT (${STAGE_SQL}) AS stage, count(*)::int AS n FROM shipments s JOIN courier_providers cp ON cp.id = s.provider_id WHERE ${returned} GROUP BY 1`, args),
         // Per courier: parcels booked in the period and how many of them came back.
         client.query(`SELECT cp.code, cp.name, count(*)::int AS shipments, count(*) FILTER (WHERE s.state IN ('rto','rto_in_transit'))::int AS rto,
@@ -72,9 +75,6 @@ export async function rtoRoutes(app: FastifyInstance) {
         client.query(`SELECT count(*) FILTER (WHERE s.state IN ('delivered','rto','rto_in_transit','lost'))::int AS finished, count(*) FILTER (WHERE s.state IN ('rto','rto_in_transit'))::int AS rto
                       FROM shipments s JOIN courier_providers cp ON cp.id = s.provider_id
                       WHERE s.seller_id = $1 AND s.state <> 'cancelled' AND ${optWindowSql('s.created_at', 2, 3)} AND ($4::text IS NULL OR cp.code = $4)`, args),
-        // What the return journeys cost (one wallet debit per returned parcel), for the parcels listed above.
-        client.query(`SELECT COALESCE(sum(w.amount_paise), 0)::bigint AS v FROM wallet_entries w JOIN shipments s ON s.id::text = w.reference_id JOIN courier_providers cp ON cp.id = s.provider_id
-                      WHERE w.reference_type = 'shipment_rto' AND w.entry_type = 'debit' AND ${returned}`, args),
       ]);
       const t = totals.rows[0]; const c = cohort.rows[0];
       return {
@@ -82,7 +82,7 @@ export async function rtoRoutes(app: FastifyInstance) {
         finished: c.finished, rtoRatePct: pct(c.rto, c.finished),
         codReturnedPaise: Number(t.cod_paise),
         // Forward freight already paid on the returned parcels, the extra return freight charged, and what the seller paid in all for them.
-        forwardFreightPaise: Number(t.forward_paise), returnFreightPaise: Number(returnFreight.rows[0].v), freightOnRtoPaise: Number(t.forward_paise) + Number(returnFreight.rows[0].v),
+        forwardFreightPaise: Number(t.paid_paise) - Number(t.return_paise), returnFreightPaise: Number(t.return_paise), freightOnRtoPaise: Number(t.paid_paise),
         couriers: couriers.rows.map((r) => ({ code: r.code, name: r.name, shipments: r.shipments, rto: r.rto, finished: r.finished, ratePct: pct(r.rto, r.finished) })),
         // Delivery attempts made before the parcel went back (0 = the courier returned it without an NDR).
         attempts: [[0, 'No NDR'], [1, '1 attempt'], [2, '2 attempts'], [3, '3 attempts']].map(([k, label]) => ({ label, n: attempts.rows.filter((r) => (k === 3 ? r.attempts >= 3 : r.attempts === k)).reduce((x, r) => x + r.n, 0) })),

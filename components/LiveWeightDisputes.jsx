@@ -1,4 +1,5 @@
 'use client';
+import FitTable from './FitTable';
 
 import { askConfirm } from '@/lib/dialog';
 import { useEffect, useMemo, useState } from 'react';
@@ -131,7 +132,7 @@ export default function LiveWeightDisputes({ mobile }) {
         {openSelected.length > 0 && <div style={{ margin: '0 14px 10px', padding: '8px 12px', borderRadius: 8, background: '#3877fc0d', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 13 }}><b style={{ color: T.TEXT }}>{openSelected.length} selected</b><Btn small disabled={busy} onClick={() => bulk('dispute')}>Dispute all</Btn><Btn small danger disabled={busy} onClick={() => bulk('accept')}>Accept all charges</Btn><Btn small onClick={() => setSelected(new Set())}>Clear</Btn></div>}
         {data.error ? <div style={{ padding: 24, color: T.RED, fontSize: 13 }}>{data.error}</div> : (
           <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', minWidth: 980, borderCollapse: 'collapse' }}>
+            <FitTable style={{ width: '100%', minWidth: 980, borderCollapse: 'collapse' }}>
               <thead><tr><th style={{ width: 40, padding: '10px 14px', background: T.TABLE_HEAD_BG }} />{['Order / AWB', 'Courier', 'Declared → Billed', 'Extra charge', 'On hold', 'Respond by', 'Status', 'Action'].map((h) => <th key={h} style={{ padding: '10px 12px', textAlign: 'left', fontSize: 11.5, color: T.TEXT_MUTED, background: T.TABLE_HEAD_BG, fontWeight: 700 }}>{h}</th>)}</tr></thead>
               <tbody>
                 {loading && <tr><td colSpan={9} style={{ padding: 28, textAlign: 'center', color: T.TEXT_MUTED, fontSize: 13 }}>Loading weight discrepancies…</td></tr>}
@@ -153,7 +154,7 @@ export default function LiveWeightDisputes({ mobile }) {
                   );
                 })}
               </tbody>
-            </table>
+            </FitTable>
           </div>
         )}
         <Pagination page={list.page} pages={list.pages} size={list.size} total={list.total} loading={list.loading && !list.items.length} onPage={list.setPage} onSize={list.setSize} noun="results" />

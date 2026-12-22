@@ -1,3 +1,4 @@
+import { addressLines, grams } from '../shared/orderValues.js';
 import { customerIdFor } from './customers.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { PoolClient } from 'pg';
@@ -274,7 +275,7 @@ export async function importOrder(ch: Channel, node: Node): Promise<ImportResult
     if (!wh) throw new Error('Add a pickup warehouse before importing orders.');
 
     // Shopify gives no box size and often no weight: a small default box (10 x 10 x 5 cm) and 250 g put the order straight into Ready to ship; the seller can edit it before booking.
-    const totalQty = lines.reduce((n, l) => n + Math.max(1, l.quantity | 0), 0) || 1; const orderWeight = Math.round(Number(node.totalWeight) || 0) > 0 ? Math.round(Number(node.totalWeight)) : DEFAULT_WEIGHT_G;
+    const totalQty = lines.reduce((n, l) => n + Math.max(1, l.quantity | 0), 0) || 1; const orderWeight = Number(node.totalWeight) > 0 ? grams(Number(node.totalWeight), 2_147_483_647) : DEFAULT_WEIGHT_G;
     let items = lines.map((l) => ({ sku: String(l.sku || 'NA').slice(0, 80), name: String(l.title || 'Item').trim().slice(0, 200).padEnd(2, ' '), quantity: Math.min(10_000, Math.max(1, l.quantity | 0)), unit: paise(l.originalUnitPriceSet), weightG: Math.round(orderWeight / totalQty) }));
     if (items.length > 5) { // the DB allows 5 products per order: fold the tail into one line so no order is lost
       const rest = items.slice(4);
@@ -288,7 +289,11 @@ export async function importOrder(ch: Channel, node: Node): Promise<ImportResult
     // Missing/odd consignee data still imports (placeholder values) so the order lands in Track > Channel orders where the seller can correct it.
     const name = String(ship.name || node.customer?.displayName || 'Customer').trim().slice(0, 120).padEnd(2, ' '); const phone = tenDigits(String(ship.phone || node.phone || node.customer?.phone || ''));
     const zip = String(ship.zip ?? '').replace(/\s/g, ''); const pin = /^\d{6}$/.test(zip) ? zip : '000000';
-    const customer = { id: await customerIdFor(c, ch.seller_id, { fullName: name, email: node.email || node.customer?.email || null, phone, addressLine1: String(ship.address1 || 'Address missing').slice(0, 200), addressLine2: ship.address2 || null, city: String(ship.city || 'Unknown').slice(0, 80), state: String(ship.province || 'Unknown').slice(0, 80), pincode: pin, companyName: ship.company || null }) };
+    const first = String(ship.address1 || 'Address missing');
+    const second = String(ship.address2 || '');
+    // Keep the original text even if it needs manual correction for a specific courier.
+    const delivery = addressLines(first, second) ?? { addressLine1: first, addressLine2: second };
+    const customer = { id: await customerIdFor(c, ch.seller_id, { fullName: name, email: node.email || node.customer?.email || null, phone, ...delivery, city: String(ship.city || 'Unknown').slice(0, 80), state: String(ship.province || 'Unknown').slice(0, 80), pincode: pin, companyName: ship.company || null }) };
 
     const clash = await c.query('SELECT 1 FROM orders WHERE seller_id=$1 AND order_number=$2', [ch.seller_id, node.name]);
     const orderNumber = String(clash.rowCount ? `${node.name}-${ext}` : node.name).slice(0, 100);

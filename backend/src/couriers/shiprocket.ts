@@ -1,3 +1,4 @@
+import { addressLines } from '../shared/orderValues.js';
 import { createHash } from 'node:crypto';
 import { sellerSafeMessage, BOOKING_PAUSED } from '../lib/sellerSafeError.js';
 import { config } from '../config.js';
@@ -217,16 +218,18 @@ export class ShiprocketAdapter implements CourierAdapter {
     } catch (e) { console.error('Could not remember the aggregator order id', (e as Error).message); }
   }
 
-  private async createOrReuseOrder(d: BookingDetails, request: CourierBookingRequest, hub: string): Promise<{ orderId: string; shipmentId: string; reused: boolean }> {
+  private async createOrReuseOrder(d: BookingDetails, request: CourierBookingRequest, hub: string, refreshHub = true): Promise<{ orderId: string; shipmentId: string; reused: boolean; hub: string }> {
     const ref = this.orderRef(d, request);
-    const known = await this.knownOrder(ref); if (known) return { ...known, reused: true };
+    const known = await this.knownOrder(ref); if (known) return { ...known, reused: true, hub };
     const cod = request.paymentMode === 'cod';
     const itemsTotal = d.items.reduce((s, i) => s + i.unitPricePaise * i.quantity, 0);
+    const delivery = addressLines(d.consignee.address1, [d.consignee.address2, d.consignee.landmark].filter(Boolean).join(', '), 190);
+    if (!delivery) throw invalid('This courier needs the delivery address including the landmark to fit on two lines of 190 characters each. Shorten it in Track or choose another courier.');
     const [first, ...rest] = d.consignee.name.trim().split(/\s+/);
     const body = {
       order_id: ref, order_date: istDateTime(), pickup_location: hub, comment: `NEXGO ${d.nexgoOrderId}`,
       billing_customer_name: first, billing_last_name: rest.join(' '),
-      billing_address: [d.consignee.address1, d.consignee.landmark].filter(Boolean).join(', ').slice(0, 190), billing_address_2: (d.consignee.address2 ?? '').slice(0, 190),
+      billing_address: delivery.addressLine1, billing_address_2: delivery.addressLine2 ?? '',
       billing_city: d.consignee.city, billing_pincode: d.consignee.pincode, billing_state: d.consignee.state, billing_country: 'India',
       billing_email: d.consignee.email && EMAIL.test(d.consignee.email) ? d.consignee.email : `${d.nexgoOrderId.toLowerCase()}@${platformDomain()}`, // Shiprocket insists on an e-mail
       billing_phone: tenDigits(d.consignee.phone), shipping_is_billing: true,
@@ -239,13 +242,20 @@ export class ShiprocketAdapter implements CourierAdapter {
     let created: unknown;
     try { created = await this.call('POST', '/orders/create/adhoc', body); }
     catch (e) {
+      // The local pickup name can outlive its registration. Only an explicit
+      // invalid-location rejection is safe to repeat, never a lost answer.
+      if (refreshHub && d.pickupHubId && e instanceof ShiprocketError && e.upstreamStatus === 422 &&
+          /wrong pickup location|invalid pickup location|pickup location (?:does not exist|not found)/i.test(e.detail)) {
+        const registered = await this.ensureHub(d.warehouse);
+        return this.createOrReuseOrder(d, request, registered, false);
+      }
       if (e instanceof ShiprocketError && /pickup/i.test(e.detail) && /location|address|verif|wrong/i.test(e.detail)) throw new ShiprocketError('The pickup address for this warehouse is not ready on the courier network yet (it may need verification). Please contact support.', 502, e.upstreamStatus);
       throw e;
     }
     const orderId = firstString(created, ['order_id', 'data.order_id']); const shipmentId = firstString(created, ['shipment_id', 'data.shipment_id']);
     if (!orderId || !shipmentId) throw new ShiprocketError(`Shiprocket did not accept the order${isObj(created) && typeof created.message === 'string' ? `: ${created.message}` : ' (no order id was returned)'}.`, 502);
     await this.rememberOrder(ref, orderId, shipmentId, d.nexgoOrderId);
-    return { orderId, shipmentId, reused: false };
+    return { orderId, shipmentId, reused: false, hub };
   }
 
   /**
@@ -292,7 +302,7 @@ export class ShiprocketAdapter implements CourierAdapter {
     // Checked BEFORE the Shiprocket order is created: a refused courier used to leave a stray NEW order in the Shiprocket panel.
     const courierId = await this.assertServiceable(d, request, d.externalServiceId);
     const order = await this.createOrReuseOrder(d, request, hub);
-    const result = (awb: string): CourierBookingResult => ({ providerShipmentId: order.orderId, awb, labelAvailable: true, pickupHubId: hub !== d.pickupHubId ? hub : undefined });
+    const result = (awb: string): CourierBookingResult => ({ providerShipmentId: order.orderId, awb, labelAvailable: true, pickupHubId: order.hub !== d.pickupHubId ? order.hub : undefined });
 
     // An earlier attempt may already have shipped this order (our side rolled back, or the answer was lost): reuse it, never ship twice.
     if (order.reused) { const earlier = await this.readAwbStrict(order.orderId); if (earlier) { this.requestPickupLater(order.shipmentId); return result(earlier); } }

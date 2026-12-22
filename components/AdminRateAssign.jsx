@@ -1,4 +1,5 @@
 'use client';
+import FitTable from './FitTable';
 
 import { askConfirm } from '@/lib/dialog';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -143,10 +144,10 @@ export default function AdminRateAssign({ sellerId, mode, mobile }) {
                 {slabs.filter((x) => x.serviceId === svc.id).map((s) => (
                   <div key={s.key} style={{ border: '1px solid var(--ops-border)', borderRadius: 10, overflow: 'hidden', marginBottom: 8 }}>
                     <div style={{ padding: '8px 12px', fontSize: 12.5, color: 'var(--ops-muted)', background: 'var(--ops-surface-2, #f6f8fc)' }}>From {grams(s.minWeightG)} · base weight <b style={{ color: 'var(--ops-text)' }}>{grams(s.baseWeightG)}</b> · additional weight <b style={{ color: 'var(--ops-text)' }}>{grams(s.additionalWeightG)}</b> · COD charge <b style={{ color: 'var(--ops-text)' }}>{s.codFee ? `₹${s.codFee}` : '—'}</b> · COD % <b style={{ color: 'var(--ops-text)' }}>{s.codPct ? `${s.codPct}%` : '—'}</b></div>
-                    <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', minWidth: 640, borderCollapse: 'collapse' }}>
+                    <div style={{ overflowX: 'auto' }}><FitTable style={{ width: '100%', minWidth: 640, borderCollapse: 'collapse' }}>
                       <thead><tr><th style={{ ...TH, textAlign: 'left' }}>Zone</th>{PRICE_COLS.map(([c, l]) => <th key={c} style={TH}>{l}</th>)}</tr></thead>
                       <tbody>{ZONES.map(([z, zl]) => <tr key={z}><td style={{ padding: '8px 10px', fontSize: 13, borderTop: '1px solid var(--ops-border)' }}>{zl}</td>{PRICE_COLS.map(([c]) => <td key={c} style={{ padding: '8px 10px', textAlign: 'center', fontSize: 13, fontVariantNumeric: 'tabular-nums', borderTop: '1px solid var(--ops-border)' }}>{s.zones[z][c] === '' ? '—' : money(toPaise(s.zones[z][c]))}</td>)}</tr>)}</tbody>
-                    </table></div>
+                    </FitTable></div>
                   </div>
                 ))}
               </div>
@@ -197,7 +198,7 @@ export default function AdminRateAssign({ sellerId, mode, mobile }) {
                   <button type="button" aria-label={`Remove configuration ${n + 1}`} onClick={() => setSlabs((all) => all.filter((x) => x.key !== s.key))} style={{ width: 36, height: 36, borderRadius: '50%', border: 'none', background: '#FDECEC', color: '#D93636', fontSize: 15, fontWeight: 800, cursor: 'pointer' }}>✕</button>
                 </div>
                 <div style={{ overflowX: 'auto' }}>
-                  <table style={{ borderCollapse: 'collapse', minWidth: 1060, width: '100%' }}>
+                  <FitTable className="nx-rate-inputs" style={{ borderCollapse: 'collapse' }}>
                     <thead>
                       <tr>
                         <th style={{ ...TH, textAlign: 'left', width: COURIER_COL, minWidth: COURIER_COL, maxWidth: COURIER_COL }}>Courier</th><th style={{ ...TH, minWidth: 80 }}>Mode</th><th style={{ ...TH, minWidth: 100 }}>Weight (kg)</th>
@@ -229,7 +230,7 @@ export default function AdminRateAssign({ sellerId, mode, mobile }) {
                         ])}
                       </tr>
                     </tbody>
-                  </table>
+                  </FitTable>
                 </div>
                 <details style={{ borderTop: '1px solid var(--ops-border)', padding: '10px 20px' }}>
                   <summary style={{ cursor: 'pointer', fontSize: 13, color: 'var(--ops-muted)' }}>COD charges and weight slab start</summary>

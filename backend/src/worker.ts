@@ -56,9 +56,7 @@ async function execute(job: Job) {
     case 'channel.sync': {
       const channelId = String(job.payload.channelId ?? '');
       if (channelId && await loadChannel(channelId)) { await complete(job, { provider: 'shopify', ...(await syncChannel(channelId)) }); return; }
-      // The real provider adapter replaces this deterministic local result.
-      await complete(job, { provider: 'mock', synced: 0, message: 'Connection registered; provider credentials are required to sync real orders.' });
-      return;
+      throw new Error('Store sync unavailable. Check the provider and connection before retrying.');
     }
     case 'shipment.label.generate': {
       const documentId = String(job.payload.documentId ?? '');

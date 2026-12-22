@@ -4,9 +4,6 @@
 //  2) Track > Channel orders: Edit a failed order -> details PATCHed, then a courier
 //     is assigned (LiveTrack onSaved -> assignInBatches). The PATCH body shape is
 //     the one lib/failedOrders.toPatch builds (the Excel path) and OrderEditDialog sends.
-// validate() lives inside the component (not exported), so it is copied here and
-// asserted against the component source below: if the component changes, this
-// test fails loudly instead of testing a stale copy.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,62 +11,7 @@ import { readFileSync } from 'node:fs';
 import { diagnose, toPatch } from '../lib/failedOrders.js';
 import { summarizeBulk, applyAssignmentResults } from '../lib/bulkOutcome.js';
 
-const MAX_PRODUCTS_PER_ORDER = 5;
-const toPaise = (value) => Math.round((Number(value) || 0) * 100);
-
-function validate(order) {
-  const errors = [];
-  const rawPayment = (order.paymentMode || '').toLowerCase().trim();
-  const paymentMode = rawPayment === 'cod' ? 'cod' : 'prepaid';
-  const phone = (order.phone || '').replace(/\D/g, '').slice(-10);
-  const alternatePhone = (order.alternatePhone || '').replace(/\D/g, '').slice(-10);
-  if (!order.orderNumber) errors.push('Order number is required');
-  if (order.clash) errors.push(order.clash);
-  if (rawPayment && !['cod', 'prepaid', 'pp', 'pre-paid', 'pre paid'].includes(rawPayment)) errors.push('Payment type must be COD or Prepaid');
-  if (!order.customerName || order.customerName.length < 2) errors.push('Customer name is required');
-  if (!/^[6-9]\d{9}$/.test(phone)) errors.push('Enter a valid 10-digit phone');
-  if (alternatePhone && !/^[6-9]\d{9}$/.test(alternatePhone)) errors.push('Alternate phone must be a 10-digit number');
-  if (!order.address || order.address.length < 3) errors.push('Address is required');
-  if (!/^\d{6}$/.test(order.pincode || '')) errors.push('Enter a 6-digit pincode');
-  if (order.items.length > MAX_PRODUCTS_PER_ORDER) errors.push(`An order can have at most ${MAX_PRODUCTS_PER_ORDER} products, but this order number has ${order.items.length} product rows. Split it into separate orders`);
-  order.items.forEach((item) => {
-    const at = order.items.length > 1 ? ` (row ${item.line})` : '';
-    if (!item.name || item.name.length < 2) errors.push(`Product name or a saved SKU is required${at}`);
-    if (!(item.quantity > 0 && Number.isInteger(item.quantity))) errors.push(`Quantity must be a whole number${at}`);
-    if (item.hsn && !/^\d{4,8}$/.test(item.hsn)) errors.push(`HSN must be 4–8 digits${at}`);
-    if (item.totalPrice !== undefined && item.totalPrice !== '' && Math.abs(item.quantity * (item.pricePaise / 100) - Number(item.totalPrice)) > 0.01) errors.push(`Total price does not match quantity × unit price${at}`);
-  });
-  const weightG = order.items.reduce((sum, item) => sum + item.quantity * item.weight, 0);
-  if (!(weightG > 0)) errors.push('Weight (g) is required');
-  const dims = [order.length, order.width, order.height].map((v) => Math.round((Number(v) || 0) * 10));
-  const dimCount = dims.filter((d) => d > 0).length;
-  if (dimCount !== 3) errors.push('Length, breadth and height (cm) are required');
-  const subtotal = order.items.reduce((sum, item) => sum + item.quantity * item.pricePaise, 0);
-  const codAmountPaise = paymentMode === 'cod' ? (order.codAmount ? toPaise(order.codAmount) : subtotal) : 0;
-  if (paymentMode === 'cod' && !(codAmountPaise > 0)) errors.push('COD orders need a value to collect');
-  if (paymentMode === 'cod' && codAmountPaise > subtotal) errors.push('COD amount cannot exceed the order value');
-  return { ...order, phone, alternatePhone, paymentMode, codAmountPaise, subtotal, weightG, dims: dimCount === 3 ? dims : null, errors, quote: null };
-}
-
-// ---- the copy above must match the component, or this whole file is testing fiction ----
-test('validate() copy matches LiveBulkOrderImport.jsx', () => {
-  const src = readFileSync(new URL('../components/LiveBulkOrderImport.jsx', import.meta.url), 'utf8');
-  // The component splits its signature across lines differently; compare the body markers that matter.
-  for (const marker of [
-    "if (!/^[6-9]\\d{9}$/.test(phone)) errors.push('Enter a valid 10-digit phone')",
-    "if (!(weightG > 0)) errors.push('Weight (g) is required')",
-    "if (dimCount !== 3) errors.push('Length, breadth and height (cm) are required')",
-    "errors.push('COD amount cannot exceed the order value')",
-    'dims: dimCount === 3 ? dims : null',
-  ]) assert.ok(src.includes(marker), `component no longer contains: ${marker}`);
-});
-
-// The exact merge saveEditOrder performs (LiveBulkOrderImport): form over row, edited weight into item 0, re-validate.
-function editedRow(row, editForm) {
-  const base = { ...row, ...editForm };
-  const items = (base.items || []).map((item, i) => (i === 0 ? { ...item, weight: Number(editForm.weight) || 0 } : item));
-  return validate({ ...base, items, warehouseId: row.warehouseId, whCode: row.whCode, warehouseCode: row.warehouseCode });
-}
+import { validate, editedRow } from '../lib/bulkOrders.mjs';
 
 const failedBulkRow = {
   orderNumber: '#LN5274', customerName: 'Krrish', phone: '6299465589', alternatePhone: '', email: '', companyName: '',
@@ -107,7 +49,7 @@ test('bulk edit-save: COD amount above order value is refused; blank COD means c
 
 test('bulk edit-save: missing size blocks with its reason', () => {
   const fixed = editedRow(failedBulkRow, { ...goodForm, length: '', width: '', height: '' });
-  assert.ok(fixed.errors.includes('Length, breadth and height (cm) are required'));
+  assert.ok(fixed.errors.includes('Length, breadth and height must each be 1 to 500 cm'));
   assert.equal(fixed.dims, null); // nothing half sent to the API
 });
 
@@ -184,7 +126,7 @@ test('wiring: bulk modal has a visible Save & Create button and a definite heigh
 test('wiring: Track Channel orders rows have Edit, save assigns a courier, no dead Fix order button', () => {
   const src = readFileSync(new URL('../components/LiveTrack.jsx', import.meta.url), 'utf8');
   assert.ok(src.includes("r.state === 'failed' && <Btn small primary"), 'failed rows get the Edit button');
-  assert.ok(src.includes('const { results } = await assignInBatches([id]);'), 'saving a fixed order assigns a courier');
+  assert.ok(src.includes('const results = await assignInBatches([id]);'), 'saving a fixed order assigns a courier');
   assert.ok(!src.includes('>Fix order<'), 'the old tab-jump button is gone');
   assert.ok(src.includes('onEdit={setEditOrder}'), 'detail panel Edit opens the same dialog');
 });

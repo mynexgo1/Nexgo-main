@@ -16,6 +16,7 @@
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { MAX_WEIGHT_G, QUOTE_MAX_G } from '../backend/src/shared/orderValues.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const OUTPUT = join(ROOT, 'lib', 'server', 'apiSpec.json');
@@ -188,7 +189,8 @@ class ZodReader {
     return { type: 'object', properties: props, ...(required.length ? { required } : {}) };
   }
   modify(s, m, raw) {
-    const num = this.literal(raw.split(',')[0] ?? '');
+    const arg = (raw.split(',')[0] ?? '').trim();
+    const num = arg === 'MAX_WEIGHT_G' ? MAX_WEIGHT_G : arg === 'QUOTE_MAX_G' ? QUOTE_MAX_G : this.literal(arg);
     const isArr = s.type === 'array'; const isStr = s.type === 'string'; const isNum = s.type === 'number' || s.type === 'integer';
     const sub = (text) => new ZodReader(text, this.resolve, this.depth).expr();
     switch (m) {

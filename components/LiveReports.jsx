@@ -1,4 +1,5 @@
 'use client';
+import FitTable from './FitTable';
 
 import { useCallback, useEffect, useState } from 'react';
 import { reportsApi } from '@/lib/api';
@@ -126,10 +127,10 @@ export default function LiveReports({ mobile }) {
               </div>
               {preview?.rows?.length ? (
                 <div style={{ overflowX: 'auto', borderTop: `1px solid ${T.DIVIDER}` }}>
-                  <table style={{ width: '100%', minWidth: 640, borderCollapse: 'collapse' }}>
+                  <FitTable style={{ width: '100%', minWidth: 640, borderCollapse: 'collapse' }}>
                     <thead><tr>{preview.columns.map((h) => <th key={h} style={{ padding: '10px 14px', textAlign: 'left', fontSize: 10.5, letterSpacing: '.07em', color: T.TEXT_MUTED, background: T.TABLE_HEAD_BG, textTransform: 'uppercase', whiteSpace: 'nowrap' }}>{h}</th>)}</tr></thead>
                     <tbody>{preview.rows.map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j} style={{ padding: '10px 14px', borderTop: `1px solid ${T.DIVIDER}`, color: T.TEXT_LABEL, fontSize: 12.5, whiteSpace: 'nowrap' }}>{c === null || c === '' ? '—' : String(c)}</td>)}</tr>)}</tbody>
-                  </table>
+                  </FitTable>
                 </div>
               ) : <div style={{ padding: '0 16px 12px', color: T.TEXT_SECONDARY, fontSize: 13 }}>No records matched this period and filter. Try a wider date range.</div>}
               <div style={{ padding: 16, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
