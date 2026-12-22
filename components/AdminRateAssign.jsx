@@ -18,11 +18,205 @@ const errText = (e, fallback) => (e instanceof ApiError ? e.message : fallback);
 const PRICE_COLS = [['fwdBase', 'Forward base'], ['fwdAdd', 'Forward additional'], ['rtoBase', 'RTO base'], ['rtoAdd', 'RTO additional']];
 const grams = (g) => (g >= 1000 ? `${g / 1000} kg` : `${g} g`);
 const money = (paise) => (paise === null || paise === undefined ? '—' : `₹${(Number(paise) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+const courierWeightG = (serviceName, fallbackG) => {
+  const match = String(serviceName || '').match(/(?:^|[^0-9])(\d+(?:\.\d+)?)\s*(kg|g(?:ms?|ram(?:s)?))?\b/i);
+  if (!match) return fallbackG;
+  const amount = Number(match[1]);
+  if (!Number.isFinite(amount) || amount <= 0) return fallbackG;
+  const unit = String(match[2] || '').toLowerCase();
+  return unit.startsWith('kg') ? Math.round(amount * 1000) : Math.round(amount);
+};
 
 function Btn({ children, onClick, primary, disabled, danger }) {
   return <button type="button" disabled={disabled} onClick={onClick} style={{ minHeight: 34, padding: '0 13px', borderRadius: 8, border: primary ? '1px solid var(--ac, #3877fc)' : '1px solid var(--ops-border)', background: primary ? 'var(--ac, #3877fc)' : 'var(--ops-surface)', color: primary ? '#fff' : danger ? '#B23A2B' : 'var(--ops-heading)', fontSize: 12.5, fontWeight: 720, cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.55 : 1, whiteSpace: 'nowrap' }}>{children}</button>;
 }
 const Label = ({ children }) => <label style={{ display: 'grid', gap: 4, fontSize: 12, color: 'var(--ops-muted)', minWidth: 0 }}>{children}</label>;
+
+const BRAND = { Delhivery: '#C8102E', 'Blue Dart': '#0057B8', XpressBees: '#F58220', 'Ecom Express': '#D2232A', DTDC: '#1B3A8A', 'Ekart Logistics': '#2874F0', 'India Post': '#D22030', 'Shree Maruti': '#E11D48', Lorrigo: '#6C63FF', Shiprocket: '#0084FF' };
+
+const ZONE_INFO = [['within_city', 'Zone A', 'Within City'], ['within_state', 'Zone B', 'Within State'], ['metro_to_metro', 'Zone C', 'Metro to Metro'], ['rest_of_india', 'Zone D', 'Rest of India'], ['ne_jk', 'Zone E', 'North-East & J&K']];
+
+const HEAD = { padding: '8px 6px', textAlign: 'center', fontSize: 12.5, fontWeight: 750, color: '#0b1f44', background: '#f6f8fc', borderLeft: '1px solid var(--ops-border)' };
+
+const ZONE_SUBHEAD = { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4, marginTop: 8, textAlign: 'left', fontSize: 9.5, lineHeight: 1.55, fontWeight: 500, color: '#526274' };
+
+const CELL = { padding: '12px 10px', borderTop: '1px solid var(--ops-border)', verticalAlign: 'middle', borderLeft: '1px solid var(--ops-border)' };
+
+const courierMode = (service) => (/air|express/i.test(service?.type || '') ? 'Air' : 'Surface');
+
+function ZoneCell({ rate, cod }) {
+  if (!rate) return <td style={{ ...CELL, color: 'var(--ops-muted)', textAlign: 'center' }}>—</td>;
+  const sameRto = Number(rate.rtoBasePaise) === Number(rate.basePaise) && Number(rate.rtoAdditionalPaise) === Number(rate.additionalPaise);
+  const row = (a, b, strong) => (
+    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4, fontVariantNumeric: 'tabular-nums', fontWeight: strong ? 700 : 500, color: strong ? '#0b1f44' : '#526274' }}>
+      <span>{a}</span><span>{b}</span>
+    </div>
+  );
+  return (
+    <td style={CELL}>
+      <div style={{ display: 'grid', gap: 3, fontSize: 12.5, minWidth: 116 }}>
+        {row(money(rate.basePaise), money(rate.rtoBasePaise), true)}
+        {row(money(rate.additionalPaise), money(rate.rtoAdditionalPaise))}
+        {row(cod ? money(rate.codFeePaise) : '—', cod ? `${(rate.codPercentBps / 100).toFixed(rate.codPercentBps % 100 ? 1 : 0)}%` : '—')}
+        {sameRto && <span style={{ justifySelf: 'start', marginTop: 2, padding: '1px 8px', borderRadius: 99, background: '#E3F4EC', color: '#14724F', fontSize: 10.5, fontWeight: 750 }}>Same RTO</span>}
+      </div>
+    </td>
+  );
+}
+
+
+function ViewMode({ sellerId }) {
+  const router = useRouter();
+  const [setup, setSetup] = useState(null);
+  const [viewData, setViewData] = useState(null);
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    let live = true;
+    apiFetch(`/v1/admin/sellers/${sellerId}/rate-setup`)
+      .then((x) => {
+        if (!live) return;
+        setSetup(x);
+        const svcById = new Map(x.services.map((s) => [s.id, s]));
+        const servicesMap = new Map();
+        for (const r of x.rates) {
+          const svc = svcById.get(r.service_id);
+          if (!svc) continue;
+          const key = `${svc.provider_name}|${svc.name}`;
+          if (!servicesMap.has(key)) {
+            servicesMap.set(key, {
+              providerName: svc.provider_name,
+              serviceName: svc.name,
+              serviceType: svc.type,
+              codEnabled: !!svc.cod_enabled,
+              aggregator: svc.aggregator || null,
+              weightBands: new Map(),
+            });
+          }
+          const service = servicesMap.get(key);
+          if (!service.weightBands.has(r.min_weight_g)) {
+            service.weightBands.set(r.min_weight_g, {
+              fromWeightG: r.min_weight_g,
+              baseWeightG: r.base_weight_g,
+              additionalWeightG: r.additional_weight_g,
+              codFeePaise: r.cod_fee_paise,
+              codPercentBps: r.cod_percent_bps || 0,
+              zones: {},
+            });
+          }
+          service.weightBands.get(r.min_weight_g).zones[r.zone_code] = {
+            basePaise: r.base_price_paise,
+            additionalPaise: r.additional_price_paise,
+            rtoBasePaise: r.rto_base_price_paise ?? r.base_price_paise,
+            rtoAdditionalPaise: r.rto_additional_price_paise ?? r.additional_price_paise,
+          };
+        }
+        for (const service of servicesMap.values()) {
+          for (const band of service.weightBands.values()) {
+            const national = band.zones.national;
+            if (national) {
+              for (const [zoneCode] of ZONE_INFO) {
+                if (!band.zones[zoneCode]) band.zones[zoneCode] = national;
+              }
+            }
+          }
+        }
+        setViewData({ card: x.card, services: [...servicesMap.values()] });
+      })
+      .catch((e) => { if (live) setError(e); });
+    return () => { live = false; };
+  }, [sellerId]);
+
+  if (error) return <div style={{ padding: '28px' }}><div style={{ ...CARD, padding: 28, color: 'var(--ops-muted)', fontSize: 13.5 }}>{error instanceof ApiError && error.status === 401 ? 'Sign in as a platform administrator.' : error instanceof ApiError && error.status === 404 ? 'This seller was not found.' : 'The rate card could not be loaded.'}</div></div>;
+  if (!setup) return <div style={{ padding: '28px' }}><div style={{ ...CARD, padding: 28, color: 'var(--ops-muted)' }}>Loading rate card…</div></div>;
+  if (!viewData) return <div style={{ padding: '28px' }}><div style={{ ...CARD, padding: 28, color: 'var(--ops-muted)' }}>Loading rate card…</div></div>;
+
+  const { card, services } = viewData;
+  const allRows = [];
+  for (const service of services) {
+    let isFirst = true;
+    for (const band of service.weightBands.values()) {
+      allRows.push({ service, band, isFirst });
+      isFirst = false;
+    }
+  }
+
+  return (
+    <div style={{ padding: '18px 28px 48px' }}>
+      <div style={{ ...CARD, padding: 16, marginBottom: 14, display: 'flex', gap: 12, justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
+        <div>
+          <b style={{ fontSize: 16, color: 'var(--ops-heading)' }}>{setup.seller.legal_name}</b>
+          <span style={{ marginLeft: 8, fontFamily: 'var(--font-mono, ui-monospace, monospace)', fontWeight: 700, fontSize: 12.5 }}>{setup.seller.nexgo_code}</span>
+          <div style={{ color: 'var(--ops-muted)', fontSize: 12.5, marginTop: 3 }}>{card ? `Active rate card: ${card.name || 'Seller rate card'}  ( Since ${dateOnly(card.effective_from)})` : 'No active rate card'}</div>
+        </div>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button type="button" style={{ minHeight: 34, padding: '0 13px', borderRadius: 8, border: '1px solid var(--ops-border)', background: 'var(--ops-surface)', color: 'var(--ops-heading)', fontWeight: 720, fontSize: 12.5, cursor: 'pointer' }} onClick={() => router.push('/admin/rate-cards')}>All rate cards</button>
+          <button type="button" style={{ minHeight: 34, padding: '0 13px', borderRadius: 8, border: '1px solid var(--ac, #3877fc)', background: 'var(--ac, #3877fc)', color: '#fff', fontWeight: 720, fontSize: 12.5, cursor: 'pointer' }} onClick={() => router.push(`/admin/rate-cards/${sellerId}/assign`)}>Assign courier &amp; rates</button>
+        </div>
+      </div>
+
+      {!card ? (
+        <div style={{ ...CARD, padding: 28, color: 'var(--ops-muted)' }}>No rates are assigned to this seller yet. Use <b>Assign courier & rates</b> to set them.</div>
+      ) : allRows.length === 0 ? (
+        <div style={{ ...CARD, padding: 28, color: 'var(--ops-muted)' }}>No rates are assigned to this seller yet. Use <b>Assign courier & rates</b> to set them.</div>
+      ) : (
+        <div style={{ ...CARD, overflow: 'hidden' }}>
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', minWidth: 980, borderCollapse: 'collapse' }}>
+              <thead><tr>
+                <th style={{ ...HEAD, borderLeft: 0, minWidth: 132 }} aria-label="Courier" />
+                <th style={{ ...HEAD, width: 70, verticalAlign: 'middle' }}>Mode</th>
+                {ZONE_INFO.map(([code, label, name]) => (
+                  <th key={code} style={{ ...HEAD, minWidth: 130, verticalAlign: 'top' }}>
+                    <span style={{ display: 'block', fontWeight: 750 }}>{label}</span>
+                    <small style={{ display: 'block', marginTop: 2, fontSize: 10, lineHeight: 1.3, fontWeight: 500, color: '#526274' }}>({name})</small>
+                    <div style={ZONE_SUBHEAD}>
+                      <span>Forward<br />Add. forward<br />COD charges</span>
+                      <span>RTO<br />Add. RTO<br />COD %</span>
+                    </div>
+                  </th>
+                ))}
+              </tr></thead>
+              <tbody>
+                {allRows.map(({ service, band, isFirst }) => (
+                  <tr key={`${service.providerName}|${service.serviceName}|${band.fromWeightG}`}>
+                    <td style={{ ...CELL, borderLeft: 0 }}>
+                      {isFirst && <>
+                        {(() => {
+                          const duplicateName = new RegExp(`^${service.providerName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*`, 'i');
+                          const displayName = service.serviceName.replace(duplicateName, '').trim();
+                          const fullName = displayName && displayName !== service.providerName
+                            ? `${service.providerName} ${displayName}`
+                            : service.providerName;
+                          return <b style={{ color: BRAND[service.providerName] || '#0b1f44', fontSize: 13.5, whiteSpace: 'nowrap' }}>{fullName}</b>;
+                        })()}
+                        {service.aggregator && <small style={{ display: 'block', color: 'var(--ops-muted)', marginTop: 2 }}>via {service.aggregator}</small>}
+                      </>}
+                      {(() => {
+                        const courierBaseWeightG = courierWeightG(service.serviceName, band.baseWeightG);
+                        const nameMatch = String(service.serviceName || '').match(/(?:^|[^0-9])(\d+(?:\.\d+)?)\s*(kg|g(?:ms?|ram(?:s)?))?\b/i);
+                        const courierAdditionalWeightG = nameMatch ? courierBaseWeightG : band.additionalWeightG;
+                        return (
+                          <small style={{ display: 'block', color: 'var(--ops-muted)', marginTop: 6, lineHeight: 1.5 }}>
+                            From {grams(band.fromWeightG)} · base weight <b style={{ color: 'var(--ops-text)' }}>{grams(courierBaseWeightG)}</b> · additional weight <b style={{ color: 'var(--ops-text)' }}>{grams(courierAdditionalWeightG)}</b>
+                          </small>
+                        );
+                      })()}
+                    </td>
+                    <td style={{ ...CELL, textAlign: 'center', fontSize: 12, fontWeight: 650, color: '#526274' }}><span aria-hidden="true" style={{ display: 'block', fontSize: 18 }}>{/air|express/i.test(service.serviceType) ? '✈' : '🚚'}</span>{service.serviceType === 'air' ? 'Air' : 'Surface'}</td>
+                    {ZONE_INFO.map(([code]) => <ZoneCell key={code} rate={band.zones[code] ? { ...band.zones[code], codFeePaise: band.codFeePaise, codPercentBps: band.codPercentBps } : null} cod={service.codEnabled} />)}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+      {card && <p style={{ marginTop: 12, color: '#666', fontSize: 12 }}>Reference only. A parcel is priced using the billed weight, the matching weight slab, zone, COD charge and 18% GST. Billed weight is the higher of dead weight and volumetric weight (L × B × H ÷ 5000).</p>}
+    </div>
+  );
+}
+
 
 export default function AdminRateAssign({ sellerId, mode, mobile }) {
   const router = useRouter();
@@ -75,7 +269,7 @@ export default function AdminRateAssign({ sellerId, mode, mobile }) {
     } finally { setFetching(false); }
   };
 
-  useEffect(() => { if (assign) apiFetch('/v1/admin/rate-cards').then((d) => setCards(d.items || [])).catch(() => {}); }, [assign]);
+  useEffect(() => { if (assign) apiFetch('/v1/admin/rate-cards').then((d) => setCards(d.items || [])).catch(() => { }); }, [assign]);
 
   const byProvider = useMemo(() => {
     const groups = new Map();
@@ -96,7 +290,7 @@ export default function AdminRateAssign({ sellerId, mode, mobile }) {
       const { rates, access, used } = buildRatePayload(slabs, offered, setup.services);
       await apiFetch(`/v1/admin/sellers/${sellerId}/rate-cards`, { method: 'POST', body: { name: cardName.trim().length >= 2 ? cardName.trim() : `Rates for ${setup.seller.legal_name}`, rates, access, replaceAll: true } });
       // A courier that was on for the seller and is now switched off.
-      for (const service of setup.services) if (service.access_state === 'enabled' && !used.has(service.id)) await adminApi.setSellerCourierAccess(sellerId, { serviceId: service.id, state: 'disabled', accountMode: 'platform', codEnabled: false, autoAssignEligible: true }).catch(() => {});
+      for (const service of setup.services) if (service.access_state === 'enabled' && !used.has(service.id)) await adminApi.setSellerCourierAccess(sellerId, { serviceId: service.id, state: 'disabled', accountMode: 'platform', codEnabled: false, autoAssignEligible: true }).catch(() => { });
       showToast('Rates saved. New bookings use them; shipments already booked keep their price.');
       router.push(`/admin/rate-cards/${sellerId}`);
     } catch (e) { showToast(errText(e, 'Rates could not be saved'), 'error'); } finally { setBusy(false); }
@@ -126,35 +320,7 @@ export default function AdminRateAssign({ sellerId, mode, mobile }) {
 
   // ---------- view: read only ----------
   if (!assign) {
-    const priced = byProvider.map(([provider, services]) => [provider, services.filter((s) => slabs.some((x) => x.serviceId === s.id))]).filter(([, services]) => services.length);
-    return (
-      <div style={{ padding: pad }}>
-        {header}
-        {!priced.length ? <div style={{ ...CARD, padding: 28, color: 'var(--ops-muted)' }}>No rates are assigned to this seller yet. Use <b>Assign courier &amp; rates</b> to set them.</div> : priced.map(([provider, services]) => (
-          <section key={provider} style={{ ...CARD, padding: 16, marginBottom: 14 }}>
-            <h3 style={{ margin: '0 0 10px', fontSize: 14.5, color: 'var(--ops-heading)' }}>{provider}</h3>
-            {services.map((svc) => (
-              <div key={svc.id} style={{ marginBottom: 14 }}>
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 6 }}>
-                  <b style={{ fontSize: 13.5 }}>{svc.name}</b>{svc.aggregator && <span style={{ border: "1px solid var(--ops-border)", borderRadius: 99, padding: "1px 9px", fontSize: 11.5 }}>via {svc.aggregator}</span>}
-                  <span style={{ border: '1px solid var(--ops-border)', borderRadius: 99, padding: '1px 9px', fontSize: 11.5 }}>{svc.type}</span>
-                  <span style={{ borderRadius: 99, padding: '1px 9px', fontSize: 11.5, background: svc.access_state === 'enabled' ? '#E8F7EF' : '#FFF5DF', color: svc.access_state === 'enabled' ? '#137D50' : '#9B6500', fontWeight: 700 }}>{svc.access_state === 'enabled' ? `Available${svc.cod_enabled ? ' · COD allowed' : ' · prepaid only'}` : 'Not available to the seller'}</span>
-                </div>
-                {slabs.filter((x) => x.serviceId === svc.id).map((s) => (
-                  <div key={s.key} style={{ border: '1px solid var(--ops-border)', borderRadius: 10, overflow: 'hidden', marginBottom: 8 }}>
-                    <div style={{ padding: '8px 12px', fontSize: 12.5, color: 'var(--ops-muted)', background: 'var(--ops-surface-2, #f6f8fc)' }}>From {grams(s.minWeightG)} · base weight <b style={{ color: 'var(--ops-text)' }}>{grams(s.baseWeightG)}</b> · additional weight <b style={{ color: 'var(--ops-text)' }}>{grams(s.additionalWeightG)}</b> · COD charge <b style={{ color: 'var(--ops-text)' }}>{s.codFee ? `₹${s.codFee}` : '—'}</b> · COD % <b style={{ color: 'var(--ops-text)' }}>{s.codPct ? `${s.codPct}%` : '—'}</b></div>
-                    <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', minWidth: 640, borderCollapse: 'collapse' }}>
-                      <thead><tr><th style={{ ...TH, textAlign: 'left' }}>Zone</th>{PRICE_COLS.map(([c, l]) => <th key={c} style={TH}>{l}</th>)}</tr></thead>
-                      <tbody>{ZONES.map(([z, zl]) => <tr key={z}><td style={{ padding: '8px 10px', fontSize: 13, borderTop: '1px solid var(--ops-border)' }}>{zl}</td>{PRICE_COLS.map(([c]) => <td key={c} style={{ padding: '8px 10px', textAlign: 'center', fontSize: 13, fontVariantNumeric: 'tabular-nums', borderTop: '1px solid var(--ops-border)' }}>{s.zones[z][c] === '' ? '—' : money(toPaise(s.zones[z][c]))}</td>)}</tr>)}</tbody>
-                    </table></div>
-                  </div>
-                ))}
-              </div>
-            ))}
-          </section>
-        ))}
-      </div>
-    );
+    return <ViewMode sellerId={sellerId} />;
   }
 
   // ---------- assign: editor (same layout as SwiftCourier's "Shipping Rate Configuration") ----------
@@ -181,8 +347,8 @@ export default function AdminRateAssign({ sellerId, mode, mobile }) {
           <div style={{ display: 'flex', gap: 12, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', marginBottom: 20 }}>
             <h2 style={{ margin: 0, fontSize: 26, color: 'var(--ops-heading)' }}>Shipping Rate Configuration</h2>
             <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-            <button type="button" onClick={addConfig} style={{ height: 46, padding: '0 24px', borderRadius: 12, border: '2px solid var(--ac, #3877fc)', background: 'transparent', color: 'var(--ac, #3877fc)', fontWeight: 740, fontSize: 15, cursor: 'pointer' }}>+&nbsp; Add New Configuration</button>
-            <Btn disabled={fetching} onClick={fetchCouriers}>{fetching ? 'Fetching couriers…' : '⟳ Fetch couriers'}</Btn>
+              <button type="button" onClick={addConfig} style={{ height: 46, padding: '0 24px', borderRadius: 12, border: '2px solid var(--ac, #3877fc)', background: 'transparent', color: 'var(--ac, #3877fc)', fontWeight: 740, fontSize: 15, cursor: 'pointer' }}>+&nbsp; Add New Configuration</button>
+              <Btn disabled={fetching} onClick={fetchCouriers}>{fetching ? 'Fetching couriers…' : '⟳ Fetch couriers'}</Btn>
             </div>
           </div>
 
