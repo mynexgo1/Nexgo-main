@@ -16,7 +16,7 @@ export type ReadinessFacts = {
 };
 export type ReadinessIssue = { code: string; field: string; message: string; action: string };
 
-const FIX = 'Fix it in Track > Needs fixing, then book again.';
+const FIX = 'Fix it in Track > Channel orders, then book again.';
 
 export function readinessIssues(f: ReadinessFacts): ReadinessIssue[] {
   const out: ReadinessIssue[] = [];

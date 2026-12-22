@@ -5,6 +5,10 @@ import { config } from '../config.js';
 import { db, withSellerTransaction } from '../db/client.js';
 import { decryptSecret, encryptSecret } from './crypto.js';
 import { queueCodConfirmation } from './codConfirmation.js';
+import { volumetricWeightG } from './money.js';
+
+const DEFAULT_BOX_MM: [number, number, number] = [100, 100, 50];
+const DEFAULT_WEIGHT_G = 250;
 
 // Shopify Admin GraphQL integration: OAuth helpers, order import, webhook registration and tracking push-back.
 // REST orders are legacy for new apps, so everything (including webhook-triggered imports) goes through GraphQL.
@@ -269,7 +273,8 @@ export async function importOrder(ch: Channel, node: Node): Promise<ImportResult
     const wh = (await c.query<{ id: string }>('SELECT id FROM warehouses WHERE seller_id=$1 AND is_active ORDER BY is_return_address, created_at LIMIT 1', [ch.seller_id])).rows[0];
     if (!wh) throw new Error('Add a pickup warehouse before importing orders.');
 
-    const totalQty = lines.reduce((n, l) => n + Math.max(1, l.quantity | 0), 0) || 1; const orderWeight = Math.max(0, Math.round(Number(node.totalWeight) || 0));
+    // Shopify gives no box size and often no weight: a small default box (10 x 10 x 5 cm) and 250 g put the order straight into Ready to ship; the seller can edit it before booking.
+    const totalQty = lines.reduce((n, l) => n + Math.max(1, l.quantity | 0), 0) || 1; const orderWeight = Math.round(Number(node.totalWeight) || 0) > 0 ? Math.round(Number(node.totalWeight)) : DEFAULT_WEIGHT_G;
     let items = lines.map((l) => ({ sku: String(l.sku || 'NA').slice(0, 80), name: String(l.title || 'Item').trim().slice(0, 200).padEnd(2, ' '), quantity: Math.min(10_000, Math.max(1, l.quantity | 0)), unit: paise(l.originalUnitPriceSet), weightG: Math.round(orderWeight / totalQty) }));
     if (items.length > 5) { // the DB allows 5 products per order: fold the tail into one line so no order is lost
       const rest = items.slice(4);
@@ -280,16 +285,16 @@ export async function importOrder(ch: Channel, node: Node): Promise<ImportResult
     const isCod = (node.paymentGatewayNames ?? []).some((g: string) => COD_GATEWAY.test(g)) && total > 0;
     const outstanding = paise(node.totalOutstandingSet); const codAmount = isCod ? Math.min(total, outstanding > 0 ? outstanding : total) : 0; // part-paid COD: collect only what is still owed
 
-    // Missing/odd consignee data still imports (placeholder values) so the order lands in Track > Needs fixing where the seller can correct it.
+    // Missing/odd consignee data still imports (placeholder values) so the order lands in Track > Channel orders where the seller can correct it.
     const name = String(ship.name || node.customer?.displayName || 'Customer').trim().slice(0, 120).padEnd(2, ' '); const phone = tenDigits(String(ship.phone || node.phone || node.customer?.phone || ''));
     const zip = String(ship.zip ?? '').replace(/\s/g, ''); const pin = /^\d{6}$/.test(zip) ? zip : '000000';
     const customer = { id: await customerIdFor(c, ch.seller_id, { fullName: name, email: node.email || node.customer?.email || null, phone, addressLine1: String(ship.address1 || 'Address missing').slice(0, 200), addressLine2: ship.address2 || null, city: String(ship.city || 'Unknown').slice(0, 80), state: String(ship.province || 'Unknown').slice(0, 80), pincode: pin, companyName: ship.company || null }) };
 
     const clash = await c.query('SELECT 1 FROM orders WHERE seller_id=$1 AND order_number=$2', [ch.seller_id, node.name]);
     const orderNumber = String(clash.rowCount ? `${node.name}-${ext}` : node.name).slice(0, 100);
-    const inserted = await c.query<{ id: string }>(`INSERT INTO orders (seller_id,warehouse_id,customer_id,order_number,external_reference,payment_mode,cod_amount_paise,subtotal_paise,total_weight_g,notes,state,shipping_charges_paise,discount_paise,tax_paise,total_paise,channel,channel_connection_id)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'new',$11,$12,$13,$14,'shopify',$15) ON CONFLICT (seller_id, external_reference) DO NOTHING RETURNING id`,
-    [ch.seller_id, wh.id, customer.id, orderNumber, ext, isCod ? 'cod' : 'prepaid', codAmount, subtotal, orderWeight, node.note ? String(node.note).slice(0, 2000) : null, paise(node.totalShippingPriceSet), paise(node.totalDiscountsSet), paise(node.totalTaxSet), total, ch.id]);
+    const inserted = await c.query<{ id: string }>(`INSERT INTO orders (seller_id,warehouse_id,customer_id,order_number,external_reference,payment_mode,cod_amount_paise,subtotal_paise,total_weight_g,notes,state,shipping_charges_paise,discount_paise,tax_paise,total_paise,channel,channel_connection_id,package_length_mm,package_width_mm,package_height_mm,volumetric_weight_g)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'new',$11,$12,$13,$14,'shopify',$15,$16,$17,$18,$19) ON CONFLICT (seller_id, external_reference) DO NOTHING RETURNING id`,
+    [ch.seller_id, wh.id, customer.id, orderNumber, ext, isCod ? 'cod' : 'prepaid', codAmount, subtotal, orderWeight, node.note ? String(node.note).slice(0, 2000) : null, paise(node.totalShippingPriceSet), paise(node.totalDiscountsSet), paise(node.totalTaxSet), total, ch.id, ...DEFAULT_BOX_MM, volumetricWeightG(...DEFAULT_BOX_MM)]);
     if (!inserted.rows[0]) return 'exists';
     for (const i of items) await c.query('INSERT INTO order_items (order_id,sku,name,quantity,unit_price_paise,weight_g) VALUES ($1,$2,$3,$4,$5,$6)', [inserted.rows[0].id, i.sku, i.name, i.quantity, i.unit, i.weightG]);
     await queueCodConfirmation(c, { sellerId: ch.seller_id, orderId: inserted.rows[0].id, paymentMode: isCod ? 'cod' : 'prepaid', channel: 'shopify', customerName: name, orderNumber });

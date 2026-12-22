@@ -16,7 +16,7 @@ const db = new pg.Client({ connectionString: (process.env.E2E_DATABASE_URL || 'p
 const out = []; const T = (n, ok, d = '') => out.push((ok ? 'PASS ' : 'FAIL ') + n + (d ? ' - ' + d : ''));
 
 // ---- fake Shopify: token endpoint (code + refresh grant with rotation) and a minimal Admin GraphQL
-const fake = { codeForms: [], refreshes: 0, staleRefreshes: 0, refuse: false, current: null, n: 1, tokensSeen: [], life: 60, cc: 0, ccLife: 86399, ccRefuse: false, noOrders: new Set() };
+const fake = { codeForms: [], refreshes: 0, staleRefreshes: 0, refuse: false, current: null, n: 1, tokensSeen: [], life: 60, cc: 0, ccLife: 86399, ccRefuse: false, noOrders: new Set(), orders: [] };
 // The seller's own Dev Dashboard app (client credentials grant): one good pair, and a client id from another Shopify organisation.
 const OWN = { id: 'own-client-id-0123456789abcdef', secret: 'own-app-secret-0123456789abcdef', shop: 'own-app-store.myshopify.com' };
 const readBody = (req) => new Promise((r) => { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => r(b)); });
@@ -43,7 +43,7 @@ const server = http.createServer(async (req, res) => {
     fake.tokensSeen.push(req.headers['x-shopify-access-token']);
     if (body.includes('webhookSubscriptionCreate')) return send(200, { data: { webhookSubscriptionCreate: { userErrors: [] } } });
     if (fake.noOrders.has(req.headers['x-shopify-access-token'])) return send(200, { errors: [{ message: 'Access denied for orders field. Required access: `read_orders` access scope.' }] });
-    return send(200, { data: { orders: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } });
+    return send(200, { data: { orders: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: fake.orders } } });
   }
   send(404, {});
 }).listen(4566);
@@ -121,8 +121,16 @@ T("A webhook signed with NEXGO's app secret for that shop is still accepted (sha
 fake.ccLife = 60;
 r = await own('POST', '/v1/channels/shopify/connect-keys', { shop: OWN.shop, clientId: OWN.id, clientSecret: OWN.secret });
 ownRow.id = (await db.query("SELECT id FROM channel_connections WHERE store_url=$1", [`https://${OWN.shop}`])).rows[0].id; // a disconnected row is replaced on reconnect
+// A Shopify order (no box size, no weight, like real stores) lands in Track > Ready to ship, not Channel orders
+await own('POST', '/v1/warehouses', { name: 'Main', warehouseType: 'primary', contactName: 'Owner', phone: '9876543210', addressLine1: '5 Test Lane', city: 'Mumbai', state: 'Maharashtra', pincode: '400001' });
+const money = (a) => ({ shopMoney: { amount: String(a) } });
+fake.orders = [{ id: 'gid://shopify/Order/5551', legacyResourceId: '5551', name: '#5551', currencyCode: 'INR', displayFinancialStatus: 'PENDING', displayFulfillmentStatus: 'UNFULFILLED', paymentGatewayNames: ['Cash on Delivery (COD)'], totalWeight: 0, totalPriceSet: money(350), totalOutstandingSet: money(350), totalShippingPriceSet: money(0), totalDiscountsSet: money(0), totalTaxSet: money(0), shippingAddress: { name: 'Shop Buyer', phone: '9876543210', zip: '400002', address1: '12 Road', city: 'Mumbai', province: 'Maharashtra', countryCodeV2: 'IN' }, lineItems: { nodes: [{ sku: 'S1', title: 'Phone case', quantity: 1, requiresShipping: true, originalUnitPriceSet: money(350) }] } }];
 const ccBefore = fake.cc;
 r = await own('POST', `/v1/channels/${ownRow.id}/sync`, {});
+fake.orders = [];
+const imp = (await db.query("SELECT o.state::text AS state, o.total_weight_g AS w, o.package_length_mm AS l, o.package_width_mm AS b, o.package_height_mm AS h, o.cod_amount_paise AS cod FROM orders o WHERE o.channel = 'shopify' AND o.external_reference = '5551'")).rows[0];
+const trackRow = (await own('GET', '/v1/shipments/list?tab=ready&pageSize=50')).j;
+T('A Shopify order with no box size or weight gets the default box and 250 g and shows in Ready to ship', imp?.w === 250 && imp.l === 100 && imp.b === 100 && imp.h === 50 && imp.cod === 35000 && JSON.stringify(trackRow).includes('#5551'), JSON.stringify([imp, JSON.stringify(trackRow).slice(0, 300)]));
 T('Sync renews the 24-hour token with the stored keys and calls Shopify with the new one', r.s === 200 && fake.cc > ccBefore && fake.tokensSeen.at(-1) === `cc-${fake.cc}`, `${r.s} ${JSON.stringify(r.j)} cc ${ccBefore}->${fake.cc} seen=${fake.tokensSeen.at(-1)}`);
 T("A webhook signed with the seller's own app secret is accepted", (await ownHook(OWN.secret)) === 200);
 const gone = (await db.query('SELECT state::text AS state FROM channel_connections WHERE id=$1', [ownRow.id])).rows[0];

@@ -1,7 +1,7 @@
 // Focused tests for the two edit-save flows added for failed orders:
 //  1) Bulk upload: Edit a "Not saved" row -> Save & Create creates it in one click
 //     (LiveBulkOrderImport.saveEditOrder re-runs validate() over the edited row).
-//  2) Track > Needs fixing: Edit a failed order -> details PATCHed, then a courier
+//  2) Track > Channel orders: Edit a failed order -> details PATCHed, then a courier
 //     is assigned (LiveTrack onSaved -> assignInBatches). The PATCH body shape is
 //     the one lib/failedOrders.toPatch builds (the Excel path) and OrderEditDialog sends.
 // validate() lives inside the component (not exported), so it is copied here and
@@ -111,7 +111,7 @@ test('bulk edit-save: missing size blocks with its reason', () => {
   assert.equal(fixed.dims, null); // nothing half sent to the API
 });
 
-// ---- Track > Needs fixing: diagnose() finds the problems, toPatch() builds the save body ----
+// ---- Track > Channel orders: diagnose() finds the problems, toPatch() builds the save body ----
 const failedTrackRow = {
   nexgo_order_id: 'NX2512001', order_number: '#LN5236', customer_name: 'Moiz', customer_phone: '123',
   customer_address1: 'H-9, katehar', customer_address2: '', customer_landmark: '', customer_city: 'Hyderabad',
@@ -119,7 +119,7 @@ const failedTrackRow = {
   package_height_mm: 90, payment_mode: 'prepaid', cod_amount_paise: 0, state: 'failed',
 };
 
-test('Track Needs fixing: diagnose() flags exactly the broken fields', () => {
+test('Track Channel orders: diagnose() flags exactly the broken fields', () => {
   assert.deepEqual(diagnose(failedTrackRow), ['Mobile number is not valid (10 digits starting 6-9)']);
   const worse = { ...failedTrackRow, customer_phone: '', customer_address1: '', customer_pincode: '12', total_weight_g: 0, package_length_mm: 0 };
   const problems = diagnose(worse);
@@ -181,7 +181,7 @@ test('wiring: bulk modal has a visible Save & Create button and a definite heigh
   assert.ok(src.includes("/v1/orders/bulk"), 'edit-save creates via the bulk API');
 });
 
-test('wiring: Track Needs fixing rows have Edit, save assigns a courier, no dead Fix order button', () => {
+test('wiring: Track Channel orders rows have Edit, save assigns a courier, no dead Fix order button', () => {
   const src = readFileSync(new URL('../components/LiveTrack.jsx', import.meta.url), 'utf8');
   assert.ok(src.includes("r.state === 'failed' && <Btn small primary"), 'failed rows get the Edit button');
   assert.ok(src.includes('const { results } = await assignInBatches([id]);'), 'saving a fixed order assigns a courier');

@@ -8,7 +8,7 @@ import { Btn } from './Kit';
 const FIELD = { height: 38, boxSizing: 'border-box', width: '100%', border: `1px solid ${T.INPUT_BORDER}`, borderRadius: 8, background: T.SURFACE, color: T.TEXT, padding: '0 10px', fontSize: 13, outline: 'none' };
 const LABEL = { display: 'block', fontSize: 12, fontWeight: 650, color: T.TEXT_LABEL };
 
-// Edit an order that has no courier yet (Track > Ready to ship / Needs fixing). Saves through PATCH /v1/orders/:id/details, the same call as the corrected-file upload,
+// Edit an order that has no courier yet (Track > Ready to ship / Channel orders). Saves through PATCH /v1/orders/:id/details, the same call as the corrected-file upload,
 // so the server refuses it once a shipment exists or a booking is in progress.
 export default function OrderEditDialog({ order, onClose, onSaved }) {
   const o = order;

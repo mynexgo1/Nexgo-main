@@ -36,10 +36,10 @@ export async function billingRoutes(app: FastifyInstance) {
                  CASE WHEN w.entry_type IN ('debit','hold') THEN w.amount_paise ELSE 0 END AS debit_paise,
                  SUM(CASE WHEN w.entry_type IN ('debit','hold') THEN -w.amount_paise ELSE w.amount_paise END) OVER (ORDER BY w.created_at, w.id) AS closing_paise
           FROM wallet_entries w WHERE w.seller_id = $1)`;
-      const from = `FROM ledger l LEFT JOIN shipments s ON l.reference_type IN ('shipment', 'shipment_cancel', 'shipment_rto') AND s.id::text = l.reference_id ${where.length ? `WHERE ${where.join(' AND ')}` : ''}`;
+      const from = `FROM ledger l LEFT JOIN shipments s ON l.reference_type IN ('shipment', 'shipment_cancel', 'shipment_rto', 'shipment_rto_cod') AND s.id::text = l.reference_id ${where.length ? `WHERE ${where.join(' AND ')}` : ''}`;
       const total = Number((await client.query<{ n: string }>(`${cte} SELECT count(*) AS n ${from}`, params)).rows[0].n);
       const rows = await client.query(
-        `${cte} SELECT l.id, l.created_at, CASE l.reference_type WHEN 'shipment' THEN 'Shipping' WHEN 'wallet_recharge' THEN 'Recharge' WHEN 'weight_dispute' THEN 'Weight dispute' WHEN 'shipment_cancel' THEN 'Cancellation refund' WHEN 'shipment_rto' THEN 'RTO charge' WHEN 'cod_remittance' THEN 'COD wallet recovery' WHEN 'gst_arrears' THEN 'GST on earlier parcels' ELSE 'Adjustment' END AS txn_type,
+        `${cte} SELECT l.id, l.created_at, CASE l.reference_type WHEN 'shipment' THEN 'Shipping' WHEN 'wallet_recharge' THEN 'Recharge' WHEN 'weight_dispute' THEN 'Weight dispute' WHEN 'shipment_cancel' THEN 'Cancellation refund' WHEN 'shipment_rto' THEN 'RTO charge' WHEN 'shipment_rto_cod' THEN 'COD charges reversed (RTO)' WHEN 'cod_remittance' THEN 'COD wallet recovery' WHEN 'gst_arrears' THEN 'GST on earlier parcels' ELSE 'Adjustment' END AS txn_type,
                 COALESCE(s.awb, l.reference_id) AS ref_no, upper(substr(replace(l.id::text, '-', ''), 1, 10)) AS txn_id, l.credit_paise, l.debit_paise, l.gst_paise, l.closing_paise, l.description
          ${from} ORDER BY l.created_at DESC, l.id DESC LIMIT ${query.pageSize} OFFSET ${(query.page - 1) * query.pageSize}`, params);
       const balance = await client.query<{ b: string }>(`SELECT COALESCE(SUM(CASE WHEN entry_type IN ('debit','hold') THEN -amount_paise ELSE amount_paise END), 0)::bigint AS b FROM wallet_entries WHERE seller_id = $1`, [p.sellerId]);
@@ -65,7 +65,7 @@ export async function billingRoutes(app: FastifyInstance) {
         LEFT JOIN LATERAL (SELECT COALESCE(sum(wd.additional_charge_paise), 0)::bigint AS extra FROM weight_disputes wd WHERE wd.shipment_id = s.id AND wd.status IN ('accepted', 'lost', 'withdrawn')) d ON true
         LEFT JOIN (SELECT COALESCE(wd.shipment_id::text, w.reference_id) AS shipment_id, SUM(CASE WHEN w.entry_type = 'debit' THEN w.gst_paise ELSE -w.gst_paise END)::bigint AS gst
                      FROM wallet_entries w LEFT JOIN weight_disputes wd ON w.reference_type = 'weight_dispute' AND wd.id::text = w.reference_id
-                    WHERE w.seller_id = $1 AND w.gst_paise IS NOT NULL AND w.reference_type IN ('shipment', 'shipment_cancel', 'weight_dispute') GROUP BY 1) g ON g.shipment_id = s.id::text
+                    WHERE w.seller_id = $1 AND w.gst_paise IS NOT NULL AND w.reference_type IN ('shipment', 'shipment_cancel', 'shipment_rto_cod', 'weight_dispute') GROUP BY 1) g ON g.shipment_id = s.id::text
         WHERE ${where.join(' AND ')}`;
       const money = `CASE WHEN s.state = 'cancelled' THEN 0 ELSE s.shipping_charge_paise END`;
       const total = await client.query<{ n: string; sum: string }>(`SELECT count(*) AS n, COALESCE(sum(${money} + d.extra + COALESCE(g.gst, 0)), 0)::bigint AS sum ${from}`, params);

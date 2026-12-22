@@ -50,7 +50,7 @@ export async function assignBatchRoutes(app: FastifyInstance) {
       notQueued = [
         ...ids.filter((x) => !known.has(x)).map((x) => ({ id: x, reason: 'Order not found.' })),
         ...found.rows.filter((r) => r.shipped || !['new', 'ready_to_ship'].includes(r.state)).map((r) => (r.shipped && r.ship_state !== 'cancelled' ? { id: r.id, reason: 'This order already has a courier.', awb: r.awb ?? undefined, courier: r.courier ?? undefined } : { id: r.id, reason: r.state === 'booked' ? 'This order already has a courier.' : `This order is ${r.state}.` })),
-        ...eligible.rows.filter((r) => !r.ready).map((r) => ({ id: r.id, reason: 'Order details are incomplete. Fix it in Track > Needs fixing, then assign again.' })),
+        ...eligible.rows.filter((r) => !r.ready).map((r) => ({ id: r.id, reason: 'Order details are incomplete. Fix it in Track > Channel orders, then assign again.' })),
       ];
       // Incomplete orders are NOT queued (the booking would refuse them anyway): they come back as `notReady` so the seller can fix them (ORD-004).
       notReady = eligible.rows.filter((r) => !r.ready).map((r) => r.id);
