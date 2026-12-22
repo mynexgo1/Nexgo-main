@@ -14,12 +14,12 @@ const ZONES = [['within_city', 'Zone A', 'Within City'], ['within_state', 'Zone 
 const grams = (g) => (g >= 1000 ? `${g / 1000} kg` : `${g} g`);
 const rs = (paise) => `₹${(Number(paise || 0) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const modeOf = (s) => (/air|express/i.test(s.serviceType || '') ? 'Air' : 'Surface');
-const courierWeightG = (serviceName, fallbackG) => {
-  const match = String(serviceName || '').match(/(?:^|[^0-9])(\d+(?:\.\d+)?)\s*(kg|g(?:ms?|ram(?:s)?))?\b/i);
-  if (!match) return fallbackG;
+const courierWeightG = (serviceName) => {
+  const match = String(serviceName || '').match(/(?:^|[^0-9.])(\d+(?:\.\d+)?)\s*(kg|kgs?|g(?:ms?|rams?))\b/i);
+  if (!match) return null;
   const amount = Number(match[1]);
-  if (!Number.isFinite(amount) || amount <= 0) return fallbackG;
-  return String(match[2] || '').toLowerCase().startsWith('kg') ? Math.round(amount * 1000) : Math.round(amount);
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  return match[2].toLowerCase().startsWith('kg') ? Math.round(amount * 1000) : Math.round(amount);
 };
 
 // The seller's rate card as a zone matrix (read-only information: prices are worked out in the rate calculator).
@@ -114,24 +114,20 @@ export default function LiveRateCard({ mobile, embedded = false }) {
               <tbody>
                 {services.flatMap((s) => slabsOf(s).map((from, idx) => ({ s, from, idx }))).map(({ s, from, idx }) => {
                   const first = rateFor(s, 'within_city', from) || s.slabs.find((l) => l.fromWeightG === from) || s.slabs[0];
-                  const courierBaseWeightG = courierWeightG(s.serviceName, first?.baseWeightG || 500);
-                  const nameMatch = String(s.serviceName || '').match(/(?:^|[^0-9])(\d+(?:\.\d+)?)\s*(kg|g(?:ms?|ram(?:s)?))?\b/i);
-                  const courierAdditionalWeightG = nameMatch ? courierBaseWeightG : (first?.additionalWeightG || 500);
-                  const duplicateName = new RegExp(`^${s.providerName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*`, 'i');
-                  const displayServiceName = s.serviceName.replace(duplicateName, '').trim();
-                  const fullCourierName = displayServiceName && displayServiceName !== s.providerName
-                    ? `${s.providerName} ${displayServiceName}`
-                    : s.providerName;
+                  const namedWeightG = courierWeightG(s.serviceName);
+                  const baseWeightG = namedWeightG || first?.baseWeightG || 500;
+                  const additionalWeightG = namedWeightG || first?.additionalWeightG || 500;
+                  const bandText = from > 0 ? `Parcels from ${grams(from)}` : 'Light parcels (from 0 g)';
                   return (
                     <tr key={`${s.providerCode}:${s.serviceName}:${from}`}>
                       <td style={{ ...CELL, borderLeft: 0 }}>
                         {idx === 0 && <>
-                          <b style={{ color: BRAND[s.providerName] || T.TEXT, fontSize: 13.5, whiteSpace: 'nowrap' }}>{fullCourierName}</b>
+                          <b style={{ color: BRAND[s.providerName] || T.TEXT, fontSize: 14 }}>{s.providerName}</b>
+                          <div style={{ color: T.TEXT, fontSize: 13, fontWeight: 650, marginTop: 2 }}>{s.serviceName}</div>
                           {s.minDays ? <small style={{ display: 'block', color: T.TEXT_MUTED, marginTop: 2 }}>Delivery: {s.minDays === s.maxDays ? `${s.minDays} day${s.minDays === 1 ? '' : 's'}` : `${s.minDays}–${s.maxDays} days`}</small> : null}
                         </>}
-                        <small style={{ display: 'block', color: T.TEXT_MUTED, marginTop: 6, lineHeight: 1.5 }}>
-                          (first {grams(courierBaseWeightG)}, then every {grams(courierAdditionalWeightG)})
-                        </small>
+                        {(slabsOf(s).length > 1 || from > 0) && <small style={{ display: 'block', marginTop: idx === 0 ? 6 : 0, color: T.ACCENT, fontWeight: 700 }}>{bandText}</small>}
+                        <small style={{ display: 'block', color: T.TEXT_MUTED, marginTop: 3 }}>(first {grams(baseWeightG)}, then every {grams(additionalWeightG)})</small>
                       </td>
                       <td style={{ ...CELL, textAlign: 'center', fontSize: 12, fontWeight: 650, color: T.TEXT_SECONDARY }}><span aria-hidden="true" style={{ display: 'block', fontSize: 18 }}>{modeOf(s) === 'Air' ? '✈' : '🚚'}</span>{modeOf(s)}</td>
                       {ZONES.map(([code]) => <ZoneCell key={code} rate={rateFor(s, code, from)} cod={s.codEnabled} />)}
