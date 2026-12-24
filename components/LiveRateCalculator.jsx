@@ -1,5 +1,7 @@
 'use client';
 
+import BoxWeightNote from './BoxWeightNote';
+import { cheapestAtRealWeight, FIX_IN_FORM } from '@/lib/boxWeight';
 import { kgToGrams, QUOTE_MAX_G } from '../backend/src/shared/orderValues.ts';
 import FitTable from './FitTable';
 
@@ -107,6 +109,7 @@ export default function LiveRateCalculator({ mobile, embedded = false }) {
           {result.zoneLabel && <span>Zone: <b style={{ color: T.TEXT }}>{result.zoneLabel}</b></span>}
           {result.destination?.city && <span>To: <b style={{ color: T.TEXT }}>{result.destination.city}, {result.destination.state}</b></span>}
         </div>}
+        {result && <div style={{ padding: '0 18px' }}><BoxWeightNote deadG={result.deadWeightG} billedG={result.chargeableWeightG} lengthMm={form.length * 10} widthMm={form.width * 10} heightMm={form.height * 10} cheapestAtDead={cheapestAtRealWeight(result.quotes)} fix={FIX_IN_FORM} /></div>}
         {result && !rows.length && <div style={{ padding: '4px 18px 22px', color: T.TEXT_SECONDARY, fontSize: 13 }}>{sort === 'cod' ? 'No courier offers cash on delivery here.' : 'No courier can ship this parcel to this pincode.'}{result.unavailable?.length ? ` Not available: ${result.unavailable.map((u) => `${u.provider.name} (${u.reason})`).join(', ')}.` : ''}</div>}
         {rows.length > 0 && (
           <div style={{ overflowX: 'auto' }}>

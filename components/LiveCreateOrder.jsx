@@ -1,5 +1,7 @@
 'use client';
 
+import BoxWeightNote from './BoxWeightNote';
+import { FIX_IN_FORM } from '@/lib/boxWeight';
 import { ADDRESS_ERROR, WEIGHT_ERROR, addressLines, decimal, dimensionsMm, grams, itemTotalG, kgToGrams } from '../backend/src/shared/orderValues.ts';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -198,7 +200,7 @@ export default function LiveCreateOrder({ mobile, flow = 'forward', embedded = f
       if (isReverse) { showToast('Return pickup created. Book a courier from All orders.'); nav('orders'); return; }
       setPlaced({
         id: created.id, order_number: orderNumber.trim(), customer_city: c.city, customer_pincode: c.pincode,
-        total_weight_g: deadWeightG, payment_mode: quoteMode, cod_amount_paise: totals.total, warehouse_name: warehouse.name,
+        total_weight_g: deadWeightG, package_length_mm: dims[0], package_width_mm: dims[1], package_height_mm: dims[2], payment_mode: quoteMode, cod_amount_paise: totals.total, warehouse_name: warehouse.name,
       });
       setChoosing(true);
       showToast('Order saved in Track. Choose a courier now or book it later.');
@@ -324,6 +326,7 @@ export default function LiveCreateOrder({ mobile, flow = 'forward', embedded = f
             <span>Volumetric: <b style={{ color: T.TEXT }}>{hasDims ? `${(volumetricG / 1000).toFixed(3)} kg` : '—'}</b></span>
             <span>Chargeable: <b style={{ color: T.ACCENT }}>{(chargeableG / 1000).toFixed(3)} kg</b></span>
           </div>
+          {hasDims && deadWeightG > 0 && <BoxWeightNote deadG={deadWeightG} billedG={chargeableG} lengthMm={dims[0]} widthMm={dims[1]} heightMm={dims[2]} fix={FIX_IN_FORM} />}
         </Section>
       </fieldset>
 

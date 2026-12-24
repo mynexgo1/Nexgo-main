@@ -1,4 +1,6 @@
 'use client';
+import BoxWeightNote from './BoxWeightNote';
+import { FIX_IN_FORM, volumetricG } from '@/lib/boxWeight';
 import { useState } from 'react';
 import { apiFetch, ApiError } from '@/lib/api';
 import * as T from '@/lib/theme';
@@ -46,6 +48,7 @@ export default function OrderEditDialog({ order, onClose, onSaved }) {
           <label style={LABEL}>Payment mode<select style={{ ...FIELD, marginTop: 5 }} value={v.paymentMode} onChange={set('paymentMode')}><option value="prepaid">Prepaid</option><option value="cod">COD</option></select></label>
           {v.paymentMode === 'cod' && text('COD amount (₹)', 'codAmount', { inputMode: 'decimal' })}
         </div>
+        {(() => { const mm = [v.length, v.width, v.height].map((x) => Number(x) * 10); const g = Number(v.weightG); const vol = volumetricG(...mm); return g > 0 ? <BoxWeightNote deadG={g} billedG={Math.max(g, vol)} lengthMm={mm[0]} widthMm={mm[1]} heightMm={mm[2]} fix={FIX_IN_FORM} /> : null; })()}
         {errors.length > 0 && <ul style={{ margin: '14px 0 0', paddingLeft: 18, color: T.RED, fontSize: 12.5 }}>{errors.map((m) => <li key={m}>{m}</li>)}</ul>}
         <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 18 }}>
           <Btn type="button" onClick={onClose}>Cancel</Btn>

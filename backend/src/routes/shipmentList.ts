@@ -109,7 +109,7 @@ async function fetchSource(client: import('pg').PoolClient, sellerId: string, so
   where.push(keysetBefore(cursor, tsCol, idCol, params));
   params.push(take);
   const select = minimal
-    ? (source === 'shipment' ? `s.id, 'shipment' AS kind, s.state::text AS state, ${tsText(tsCol)} AS ts` : `o.id, 'order' AS kind, ${ORDER_STATE} AS state, ${tsText(tsCol)} AS ts`)
+    ? (source === 'shipment' ? `s.id, 'shipment' AS kind, s.state::text AS state, ${tsText(tsCol)} AS ts` : `o.id, 'order' AS kind, ${ORDER_STATE} AS state, o.total_weight_g, o.volumetric_weight_g, ${tsText(tsCol)} AS ts`)
     : (source === 'shipment' ? `${SHIPMENT_COLUMNS}, 'shipment' AS kind, ${tsText(tsCol)} AS ts` : `${ORDER_COLUMNS}, 'order' AS kind, ${tsText(tsCol)} AS ts`);
   const from = source === 'shipment' ? SHIPMENT_FROM(!minimal) : ORDER_FROM;
   const rows = (await client.query(`SELECT ${select} ${from} WHERE ${where.join(' AND ')} ORDER BY ${tsCol} DESC, ${idCol} DESC LIMIT $${params.length}${skip ? ` OFFSET ${Math.floor(skip)}` : ''}`, params)).rows as Row[];
@@ -211,7 +211,7 @@ export async function shipmentListRoutes(app: FastifyInstance) {
         ORDER_TABS.includes(q.tab) ? fetchSource(client, p.sellerId, 'order', q.tab, q, null, limit + 1, true) : Promise.resolve([]),
       ]);
       const merged = mergeNewestFirst([ships, orders], limit + 1);
-      return { items: merged.slice(0, limit).map((r) => ({ id: r.id, kind: r.kind, state: r.state })), truncated: merged.length > limit };
+      return { items: merged.slice(0, limit).map((r) => ({ id: r.id, kind: r.kind, state: r.state, ...(r.kind === 'order' ? { total_weight_g: r.total_weight_g, volumetric_weight_g: r.volumetric_weight_g } : {}) })) /* weights: the assign dialog flags oversized boxes */, truncated: merged.length > limit };
     });
   });
 

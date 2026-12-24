@@ -8,7 +8,8 @@ import { useAppState } from '@/lib/AppStateContext';
 import * as T from '@/lib/theme';
 import { Btn } from './Kit';
 import { priceParts } from '@/lib/priceParts';
-import { boxNote } from '@/lib/boxWeight';
+import { boxLooksWrong, cheapestAtRealWeight, volumetricG } from '@/lib/boxWeight';
+import BoxWeightNote from './BoxWeightNote';
 
 const CARD = { background: 'var(--nx-surface)', border: '1px solid var(--nx-border)', borderRadius: 12, boxShadow: '0 1px 2px rgba(20,44,66,.04), 0 10px 28px rgba(20,44,66,.055)' };
 const inr = (rupees) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(Number(rupees || 0));
@@ -108,11 +109,7 @@ function SingleOrder({ order, onClose, onDone, onEdit, busy, setBusy }) {
         </div>
         <Btn small disabled={busy} onClick={onClose}>Close</Btn>
       </div>
-      {(() => {
-        const atDead = state.quotes.map((q) => q.deadWeightTotalWithGst).filter((v) => v != null);
-        const note = state.loading ? '' : boxNote({ deadG: order.total_weight_g, billedG: state.billedG, lengthMm: order.package_length_mm, widthMm: order.package_width_mm, heightMm: order.package_height_mm, cheapestAtDead: atDead.length ? Math.min(...atDead) : null });
-        return note ? <div role="note" style={{ marginTop: 14, padding: '10px 12px', borderRadius: 9, background: '#FFF7E0', border: '1px solid #E0B24A', color: '#6B4A00', fontSize: 13, lineHeight: 1.5, display: 'flex', gap: 12, alignItems: 'center', justifyContent: 'space-between' }}><span>{note}</span>{onEdit && <Btn small disabled={busy} onClick={() => onEdit(order)}>Edit order</Btn>}</div> : null;
-      })()}
+      {!state.loading && <BoxWeightNote deadG={order.total_weight_g} billedG={state.billedG} lengthMm={order.package_length_mm} widthMm={order.package_width_mm} heightMm={order.package_height_mm} cheapestAtDead={cheapestAtRealWeight(state.quotes)} action={onEdit && <Btn small disabled={busy} onClick={() => onEdit(order)}>Edit order</Btn>} />}
       {state.loading && <div style={{ padding: 22, textAlign: 'center', fontSize: 13, color: T.TEXT_MUTED }}>Fetching live courier rates…</div>}
       {state.error && <div style={{ marginTop: 14, padding: 12, fontSize: 13, color: T.RED, border: `1px dashed ${T.BORDER}`, borderRadius: 9 }}>{state.error}</div>}
       {state.refusal && <div role="alert" style={{ marginTop: 14, padding: 12, fontSize: 13, color: T.RED, border: `1px solid ${T.RED}`, borderRadius: 9, lineHeight: 1.45 }}>{state.refusal}</div>}
@@ -181,6 +178,10 @@ function ManyOrders({ orders, onClose, onDone, busy, setBusy }) {
         <div><b style={{ fontSize: 16, color: T.TEXT }}>Assign a courier to {orders.length} order{orders.length === 1 ? '' : 's'}</b><div style={{ fontSize: 12.5, color: T.TEXT_MUTED, marginTop: 3 }}>Choose how couriers are picked. Orders the courier cannot take stay in Ready to ship with the reason.</div></div>
         <Btn small disabled={busy} onClick={onClose}>Close</Btn>
       </div>
+      {(() => {
+        const big = orders.filter((o) => boxLooksWrong(o.total_weight_g, o.volumetric_weight_g ?? volumetricG(o.package_length_mm, o.package_width_mm, o.package_height_mm))).length;
+        return big ? <div role="note" style={{ marginTop: 12, padding: '10px 12px', borderRadius: 9, background: '#FFF7E0', border: '1px solid #E0B24A', color: '#6B4A00', fontSize: 13, lineHeight: 1.5 }}>{big} of these order{big === 1 ? ' is' : 's are'} billed by a box more than 3 times heavier than the parcel, so the courier charge is for the box. Close this and check those orders (Track shows &quot;Check box size&quot;) if the size is wrong.</div> : null;
+      })()}
       <div style={{ display: 'grid', gap: 8, marginTop: 14 }}>
         {row('auto', 'Automatic: use my courier priority', 'Each order gets the first courier in your priority list (Settings > Courier rules) that can ship it.')}
         {row('one', 'One courier for all selected orders', 'You pick the courier. Nothing else is tried for these orders.')}

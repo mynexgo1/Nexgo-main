@@ -1,4 +1,5 @@
 'use client';
+import { boxLooksWrong, boxNote, volumetricG } from '@/lib/boxWeight';
 import FitTable from './FitTable';
 
 import { assignInBatches } from '@/lib/assignBatches';
@@ -224,6 +225,13 @@ function RowMenu({ label, items }) {
     </>
   );
 }
+
+// An order not yet booked whose box bills over 3x its real weight: the box size is probably wrong, and the seller would pay for it.
+const boxOf = (r) => {
+  if (!isUnassigned(r) || r.state === 'cancelled') return '';
+  const vol = volumetricG(r.package_length_mm, r.package_width_mm, r.package_height_mm);
+  return boxLooksWrong(r.total_weight_g, vol) ? boxNote({ deadG: r.total_weight_g, billedG: vol, lengthMm: r.package_length_mm, widthMm: r.package_width_mm, heightMm: r.package_height_mm }) : '';
+};
 
 const addressOf = (r) => [r.customer_address1, r.customer_address2, r.customer_landmark].filter(Boolean).join(', ');
 
@@ -691,7 +699,7 @@ export default function LiveTrack({ mobile }) {
                             <td style={CELL}>{r.courier_name ? <><b>{r.courier_name}</b><small style={SUB}>{r.service_name}</small></> : <span style={{ color: T.TEXT_MUTED }}>{assigning(r) ? (r.assignment.state === 'running' ? 'Assigning…' : 'Queued') : 'Not assigned'}</span>}</td>
                             <td style={CELL}>{r.awb ? <b style={{ fontFamily: T.MONO }}>{r.awb}</b> : <span style={{ color: T.TEXT_MUTED }}>—</span>}</td>
                             <td style={CELL}><span style={{ color: waTone(r.whatsapp_status), fontWeight: 650 }}>{WHATSAPP[r.whatsapp_status] || 'Not sent'}</span></td>
-                            <td style={CELL}><Pill state={r.state} />{r.state === 'ready' && r.assignment?.reason && <Reason tone={assigning(r) ? T.TEXT_SECONDARY : T.RED} label={assigning(r) ? 'Waiting' : 'Not booked'} text={r.assignment.reason} />}{late && <small style={{ ...SUB, color: T.RED }}>Delayed · due {day(r.promised_delivery_at)}</small>}{(() => { const n = courierNote(r); return n ? <Reason tone={n.tone} label={n.label} text={n.note} /> : null; })()}</td>
+                            <td style={CELL}><Pill state={r.state} />{(() => { const b = boxOf(r); return b ? <Reason tone="#8A5A00" label="Check box size" text={b} /> : null; })()}{r.state === 'ready' && r.assignment?.reason && <Reason tone={assigning(r) ? T.TEXT_SECONDARY : T.RED} label={assigning(r) ? 'Waiting' : 'Not booked'} text={r.assignment.reason} />}{late && <small style={{ ...SUB, color: T.RED }}>Delayed · due {day(r.promised_delivery_at)}</small>}{(() => { const n = courierNote(r); return n ? <Reason tone={n.tone} label={n.label} text={n.note} /> : null; })()}</td>
                             <td style={CELL} onClick={(e) => e.stopPropagation()}><RowMenu label={`Actions for ${r.order_number}`} items={[
                               ...(bookable(r) ? [{ label: 'Book now', onClick: () => setChooser([r]) }] : []),
                               { label: isUnassigned(r) ? 'Details' : 'Track', onClick: () => setSelectedId(r.id) },
