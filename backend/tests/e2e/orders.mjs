@@ -165,6 +165,14 @@ T('11c. The copy is unshipped and keeps the customer and payment mode', copy.sh 
 r = await call('PATCH', `/v1/orders/${srcId}/details`, { customer: { fullName: 'Asha Edited', phone: '9822200090', addressLine1: '99 New Road', city: 'Mumbai', state: 'Maharashtra', pincode: '400002' }, paymentMode: 'cod', codAmountPaise: 25000, package: { weightG: 450, lengthMm: 120, widthMm: 100, heightMm: 80 } });
 const edited = await one('SELECT o.payment_mode::text pm, o.cod_amount_paise::int cod, o.total_weight_g w, c.full_name n, c.address_line_1 a FROM orders o JOIN customers c ON c.id=o.customer_id WHERE o.id=$1', [srcId]);
 T('11d. Edit changes address, parcel and payment of an order with no courier', r.s === 200 && edited.n === 'Asha Edited' && edited.a === '99 New Road' && edited.pm === 'cod' && edited.cod === 25000 && edited.w === 450, `${r.s} ${JSON.stringify(edited)}`);
+// The box-size fix the chooser asks for: a 30x25x5 cm box bills 750 g, editing it to 10x10x5 cm brings the billed weight back to the real 450 g.
+await call('PATCH', `/v1/orders/${srcId}/details`, { customer: { fullName: 'Asha Edited', phone: '9822200090', addressLine1: '99 New Road', city: 'Mumbai', state: 'Maharashtra', pincode: '400002' }, paymentMode: 'cod', codAmountPaise: 25000, package: { weightG: 150, lengthMm: 300, widthMm: 250, heightMm: 50 } });
+const big = await one('SELECT volumetric_weight_g v FROM orders WHERE id=$1', [srcId]);
+const qBig = (await call('POST', '/v1/shipping/quotes', { orderId: srcId })).j;
+await call('PATCH', `/v1/orders/${srcId}/details`, { customer: { fullName: 'Asha Edited', phone: '9822200090', addressLine1: '99 New Road', city: 'Mumbai', state: 'Maharashtra', pincode: '400002' }, paymentMode: 'cod', codAmountPaise: 25000, package: { weightG: 150, lengthMm: 100, widthMm: 100, heightMm: 50 } });
+const small = await one('SELECT volumetric_weight_g v, package_length_mm l FROM orders WHERE id=$1', [srcId]);
+const qSmall = (await call('POST', '/v1/shipping/quotes', { orderId: srcId })).j;
+T('11f. Editing the box size updates the billed weight and the quote by order id', big.v === 750 && qBig.chargeableWeightG === 750 && small.v === 100 && small.l === 100 && qSmall.chargeableWeightG === 150, JSON.stringify([big, small, qBig.chargeableWeightG, qSmall.chargeableWeightG]));
 const other = await one('SELECT c.full_name n FROM orders o JOIN customers c ON c.id=o.customer_id WHERE o.id=$1', [r2.j.id]);
 T('11e. Editing one order does not change its clone', other.n === 'Asha Rao', other.n);
 
