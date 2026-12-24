@@ -13264,7 +13264,7 @@
      "Shipments"
     ],
     "summary": "GET /v1/shipments/filters",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipmentList.ts:217`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipmentList.ts:218`",
     "operationId": "get_v1_shipments_filters",
     "x-auth": "seller",
     "responses": {
@@ -13283,7 +13283,7 @@
      "Shipments"
     ],
     "summary": "GET /v1/shipments/ids",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipmentList.ts:203`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipmentList.ts:204`",
     "operationId": "get_v1_shipments_ids",
     "x-auth": "seller",
     "parameters": [
@@ -13337,7 +13337,7 @@
      "Shipments"
     ],
     "summary": "GET /v1/shipments/list",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipmentList.ts:131`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipmentList.ts:132`",
     "operationId": "get_v1_shipments_list",
     "x-auth": "seller",
     "parameters": [
@@ -13416,7 +13416,7 @@
      "Shipments"
     ],
     "summary": "GET /v1/shipments/summary",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipmentList.ts:184`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipmentList.ts:185`",
     "operationId": "get_v1_shipments_summary",
     "x-auth": "seller",
     "parameters": [

@@ -9,7 +9,7 @@ import { useAppState } from '@/lib/AppStateContext';
 import * as T from '@/lib/theme';
 import { maskedIdProof } from '@/lib/idProof';
 import { usePagedNav } from '@/lib/usePageNav';
-import { Pagination } from './Kit';
+import { Pagination, isoDay } from './Kit';
 
 const CARD = { background: 'var(--nx-surface)', border: '1px solid var(--nx-border)', borderRadius: 10, boxShadow: '0 1px 2px rgba(20,44,66,.04), 0 8px 24px rgba(20,44,66,.045)' };
 const title = (v = '') => v.replaceAll('_', ' ').replace(/\b\w/g, c => c.toUpperCase());
@@ -51,7 +51,7 @@ function GenerateCycle({ onDone }) {
   const { showToast } = useAppState();
   const [sellers, setSellers] = useState([]); const [id, setId] = useState(''); const [busy, setBusy] = useState(false);
 
-  const [from, setFrom] = useState(() => new Date(Date.now() - 6 * 864e5).toISOString().slice(0, 10)); const [to, setTo] = useState(() => new Date().toISOString().slice(0, 10));
+  const [from, setFrom] = useState(() => isoDay(-6)); const [to, setTo] = useState(() => isoDay());
   useEffect(() => { adminApi.sellerOptions().then((x) => setSellers(x.items || [])).catch(() => {}); }, []);
   const generate = async () => {
     if (!id) return showToast('Choose a seller first.', 'error');

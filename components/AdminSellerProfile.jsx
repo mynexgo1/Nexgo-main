@@ -1,5 +1,6 @@
 'use client';
 import FitTable from './FitTable';
+import { isoDay } from './Kit';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -316,8 +317,8 @@ function Documents({ sellerId }) {
 }
 
 function Reports({ sellerId }) {
-  const [today] = useState(() => new Date().toISOString().slice(0, 10));
-  const [from, setFrom] = useState(() => new Date(Date.now() - 29 * 864e5).toISOString().slice(0, 10)); const [to, setTo] = useState(today);
+  const [today] = useState(() => isoDay());
+  const [from, setFrom] = useState(() => isoDay(-29)); const [to, setTo] = useState(today);
   const [res, setRes] = useState(null);
   const key = `${sellerId}|${from}|${to}`;
   useEffect(() => {
@@ -386,7 +387,7 @@ export default function AdminSellerProfile({ sellerId }) {
   const load = useCallback(() => apiFetch(`/v1/admin/sellers/${sellerId}/profile`).then((d) => { setP(d); setError(''); }).catch((e) => setError(e instanceof ApiError && e.status === 404 ? 'Seller not found.' : errText(e, 'Seller profile could not be loaded'))), [sellerId]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
-    const to = new Date().toISOString().slice(0, 10); const from = new Date(Date.now() - 29 * 864e5).toISOString().slice(0, 10);
+    const to = isoDay(); const from = isoDay(-29);
     apiFetch(`/v1/admin/sellers/${sellerId}/performance?from=${from}&to=${to}`).then(setKpi).catch(() => setKpi(null));
   }, [sellerId]);
 

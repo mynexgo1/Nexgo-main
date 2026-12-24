@@ -11,6 +11,7 @@ import * as T from '@/lib/theme';
 import { adminApi } from '@/lib/api';
 import SearchBox from './SearchBox';
 import CommandPalette from './CommandPalette';
+import Toast from './Toast';
 import NMark from './NMark';
 import NotificationBell from './NotificationBell';
 import SessionHeartbeat from './SessionHeartbeat';
@@ -122,6 +123,7 @@ export default function AdminShell({ children }) {
         {children}
       </main>
       <CommandPalette admin />
+      <Toast />
     </div>
   );
 }

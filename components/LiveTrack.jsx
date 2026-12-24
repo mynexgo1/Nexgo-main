@@ -197,6 +197,8 @@ function Detail({ shipment, mobile, onClose, reload, onChoose, onEdit }) {
 const HEAD = { padding: '10px 12px', textAlign: 'left', fontSize: 10.5, letterSpacing: '.07em', textTransform: 'uppercase', color: T.TEXT_MUTED, background: 'var(--nx-table-head-bg)', whiteSpace: 'nowrap' };
 const CELL = { padding: '12px', borderTop: `1px solid ${T.DIVIDER}`, fontSize: 13, color: T.TEXT, verticalAlign: 'top' };
 const SUB = { display: 'block', marginTop: 3, color: T.TEXT_MUTED, fontSize: 11.5 };
+// A long courier refusal stays three lines in the table (full text on hover), so the row does not grow.
+const CLAMP = { display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden', maxWidth: 220 };
 
 // "⋮" menu at the end of a Track row. Drawn in a portal at the button's position so the table's scroll box cannot clip it.
 function RowMenu({ label, items }) {
@@ -679,7 +681,7 @@ export default function LiveTrack({ mobile }) {
                             <td style={CELL}>{r.courier_name ? <><b>{r.courier_name}</b><small style={SUB}>{r.service_name}</small></> : <span style={{ color: T.TEXT_MUTED }}>{assigning(r) ? (r.assignment.state === 'running' ? 'Assigning…' : 'Queued') : 'Not assigned'}</span>}</td>
                             <td style={CELL}>{r.awb ? <b style={{ fontFamily: T.MONO }}>{r.awb}</b> : <span style={{ color: T.TEXT_MUTED }}>—</span>}</td>
                             <td style={CELL}><span style={{ color: waTone(r.whatsapp_status), fontWeight: 650 }}>{WHATSAPP[r.whatsapp_status] || 'Not sent'}</span></td>
-                            <td style={CELL}><Pill state={r.state} />{r.state === 'ready' && r.assignment?.reason && <small style={{ ...SUB, color: assigning(r) ? T.TEXT_SECONDARY : T.RED }}>{r.assignment.reason}</small>}{late && <small style={{ ...SUB, color: T.RED }}>Delayed · due {day(r.promised_delivery_at)}</small>}{(() => { const n = courierNote(r); return n ? <small style={{ ...SUB, color: n.tone, maxWidth: 190, whiteSpace: 'normal' }}>{n.text}</small> : null; })()}</td>
+                            <td style={CELL}><Pill state={r.state} />{r.state === 'ready' && r.assignment?.reason && <small title={r.assignment.reason} style={{ ...SUB, ...CLAMP, color: assigning(r) ? T.TEXT_SECONDARY : T.RED }}>{r.assignment.reason}</small>}{late && <small style={{ ...SUB, color: T.RED }}>Delayed · due {day(r.promised_delivery_at)}</small>}{(() => { const n = courierNote(r); return n ? <small style={{ ...SUB, color: n.tone, maxWidth: 190, whiteSpace: 'normal' }}>{n.text}</small> : null; })()}</td>
                             <td style={CELL} onClick={(e) => e.stopPropagation()}><div style={{ display: 'flex', gap: 6 }}>{bookable(r) && <Btn small primary onClick={() => setChooser([r])}>Book now</Btn>}{bookable(r) && <Btn small onClick={() => setEditOrder(r)}>Edit</Btn>}{r.state === 'failed' && <Btn small primary onClick={() => setEditOrder(r)}>Edit</Btn>}<Btn small onClick={() => setSelectedId(r.id)}>{isUnassigned(r) ? 'Details' : 'Track'}</Btn>{r.awb && <Btn small onClick={() => openDocs('label', [r.id], showToast)}>Label</Btn>}<RowMenu label={`More actions for ${r.order_number}`} items={[
                               { label: 'Clone order', onClick: () => cloneRows([r]) },
                               { label: 'Edit order', onClick: () => setEditOrder(r), disabled: !isUnassigned(r) || assigning(r), hint: 'Only orders without a courier can be edited' },

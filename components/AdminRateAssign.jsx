@@ -228,7 +228,7 @@ export default function AdminRateAssign({ sellerId, mode, mobile }) {
   const [modeBy, setModeBy] = useState({}); // per configuration: Air or Surface narrows the courier list
   const [offered, setOffered] = useState({}); // serviceId -> { on, cod }
   const [cardName, setCardName] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(false); const [saveProblem, setSaveProblem] = useState('');
   const [copyFrom, setCopyFrom] = useState(''); const [cards, setCards] = useState([]);
   const [fetching, setFetching] = useState(false);
 
@@ -285,6 +285,7 @@ export default function AdminRateAssign({ sellerId, mode, mobile }) {
 
   const save = async () => {
     const problem = validate();
+    setSaveProblem(problem);
     if (problem) { showToast(problem, 'error'); return; }
     setBusy(true);
     try {
@@ -294,7 +295,7 @@ export default function AdminRateAssign({ sellerId, mode, mobile }) {
       for (const service of setup.services) if (service.access_state === 'enabled' && !used.has(service.id)) await adminApi.setSellerCourierAccess(sellerId, { serviceId: service.id, state: 'disabled', accountMode: 'platform', codEnabled: false, autoAssignEligible: true }).catch(() => { });
       showToast('Rates saved. New bookings use them; shipments already booked keep their price.');
       router.push(`/admin/rate-cards/${sellerId}`);
-    } catch (e) { showToast(errText(e, 'Rates could not be saved'), 'error'); } finally { setBusy(false); }
+    } catch (e) { const why = errText(e, 'Rates could not be saved'); setSaveProblem(why); showToast(why, 'error'); } finally { setBusy(false); }
   };
 
   const copyCard = async () => {
@@ -364,7 +365,7 @@ export default function AdminRateAssign({ sellerId, mode, mobile }) {
                   <button type="button" aria-label={`Remove configuration ${n + 1}`} onClick={() => setSlabs((all) => all.filter((x) => x.key !== s.key))} style={{ width: 36, height: 36, borderRadius: '50%', border: 'none', background: '#FDECEC', color: '#D93636', fontSize: 15, fontWeight: 800, cursor: 'pointer' }}>✕</button>
                 </div>
                 <div style={{ overflowX: 'auto' }}>
-                  <FitTable className="nx-rate-inputs" style={{ borderCollapse: 'collapse' }}>
+                  <table style={{ borderCollapse: 'collapse', width: '100%', minWidth: 1080 }}>
                     <thead>
                       <tr>
                         <th style={{ ...TH, textAlign: 'left', width: COURIER_COL, minWidth: COURIER_COL, maxWidth: COURIER_COL }}>Courier</th><th style={{ ...TH, minWidth: 80 }}>Mode</th><th style={{ ...TH, minWidth: 100 }}>Weight (kg)</th>
@@ -396,7 +397,7 @@ export default function AdminRateAssign({ sellerId, mode, mobile }) {
                         ])}
                       </tr>
                     </tbody>
-                  </FitTable>
+                  </table>
                 </div>
                 <details style={{ borderTop: '1px solid var(--ops-border)', padding: '10px 20px' }}>
                   <summary style={{ cursor: 'pointer', fontSize: 13, color: 'var(--ops-muted)' }}>COD charges and weight slab start</summary>
@@ -416,6 +417,7 @@ export default function AdminRateAssign({ sellerId, mode, mobile }) {
       <div style={{ position: 'sticky', bottom: 0, padding: '12px 0', display: 'flex', gap: 10, alignItems: 'center', background: 'var(--ops-bg, transparent)', flexWrap: 'wrap' }}>
         <Btn primary disabled={busy} onClick={save}>{busy ? 'Saving…' : 'Save rates'}</Btn>
         <Btn disabled={busy} onClick={() => router.push('/admin/rate-cards')}>Cancel</Btn>
+        {saveProblem && <span role="alert" style={{ color: '#B42318', fontSize: 13, fontWeight: 650, maxWidth: 520 }}>Not saved: {saveProblem}</span>}
         <span style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
           <select aria-label="Copy a rate card" style={{ ...FIELD, width: 260 }} value={copyFrom} onChange={(e) => setCopyFrom(e.target.value)}><option value="">Copy rates from…</option>{cards.filter((c) => c.seller_name !== setup.seller.legal_name).map((c) => <option key={c.id} value={c.id}>{c.platform ? 'Courier cost prices (no margin)' : `${c.seller_name} (${c.nexgo_code}) · ${c.name}`}</option>)}</select>
           <Btn disabled={!copyFrom || busy} onClick={copyCard}>Copy</Btn>

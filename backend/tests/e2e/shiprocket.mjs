@@ -349,6 +349,10 @@ const deniedBatch = await until((await call('POST','/v1/shipments/assign-batch',
 const readyRows = await call('GET','/v1/shipments/list?tab=ready');
 const attempt = readyRows.j.items?.find(x => x.id === laneOrder)?.assignment;
 T('Track keeps the reason for an unbookable order after reload', deniedBatch.failed === 1 && attempt?.state === 'failed' && !!attempt.reason, JSON.stringify({deniedBatch,attempt}));
+// Saving the order's details (PATCH /v1/orders/:id/details) sets updated_at = now(): the earlier refusal is about the old details.
+await db.query('UPDATE orders SET updated_at = now() WHERE id = $1', [laneOrder]);
+const afterEdit = (await call('GET','/v1/shipments/list?tab=ready')).j.items?.find(x => x.id === laneOrder);
+T('A refusal from before the seller edited the order is no longer shown', afterEdit && !afterEdit.assignment, JSON.stringify(afterEdit?.assignment));
 await db.query('UPDATE courier_service_lanes SET is_serviceable = true, transit_days = 3 WHERE id=$1',[laneId]);
 const retryQuote = (await call('POST','/v1/shipping/quotes',laneQuery)).j.quotes.find(q => q.service.code === svcCode);
 T('Reopening the lane restores its rate and delivery estimate', retryQuote?.laneZone === 'national' && retryQuote?.tat.maxDays === 3, JSON.stringify(retryQuote));
