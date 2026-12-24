@@ -143,7 +143,7 @@ test('wiring: bulk modal has a visible Save & Create button and a definite heigh
 
 test('wiring: Track Channel orders rows have Edit, save assigns a courier, no dead Fix order button', () => {
   const src = readFileSync(new URL('../components/LiveTrack.jsx', import.meta.url), 'utf8');
-  assert.ok(src.includes("r.state === 'failed' && <Btn small primary"), 'failed rows get the Edit button');
+  assert.ok(src.includes("{ label: 'Edit order', onClick: () => setEditOrder(r), disabled: !isUnassigned(r)"), 'rows without a courier (failed included) get Edit order in the row menu');
   assert.ok(src.includes('const results = await assignInBatches([id]);'), 'saving a fixed order assigns a courier');
   assert.ok(!src.includes('>Fix order<'), 'the old tab-jump button is gone');
   assert.ok(src.includes('onEdit={setEditOrder}'), 'detail panel Edit opens the same dialog');

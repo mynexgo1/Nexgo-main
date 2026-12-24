@@ -312,10 +312,11 @@ a:hover {
 .nx-fit :is(th,td) button {
   height: auto !important; min-height: 30px; padding: 5px 7px !important;
 }
+.nx-fit :is(th,td) button.nx-peek { padding: 0 !important; min-height: 0; } /* eye icon, not a full button */
 .nx-fit:not(.nx-stacked) th { width: auto !important; }
 .nx-fit:not(.nx-stacked) th:has(input[type="checkbox"]) { width: 36px !important; }
 .nx-fit.nx-track:not(.nx-stacked) th:nth-child(7) { width: 12% !important; }
-.nx-fit.nx-track:not(.nx-stacked) th:last-child { width: 15% !important; }
+.nx-fit.nx-track:not(.nx-stacked) th:last-child { width: 52px !important; } /* only the ⋮ menu */
 .nx-fit.nx-stacked, .nx-stacked tbody, .nx-stacked tfoot { display: block; }
 .nx-stacked thead th:not(:has(input,button,select)) {
   position: absolute; width: 1px !important; height: 1px;

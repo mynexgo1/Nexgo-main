@@ -42,8 +42,9 @@ const istDay = (d) => new Date(d).toLocaleDateString('en-CA', { timeZone: 'Asia/
 const courierNote = (r) => {
   if (!r.courier_status || ['delivered', 'cancelled'].includes(r.state)) return null;
   const note = r.courier_status_note;
-  if (/^PICKUP_EXCEPTION/.test(r.courier_status)) return { tone: '#8A5A00', text: `Pickup attempt failed${note ? `: ${note}` : ''}` };
-  if (/^(NDR|UNDELIVERED)/.test(r.courier_status)) return { tone: '#B23A2B', text: `Delivery attempt failed${note ? `: ${note}` : ''}` };
+  const say = (tone, label) => ({ tone, label, note, text: `${label}${note ? `: ${note}` : ''}` });
+  if (/^PICKUP_EXCEPTION/.test(r.courier_status)) return say('#8A5A00', 'Pickup attempt failed');
+  if (/^(NDR|UNDELIVERED)/.test(r.courier_status)) return say('#B23A2B', 'Delivery attempt failed');
   return null;
 };
 const isDelayed = (r) => !!r.promised_delivery_at && !CLOSED.includes(r.state) && istDay(r.promised_delivery_at) < istDay(Date.now());
@@ -197,8 +198,6 @@ function Detail({ shipment, mobile, onClose, reload, onChoose, onEdit }) {
 const HEAD = { padding: '10px 12px', textAlign: 'left', fontSize: 10.5, letterSpacing: '.07em', textTransform: 'uppercase', color: T.TEXT_MUTED, background: 'var(--nx-table-head-bg)', whiteSpace: 'nowrap' };
 const CELL = { padding: '12px', borderTop: `1px solid ${T.DIVIDER}`, fontSize: 13, color: T.TEXT, verticalAlign: 'top' };
 const SUB = { display: 'block', marginTop: 3, color: T.TEXT_MUTED, fontSize: 11.5 };
-// A long courier refusal stays three lines in the table (full text on hover), so the row does not grow.
-const CLAMP = { display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden', maxWidth: 220 };
 
 // "⋮" menu at the end of a Track row. Drawn in a portal at the button's position so the table's scroll box cannot clip it.
 function RowMenu({ label, items }) {
@@ -228,22 +227,33 @@ function RowMenu({ label, items }) {
 
 const addressOf = (r) => [r.customer_address1, r.customer_address2, r.customer_landmark].filter(Boolean).join(', ');
 
-// Eye icon next to the customer name: the full address on hover or keyboard focus, so the table stays narrow.
+const EYE = <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z" /><circle cx="12" cy="12" r="3" /></svg>;
+
+// Eye icon that shows the full text on hover or keyboard focus, so the table stays narrow. Drawn in a portal so the table's scroll box cannot clip it.
+function Peek({ label, title, text }) {
+  const [at, setAt] = useState(null);
+  const show = (e) => { const b = e.currentTarget.getBoundingClientRect(); setAt({ top: b.bottom + 6, left: Math.max(8, Math.min(b.left - 8, window.innerWidth - 280)) }); };
+  const hide = () => setAt(null);
+  return (
+    <span style={{ display: 'inline-block', marginLeft: 6, verticalAlign: 'middle' }} onClick={(e) => e.stopPropagation()}>
+      <button type="button" className="nx-peek" aria-label={label} onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide} style={{ border: 0, background: 'transparent', padding: 0, cursor: 'help', color: T.TEXT_MUTED, lineHeight: 0 }}>{EYE}</button>
+      {at && createPortal(<span role="tooltip" style={{ position: 'fixed', top: at.top, left: at.left, zIndex: 130, width: 260, padding: '10px 12px', borderRadius: 8, background: T.SURFACE, border: `1px solid ${T.BORDER}`, boxShadow: '0 8px 24px rgba(8,16,30,.14)', color: T.TEXT, fontSize: 12.5, fontWeight: 500, lineHeight: 1.45, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+        {title && <b style={{ display: 'block', marginBottom: 2 }}>{title}</b>}{text}
+      </span>, document.body)}
+    </span>
+  );
+}
+
 function AddressPeek({ r }) {
-  const [open, setOpen] = useState(false);
   const street = addressOf(r);
   if (!street) return null; // not loaded, or hidden by the member's permissions
   const full = [street, r.customer_city, r.customer_state, r.customer_pincode].filter(Boolean).join(', ');
-  return (
-    <span style={{ position: 'relative', display: 'inline-block', marginLeft: 6, verticalAlign: 'middle' }} onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)} onClick={(e) => e.stopPropagation()}>
-      <button type="button" aria-label={`Address of ${r.customer_name}: ${full}`} onFocus={() => setOpen(true)} onBlur={() => setOpen(false)} style={{ border: 0, background: 'transparent', padding: 0, cursor: 'help', color: T.TEXT_MUTED, lineHeight: 0 }}>
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z" /><circle cx="12" cy="12" r="3" /></svg>
-      </button>
-      {open && <span role="tooltip" style={{ position: 'absolute', zIndex: 30, top: 20, left: -8, width: 260, padding: '10px 12px', borderRadius: 8, background: T.SURFACE, border: `1px solid ${T.BORDER}`, boxShadow: '0 8px 24px rgba(8,16,30,.14)', color: T.TEXT, fontSize: 12.5, fontWeight: 500, lineHeight: 1.45, whiteSpace: 'normal' }}>
-        <b style={{ display: 'block', marginBottom: 2 }}>{r.customer_name}{r.customer_phone ? ` · ${r.customer_phone}` : ''}</b>{full}
-      </span>}
-    </span>
-  );
+  return <Peek label={`Address of ${r.customer_name}: ${full}`} title={`${r.customer_name}${r.customer_phone ? ` · ${r.customer_phone}` : ''}`} text={full} />;
+}
+
+// Every reason in the Status column is a short label plus the eye: the full reason on hover.
+function Reason({ tone, label, text }) {
+  return <small style={{ ...SUB, display: 'flex', alignItems: 'center', color: tone, fontWeight: 650 }}><span style={{ flex: 'none' }}>{label}</span>{text && <Peek label={`${label}: ${text}`} title={label} text={text} />}</small>;
 }
 
 export default function LiveTrack({ mobile }) {
@@ -681,12 +691,15 @@ export default function LiveTrack({ mobile }) {
                             <td style={CELL}>{r.courier_name ? <><b>{r.courier_name}</b><small style={SUB}>{r.service_name}</small></> : <span style={{ color: T.TEXT_MUTED }}>{assigning(r) ? (r.assignment.state === 'running' ? 'Assigning…' : 'Queued') : 'Not assigned'}</span>}</td>
                             <td style={CELL}>{r.awb ? <b style={{ fontFamily: T.MONO }}>{r.awb}</b> : <span style={{ color: T.TEXT_MUTED }}>—</span>}</td>
                             <td style={CELL}><span style={{ color: waTone(r.whatsapp_status), fontWeight: 650 }}>{WHATSAPP[r.whatsapp_status] || 'Not sent'}</span></td>
-                            <td style={CELL}><Pill state={r.state} />{r.state === 'ready' && r.assignment?.reason && <small title={r.assignment.reason} style={{ ...SUB, ...CLAMP, color: assigning(r) ? T.TEXT_SECONDARY : T.RED }}>{r.assignment.reason}</small>}{late && <small style={{ ...SUB, color: T.RED }}>Delayed · due {day(r.promised_delivery_at)}</small>}{(() => { const n = courierNote(r); return n ? <small style={{ ...SUB, color: n.tone, maxWidth: 190, whiteSpace: 'normal' }}>{n.text}</small> : null; })()}</td>
-                            <td style={CELL} onClick={(e) => e.stopPropagation()}><div style={{ display: 'flex', gap: 6 }}>{bookable(r) && <Btn small primary onClick={() => setChooser([r])}>Book now</Btn>}{bookable(r) && <Btn small onClick={() => setEditOrder(r)}>Edit</Btn>}{r.state === 'failed' && <Btn small primary onClick={() => setEditOrder(r)}>Edit</Btn>}<Btn small onClick={() => setSelectedId(r.id)}>{isUnassigned(r) ? 'Details' : 'Track'}</Btn>{r.awb && <Btn small onClick={() => openDocs('label', [r.id], showToast)}>Label</Btn>}<RowMenu label={`More actions for ${r.order_number}`} items={[
+                            <td style={CELL}><Pill state={r.state} />{r.state === 'ready' && r.assignment?.reason && <Reason tone={assigning(r) ? T.TEXT_SECONDARY : T.RED} label={assigning(r) ? 'Waiting' : 'Not booked'} text={r.assignment.reason} />}{late && <small style={{ ...SUB, color: T.RED }}>Delayed · due {day(r.promised_delivery_at)}</small>}{(() => { const n = courierNote(r); return n ? <Reason tone={n.tone} label={n.label} text={n.note} /> : null; })()}</td>
+                            <td style={CELL} onClick={(e) => e.stopPropagation()}><RowMenu label={`Actions for ${r.order_number}`} items={[
+                              ...(bookable(r) ? [{ label: 'Book now', onClick: () => setChooser([r]) }] : []),
+                              { label: isUnassigned(r) ? 'Details' : 'Track', onClick: () => setSelectedId(r.id) },
+                              ...(r.awb ? [{ label: 'Print label', onClick: () => openDocs('label', [r.id], showToast) }] : []),
                               { label: 'Clone order', onClick: () => cloneRows([r]) },
                               { label: 'Edit order', onClick: () => setEditOrder(r), disabled: !isUnassigned(r) || assigning(r), hint: 'Only orders without a courier can be edited' },
                               { label: 'Delete order', danger: true, onClick: () => cancelOrderRows([r]), disabled: !isUnassigned(r) || r.state === 'cancelled', hint: r.state === 'cancelled' ? 'Already cancelled' : 'Booked: cancel the shipment instead' },
-                            ]} /></div></td>
+                            ]} /></td>
                           </tr>
                         );
                       })}
