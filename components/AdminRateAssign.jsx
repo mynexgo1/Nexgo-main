@@ -183,8 +183,14 @@ function ViewMode({ sellerId }) {
                   <tr key={`${service.providerName}|${service.serviceName}|${band.fromWeightG}`}>
                     <td style={{ ...CELL, borderLeft: 0 }}>
                       {isFirst && <>
-                        <b style={{ color: BRAND[service.providerName] || '#0b1f44', fontSize: 14 }}>{service.providerName}</b>
-                        <div style={{ color: '#0b1f44', fontSize: 13, fontWeight: 650, marginTop: 2 }}>{service.serviceName}</div>
+                        {(() => {
+                          const duplicateName = new RegExp(`^${service.providerName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*`, 'i');
+                          const displayName = service.serviceName.replace(duplicateName, '').trim();
+                          const fullName = displayName && displayName !== service.providerName
+                            ? `${service.providerName} ${displayName}`
+                            : service.providerName;
+                          return <b style={{ color: BRAND[service.providerName] || '#0b1f44', fontSize: 13.5, whiteSpace: 'nowrap' }}>{fullName}</b>;
+                        })()}
                         {service.aggregator && <small style={{ display: 'block', color: 'var(--ops-muted)', marginTop: 2 }}>via {service.aggregator}</small>}
                       </>}
                       {(() => {
