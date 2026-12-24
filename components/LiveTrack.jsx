@@ -710,7 +710,7 @@ export default function LiveTrack({ mobile }) {
               </>
             )}
           </section>
-          {chooser && <CourierChooser orders={chooser} onClose={() => setChooser(null)} onDone={async () => { setChooser(null); setSelectedId(null); setPicked(new Map()); await load(); }} />}
+          {chooser && <CourierChooser orders={chooser} onClose={() => setChooser(null)} onEdit={(o) => { setChooser(null); setEditOrder(o); }} onDone={async () => { setChooser(null); setSelectedId(null); setPicked(new Map()); await load(); }} />}
           {editOrder && (
             <OrderEditDialog
               order={editOrder}

@@ -139,7 +139,16 @@ export async function shippingRoutes(app: FastifyInstance) {
       const options = rows.map((row) => describe(row, dest, pickup, chargeableG, isCod, orderValuePaise));
       const quotes = options.filter((o) => o.serviceable && o.price).sort((a, b) => a.price!.total - b.price!.total);
       const fastest = quotes.reduce<typeof quotes[number] | null>((best, q) => (!best || q.tat.minDays < best.tat.minDays || (q.tat.minDays === best.tat.minDays && q.price!.total < best.price!.total) ? q : best), null);
-      const tagged = quotes.map((q, i) => ({ ...q, tags: [...(i === 0 ? ['cheapest'] : []), ...(q === fastest ? ['fastest'] : [])] }));
+      // When the box size, not the real weight, sets the price, also price each courier at the real weight so the seller sees what a wrong box costs.
+      const deadG = order?.deadWeightG ?? weightG;
+      const atDead = new Map<string, number>();
+      if (chargeableG > deadG) {
+        for (const row of await loadOptions(client, sellerId, destinationPincode, zone, deadG, pickupPincode)) {
+          const d = describe(row, dest, pickup, deadG, isCod, orderValuePaise);
+          if (d.serviceable && d.price) atDead.set(`${d.provider.code}:${d.service.code}`, d.price.totalWithGst);
+        }
+      }
+      const tagged = quotes.map((q, i) => ({ ...q, deadWeightTotalWithGst: atDead.get(`${q.provider.code}:${q.service.code}`) ?? null, tags: [...(i === 0 ? ['cheapest'] : []), ...(q === fastest ? ['fastest'] : [])] }));
       return {
         destinationPincode: destinationPincode, destination: place(dest, destinationPincode), pickup: pickupPincode ? place(pickup, pickupPincode) : null,
         zone, zoneLabel: ZONE_LABEL[zone as keyof typeof ZONE_LABEL] ?? zone, gstPercent: 18,

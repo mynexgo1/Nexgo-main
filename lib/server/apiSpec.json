@@ -13986,7 +13986,7 @@
      "Shipping"
     ],
     "summary": "Coverage view: every enabled courier for a pickup → delivery lane, serviceable or not, with the reason.",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipping.ts:153`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipping.ts:162`",
     "operationId": "post_v1_shipping_serviceability",
     "x-auth": "seller",
     "requestBody": {

@@ -1,5 +1,6 @@
 'use client';
 
+import { boxLooksWrong, volumetricG } from '@/lib/boxWeight';
 import { assignInBatches } from '@/lib/assignBatches';
 import { applyAssignmentResults, bookingSentence, summarizeBulk } from '@/lib/bulkOutcome';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -421,6 +422,7 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
                     </div>
                   </div>
                   {bad && <div style={{ marginTop: 10, padding: '9px 11px', borderRadius: 9, background: `${T.RED}0D`, color: T.RED, fontSize: 12.5, lineHeight: 1.5 }}>{o.failure || o.errors.join(' · ')}</div>}
+                  {!bad && o.dims && boxLooksWrong(o.weightG, volumetricG(...o.dims)) && <div role="note" style={{ marginTop: 10, padding: '9px 11px', borderRadius: 9, background: '#FFF7E0', border: '1px solid #E0B24A', color: '#6B4A00', fontSize: 12.5, lineHeight: 1.5 }}>Check the box size: {o.dims.map((d) => Math.round(d / 10)).join('×')} cm bills {(volumetricG(...o.dims) / 1000).toFixed(2)} kg for a {(o.weightG / 1000).toFixed(2)} kg parcel, so the courier charge is for {(volumetricG(...o.dims) / 1000).toFixed(2)} kg.</div>}
                   {o.created ? (
                     <Action onClick={() => { setTrackHandoff({ tab: 'all', q: o.awb || o.orderNumber }); nav('shipments'); }}>View in Track</Action>
                   ) : bad ? <Action disabled={creating || loading} onClick={() => loadOrderForEdit(o)}>Edit</Action> : null}
