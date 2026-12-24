@@ -243,7 +243,7 @@ function Peek({ label, title, text }) {
   const show = (e) => { const b = e.currentTarget.getBoundingClientRect(); setAt({ top: b.bottom + 6, left: Math.max(8, Math.min(b.left - 8, window.innerWidth - 280)) }); };
   const hide = () => setAt(null);
   return (
-    <span style={{ display: 'inline-block', marginLeft: 6, verticalAlign: 'middle' }} onClick={(e) => e.stopPropagation()}>
+    <span style={{ display: 'inline-block', flex: 'none', marginLeft: 6, verticalAlign: 'middle' }} onClick={(e) => e.stopPropagation()}>
       <button type="button" className="nx-peek" aria-label={label} onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide} style={{ border: 0, background: 'transparent', padding: 0, cursor: 'help', color: T.TEXT_MUTED, lineHeight: 0 }}>{EYE}</button>
       {at && createPortal(<span role="tooltip" style={{ position: 'fixed', top: at.top, left: at.left, zIndex: 130, width: 260, padding: '10px 12px', borderRadius: 8, background: T.SURFACE, border: `1px solid ${T.BORDER}`, boxShadow: '0 8px 24px rgba(8,16,30,.14)', color: T.TEXT, fontSize: 12.5, fontWeight: 500, lineHeight: 1.45, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
         {title && <b style={{ display: 'block', marginBottom: 2 }}>{title}</b>}{text}
@@ -261,7 +261,7 @@ function AddressPeek({ r }) {
 
 // Every reason in the Status column is a short label plus the eye: the full reason on hover.
 function Reason({ tone, label, text }) {
-  return <small style={{ ...SUB, display: 'flex', alignItems: 'center', color: tone, fontWeight: 650 }}><span style={{ flex: 'none' }}>{label}</span>{text && <Peek label={`${label}: ${text}`} title={label} text={text} />}</small>;
+  return <small style={{ ...SUB, display: 'flex', alignItems: 'center', color: tone, fontWeight: 650 }}><span className="nx-nowrap" style={{ flex: 'none' }}>{label}</span>{text && <Peek label={`${label}: ${text}`} title={label} text={text} />}</small>;
 }
 
 export default function LiveTrack({ mobile }) {

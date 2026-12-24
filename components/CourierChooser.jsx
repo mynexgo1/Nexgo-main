@@ -59,7 +59,7 @@ export function ActiveAssignBanner({ onFinished }) {
 
 const Overlay = ({ onClose, children }) => (
   <div role="dialog" aria-modal="true" onClick={onClose} style={{ position: 'fixed', inset: 0, zIndex: 60, background: 'rgba(11,31,68,.45)', display: 'grid', placeItems: 'center', padding: 16 }}>
-    <div onClick={(e) => e.stopPropagation()} style={{ ...CARD, width: 'min(720px, 100%)', maxHeight: '88vh', overflow: 'auto', padding: 20 }}>{children}</div>
+    <div onClick={(e) => e.stopPropagation()} style={{ ...CARD, width: 'min(760px, 100%)', maxHeight: '88vh', overflow: 'auto', padding: '28px 30px', borderRadius: 16 }}>{children}</div>
   </div>
 );
 
@@ -113,11 +113,11 @@ function SingleOrder({ order, onClose, onDone, onEdit, busy, setBusy }) {
       {state.loading && <div style={{ padding: 22, textAlign: 'center', fontSize: 13, color: T.TEXT_MUTED }}>Fetching live courier rates…</div>}
       {state.error && <div style={{ marginTop: 14, padding: 12, fontSize: 13, color: T.RED, border: `1px dashed ${T.BORDER}`, borderRadius: 9 }}>{state.error}</div>}
       {state.refusal && <div role="alert" style={{ marginTop: 14, padding: 12, fontSize: 13, color: T.RED, border: `1px solid ${T.RED}`, borderRadius: 9, lineHeight: 1.45 }}>{state.refusal}</div>}
-      <div style={{ display: 'grid', gap: 8, marginTop: 14 }}>
+      <div style={{ display: 'grid', gap: 12, marginTop: 20 }}>
         {state.quotes.map((q) => {
           const key = `${q.provider.code}:${q.service.code}`; const on = pick === key;
           return (
-            <label key={key} style={{ display: 'flex', gap: 10, alignItems: 'center', padding: '10px 12px', borderRadius: 10, cursor: 'pointer', border: `1px solid ${on ? T.NAVY : T.BORDER}`, background: on ? 'rgba(56,119,252,.09)' : T.SURFACE }}>
+            <label key={key} style={{ display: 'flex', gap: 14, alignItems: 'center', padding: '16px 18px', borderRadius: 12, cursor: 'pointer', border: `1px solid ${on ? T.NAVY : T.BORDER}`, background: on ? 'rgba(56,119,252,.09)' : T.SURFACE }}>
               <input type="radio" disabled={busy} name="courier" checked={on} onChange={() => { setPick(key); setState((s) => ({ ...s, pausedChoice: null, refusal: null })); }} />
               <span style={{ flex: 1, minWidth: 0 }}>
                 <b style={{ display: 'block', fontSize: 13.5, color: T.TEXT }}>{q.provider.name} <span style={{ fontWeight: 500, color: T.TEXT_SECONDARY }}>{q.service.name.replace(new RegExp(`^${q.provider.name}\\s*`, 'i'), '') || 'Standard'}</span></b>
@@ -140,7 +140,7 @@ function SingleOrder({ order, onClose, onDone, onEdit, busy, setBusy }) {
           <div style={{ marginTop: 8 }}><Btn small primary loading={busy} onClick={async () => { setBusy(true); try { await assignCouriers([order.id], showToast, onDone, { providerCode: state.pausedChoice.providerCode, serviceCode: state.pausedChoice.serviceCode }); } catch (e) { showToast(e instanceof ApiError ? e.message : 'Could not save the order for automatic booking.', 'error'); } finally { setBusy(false); } }}>Keep it and book automatically</Btn></div>
         </div>
       )}
-      <div style={{ display: 'flex', gap: 10, marginTop: 16, flexWrap: 'wrap' }}>
+      <div style={{ display: 'flex', gap: 12, marginTop: 24, flexWrap: 'wrap' }}>
         <Btn primary loading={busy} disabled={!chosen} onClick={book}>{busy ? 'Booking…' : chosen ? `Book with ${chosen.provider.name} · ${inr(chosen.price.totalWithGst)}` : 'Select a courier to book'}</Btn>
         <Btn loading={busy} onClick={async () => { setBusy(true); try { await assignCouriers([order.id], showToast, async () => onDone()); } catch (e) { showToast(e instanceof ApiError ? e.message : 'The order could not be queued. Please try again.', 'error'); } finally { setBusy(false); } }}>Let NEXGO pick by my courier priority</Btn>
       </div>
@@ -180,9 +180,9 @@ function ManyOrders({ orders, onClose, onDone, busy, setBusy }) {
       </div>
       {(() => {
         const big = orders.filter((o) => boxLooksWrong(o.total_weight_g, o.volumetric_weight_g ?? volumetricG(o.package_length_mm, o.package_width_mm, o.package_height_mm))).length;
-        return big ? <div role="note" style={{ marginTop: 12, padding: '10px 12px', borderRadius: 9, background: '#FFF7E0', border: '1px solid #E0B24A', color: '#6B4A00', fontSize: 13, lineHeight: 1.5 }}>{big} of these order{big === 1 ? ' is' : 's are'} billed by a box more than 3 times heavier than the parcel, so the courier charge is for the box. Close this and check those orders (Track shows &quot;Check box size&quot;) if the size is wrong.</div> : null;
+        return big ? <div role="note" style={{ marginTop: 18, padding: '14px 16px', borderRadius: 12, background: '#FFF7E0', border: '1px solid #E0B24A', color: '#6B4A00', fontSize: 13, lineHeight: 1.5 }}>{big} of these order{big === 1 ? ' is' : 's are'} billed by a box more than 3 times heavier than the parcel, so the courier charge is for the box. Close this and check those orders (Track shows &quot;Check box size&quot;) if the size is wrong.</div> : null;
       })()}
-      <div style={{ display: 'grid', gap: 8, marginTop: 14 }}>
+      <div style={{ display: 'grid', gap: 12, marginTop: 20 }}>
         {row('auto', 'Automatic: use my courier priority', 'Each order gets the first courier in your priority list (Settings > Courier rules) that can ship it.')}
         {row('one', 'One courier for all selected orders', 'You pick the courier. Nothing else is tried for these orders.')}
       </div>
@@ -196,7 +196,7 @@ function ManyOrders({ orders, onClose, onDone, busy, setBusy }) {
           </select>
         </div>
       )}
-      <div style={{ display: 'flex', gap: 10, marginTop: 16 }}>
+      <div style={{ display: 'flex', gap: 12, marginTop: 24 }}>
         <Btn primary loading={busy} disabled={mode === 'one' && !courier} onClick={go}>{busy ? 'Assigning…' : `Assign ${orders.length} order${orders.length === 1 ? '' : 's'}`}</Btn>
         <Btn disabled={busy} onClick={onClose}>Cancel</Btn>
       </div>
