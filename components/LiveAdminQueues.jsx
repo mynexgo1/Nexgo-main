@@ -16,7 +16,8 @@ import { Pagination } from './Kit';
 const CARD = { background: 'var(--ops-surface)', border: '1px solid var(--ops-border)', borderRadius: 10, boxShadow: 'var(--ops-shadow)' };
 const FIELD = { height: 33, padding: '0 10px', border: '1px solid var(--ops-border)', borderRadius: 8, background: 'var(--ops-surface)', color: 'var(--ops-text)', fontSize: 12.5 };
 const title = (value = '') => value.replaceAll('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-const money = (paise = 0) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(Number(paise) / 100);
+const INR_FORMATTER = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 });
+const money = (paise = 0) => INR_FORMATTER.format(Number(paise) / 100);
 
 function Badge({ children, tone = 'neutral' }) { const map = tone === 'ok' ? ['#137D50', '#E8F7EF'] : tone === 'warn' ? ['#9B6500', '#FFF5DF'] : tone === 'bad' ? ['#B23A2B', '#FFF0EE'] : ['var(--ops-muted)', 'var(--ops-surface-soft)']; return <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '4px 8px', borderRadius: 99, color: map[0], background: map[1], fontSize: 11.5, fontWeight: 750, whiteSpace: 'nowrap' }}><span style={{ width: 5, height: 5, borderRadius: 9, background: map[0] }} />{children}</span>; }
 function Button({ children, onClick, disabled, primary = false }) { return <motion.button whileTap={disabled ? undefined : { scale: .97 }} disabled={disabled} onClick={onClick} style={{ minHeight: 31, padding: '0 10px', border: `1px solid ${primary ? T.NAVY : 'var(--ops-border)'}`, borderRadius: 8, background: primary ? T.NAVY : 'var(--ops-surface)', color: primary ? '#fff' : 'var(--ops-heading)', fontSize: 12, fontWeight: 720, cursor: disabled ? 'wait' : 'pointer', opacity: disabled ? .55 : 1 }}>{children}</motion.button>; }
@@ -198,12 +199,20 @@ export default function LiveAdminQueues({ activeId, mobile }) {
     return items;
   }, [items, kind]);
 
-  const columns = { sellers: ['Seller Name', 'Email ID', 'KYC Status', 'Nexgo Code', 'Created on', 'POC', 'Status', 'View Details'], orders: ['Order', 'Seller', 'Customer', 'Flow', 'Value', 'State'], shipments: ['AWB / Order', 'Seller', 'Courier', 'Pickup', 'Customer & address', 'Attempts', 'NDR reason', 'Charge', 'Status'], rto: ['AWB', 'Courier', 'Seller', 'Order', 'Charge', 'Status'], pickups: ['AWB', 'Seller', 'Warehouse', 'Courier', 'Booked on', 'Pickup', 'Status'], ndr: ['AWB', 'Seller', 'Reason', 'State'], couriers: ['Courier', 'Service Provider', 'Integration', 'Mode Type', 'COD', 'Courier ID'] }[kind];
+  const courierNameCounts = useMemo(() => {
+    const counts = new Map();
+    for (const courier of couriers) counts.set(courier.name, (counts.get(courier.name) || 0) + 1);
+    return counts;
+  }, [couriers]);
+
+  const columns = { sellers: ['Seller Name', 'Email ID', 'KYC Status', 'Nexgo Code', 'Created on', 'POC', 'Status', 'View Details'], orders: ['Order', 'Seller', 'Customer', 'Flow', 'Value', 'State'], shipments: ['AWB / Order', 'Product names', 'SKU', 'Seller', 'Courier', 'Pickup', 'Customer & address', 'Attempts', 'NDR reason', 'Charge', 'Status'], rto: ['AWB', 'Courier', 'Seller', 'Order', 'Charge', 'Status'], pickups: ['AWB', 'Seller', 'Warehouse', 'Courier', 'Booked on', 'Pickup', 'Status'], ndr: ['AWB', 'Seller', 'Reason', 'State'], couriers: ['Courier', 'Service Provider', 'Integration', 'Mode Type', 'COD', 'Courier ID'] }[kind];
   const cells = (r) => {
     if (kind === 'sellers') return [<b>{r.legal_name}</b>, r.email || '—', <Badge tone={r.kyc_status === 'verified' ? 'ok' : 'warn'}>{title(r.kyc_status)}</Badge>, <b style={{ fontFamily: T.MONO }}>{r.nexgo_code}</b>, new Date(r.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }), r.poc_name || '—', <Badge tone={r.state === 'active' ? 'ok' : r.state === 'suspended' ? 'bad' : 'warn'}>{title(r.state)}</Badge>, <Button onClick={() => router.push(`/admin/sellers/${r.id}`)}>View Details</Button>];
     if (kind === 'orders') { const flow = r.notes === 'Created from bulk order upload' ? 'bulk import' : r.order_flow; return [<b style={{ fontFamily: T.MONO }}>{r.order_number}</b>, r.seller_name, <><b>{r.customer_name}</b><small>{r.customer_city} · {r.customer_pincode}</small></>, <Badge tone={r.order_flow === 'reverse' ? 'warn' : r.order_flow === 'ship_now' ? 'ok' : 'neutral'}>{title(flow)}</Badge>, money(r.subtotal_paise), <Badge tone={r.state === 'booked' ? 'ok' : r.state === 'cancelled' ? 'bad' : 'neutral'}>{title(r.state)}</Badge>]; }
     if (kind === 'shipments') { const reason = ndrReasonOf(r); const sub = { display: 'block', color: 'var(--ops-muted)', fontSize: 11.5 }; return [
       <><b style={{ fontFamily: T.MONO }}>{r.awb}</b><small style={sub}>{r.order_number} · Booked {day(r.booked_at)}</small></>,
+      r.product_names || '—',
+      r.skus || '—',
       <><b>{r.seller_name}</b><small style={{ ...sub, fontFamily: T.MONO }}>{r.seller_code || '—'}</small></>,
       <><b>{r.courier_name}</b><small style={sub}>{r.service_name}{r.aggregator ? ` · via ${title(r.aggregator)}` : ''}</small></>,
       <><b>{r.picked_up_at ? day(r.picked_up_at) : 'Not picked up'}</b><small style={sub}>{r.warehouse_name || '—'} · {r.pickup_pincode || '—'}</small></>,
@@ -232,7 +241,7 @@ export default function LiveAdminQueues({ activeId, mobile }) {
   const empty = <div style={{ ...CARD, padding: 48, textAlign: 'center', color: 'var(--ops-muted)', fontSize: 13.5 }}>{error instanceof ApiError && error.status === 401 ? <><div>Sign in as a platform administrator to load this live queue.</div><div style={{ marginTop: 15 }}><Button onClick={() => nav('admin-login')}>Admin sign in</Button></div></> : error ? 'This list could not be loaded. Try Refresh.' : (qLive || sellerId || providerId || state || from || to) ? 'Nothing matches these filters.' : `No live ${kind} to show yet.`}</div>;
   const courierFilter = (kind === 'shipments' || kind === 'rto') && couriers.length > 0;
   // Same courier name on two aggregators (Amazon via Lorrigo / via Shiprocket) gets the aggregator added so the options can be told apart.
-  const courierLabel = (c) => `${c.name}${couriers.filter((x) => x.name === c.name).length > 1 && c.aggregator ? ` · ${title(c.aggregator)}` : ''}${c.shipments != null ? ` (${Number(c.shipments).toLocaleString('en-IN')})` : ''}`;
+  const courierLabel = (c) => `${c.name}${courierNameCounts.get(c.name) > 1 && c.aggregator ? ` · ${title(c.aggregator)}` : ''}${c.shipments != null ? ` (${Number(c.shipments).toLocaleString('en-IN')})` : ''}`;
   const exportShipments = async () => {
     if (exporting) return;
     const base = Object.fromEntries(new URLSearchParams(query));

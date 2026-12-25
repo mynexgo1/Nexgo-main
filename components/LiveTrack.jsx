@@ -149,7 +149,7 @@ function Detail({ shipment, mobile, onClose, reload, onChoose, onEdit }) {
     ['Customer phone', shipment.customer_phone || '—'],
     ['Pickup from', `${shipment.warehouse_name} · ${shipment.warehouse_city} ${shipment.warehouse_pincode}`],
     ['Payment', shipment.payment_mode === 'cod' ? `COD ${inr(shipment.cod_amount_paise)}` : 'Prepaid'],
-    ['Products', `${shipment.product_names || '—'} (qty ${shipment.quantity ?? 0})`],
+    ['Products', `${shipment.product_names || '—'} (qty ${shipment.quantity ?? 0})`, `SKU: ${shipment.sku || '—'}`],
     ['Weight', `${kg(shipment.total_weight_g)} dead · ${kg(shipment.chargeable_weight_g)} billed`],
     ['Charge before GST', isUnassigned(shipment) ? '—' : inr(shipment.shipping_charge_paise)],
     ['WhatsApp', WHATSAPP[shipment.whatsapp_status] || 'Not sent'],
@@ -185,12 +185,12 @@ function Detail({ shipment, mobile, onClose, reload, onChoose, onEdit }) {
       {!failedOrder && <div style={{ marginTop: 10 }}>
         {!events ? <span style={{ color: T.TEXT_MUTED, fontSize: 13 }}>Loading scans…</span>
           : !events.length ? <span style={{ color: T.TEXT_MUTED, fontSize: 13 }}>The courier has not posted a scan yet.</span>
-          : events.map((e, i) => (
-            <div key={`${e.occurred_at}-${i}`} style={{ display: 'grid', gridTemplateColumns: '14px 1fr', gap: 10, paddingBottom: 14 }}>
-              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}><span style={{ width: 10, height: 10, marginTop: 3, borderRadius: 99, background: i === 0 ? tone(shipment.state) : T.BORDER }} />{i < events.length - 1 && <span style={{ flex: 1, width: 2, background: T.BORDER, marginTop: 3 }} />}</div>
-              <div><b style={{ display: 'block', color: T.TEXT_LABEL, fontSize: 13 }}>{e.description || title(e.state)}</b><small style={{ display: 'block', marginTop: 3, color: T.TEXT_MUTED }}>{stamp(e.occurred_at)}{e.location ? ` · ${e.location}` : ''}</small></div>
-            </div>
-          ))}
+            : events.map((e, i) => (
+              <div key={`${e.occurred_at}-${i}`} style={{ display: 'grid', gridTemplateColumns: '14px 1fr', gap: 10, paddingBottom: 14 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}><span style={{ width: 10, height: 10, marginTop: 3, borderRadius: 99, background: i === 0 ? tone(shipment.state) : T.BORDER }} />{i < events.length - 1 && <span style={{ flex: 1, width: 2, background: T.BORDER, marginTop: 3 }} />}</div>
+                <div><b style={{ display: 'block', color: T.TEXT_LABEL, fontSize: 13 }}>{e.description || title(e.state)}</b><small style={{ display: 'block', marginTop: 3, color: T.TEXT_MUTED }}>{stamp(e.occurred_at)}{e.location ? ` · ${e.location}` : ''}</small></div>
+              </div>
+            ))}
       </div>}
     </aside>
   );
@@ -317,10 +317,10 @@ export default function LiveTrack({ mobile }) {
   const items = list.items;
 
   const loadSummary = useCallback(() => apiFetch(`/v1/shipments/summary?${qs({})}`).then((x) => { setCounts(x.counts || {}); setBookingPaused(!!x.bookingPaused); return x.counts || {}; }).catch(() => null), [qs]);
-  useEffect(() => { loadSummary(); }, [loadSummary]);  
-  const loadTags = useCallback(() => apiFetch('/v1/shipments/tags').then((x) => setAllTags(x.items || [])).catch(() => {}), []);
+  useEffect(() => { loadSummary(); }, [loadSummary]);
+  const loadTags = useCallback(() => apiFetch('/v1/shipments/tags').then((x) => setAllTags(x.items || [])).catch(() => { }), []);
   useEffect(() => { loadTags(); }, [loadTags]);
-  useEffect(() => { apiFetch('/v1/shipments/filters').then((x) => setOptions({ couriers: x.couriers || [], warehouses: x.warehouses || [] })).catch(() => {}); }, []);
+  useEffect(() => { apiFetch('/v1/shipments/filters').then((x) => setOptions({ couriers: x.couriers || [], warehouses: x.warehouses || [] })).catch(() => { }); }, []);
 
   // Reload what is on screen after something changed: replace the first batch quietly, or start over if the user had scrolled further.
   const load = useCallback(async () => {
@@ -367,7 +367,7 @@ export default function LiveTrack({ mobile }) {
     const awb = focusAwb.current;
     if (!awb) return;
     const hit = items.find((r) => r.awb === awb);
-    if (hit) { setSelectedId(hit.id); focusAwb.current = ''; }  
+    if (hit) { setSelectedId(hit.id); focusAwb.current = ''; }
   }, [items]);
 
   // Selection is kept by id across batches (a Map of id -> the row, or just { id, kind, state } when it came from "select all matching").
@@ -424,8 +424,8 @@ export default function LiveTrack({ mobile }) {
   const exportRows = async () => {
     if (!canExport) return showToast('Your account does not have permission to export shipments.', 'error');
     const source = picked.size ? await fullPicked() : await fetchAll();
-    const head = ['Channel', 'Order ID', 'NEXGO order ID', 'Date', 'Payment method', 'COD amount INR', 'Order value INR', 'Customer', 'Phone', 'Address', 'City', 'State', 'Pincode', 'Carrier', 'Service', 'Mode', 'AWB', 'WhatsApp status', 'Status', 'Pickup warehouse', 'Products', 'Qty', 'Dead weight kg', 'Billed weight kg', 'Freight INR', 'Last scan', 'Last scan location', 'Last scan time', 'Expected delivery', 'Delivered', 'Delayed', 'Tags'];
-    const body = source.map((r) => [channelName(r.channel), r.order_number, r.nexgo_order_id, stamp(r.booked_at), r.payment_mode === 'cod' ? 'COD' : 'Prepaid', r.payment_mode === 'cod' ? r.cod_amount_paise / 100 : 0, r.subtotal_paise / 100, r.customer_name, r.customer_phone, addressOf(r), r.customer_city, r.customer_state || '', r.customer_pincode, r.courier_name || '', r.service_name || '', r.service_type ? modeOf(r) : '', r.awb || '', WHATSAPP[r.whatsapp_status] || 'Not sent', label(r.state), r.warehouse_name, r.product_names, r.quantity, r.total_weight_g / 1000, r.chargeable_weight_g / 1000, r.shipping_charge_paise / 100, r.last_description || '', r.last_location || '', r.last_event_at ? stamp(r.last_event_at) : '', day(r.promised_delivery_at), r.delivered_at ? stamp(r.delivered_at) : '', isDelayed(r) ? 'Yes' : 'No', (r.tags || []).join(', ')]);
+    const head = ['Channel', 'Order ID', 'NEXGO order ID', 'Date', 'Payment method', 'COD amount INR', 'Order value INR', 'Customer', 'Phone', 'Address', 'City', 'State', 'Pincode', 'Carrier / AWB', 'Service', 'Mode', 'WhatsApp status', 'Status', 'Pickup warehouse', 'Products', 'SKU', 'Qty', 'Dead weight kg', 'Billed weight kg', 'Freight INR', 'Last scan', 'Last scan location', 'Last scan time', 'Expected delivery', 'Delivered', 'Delayed', 'Tags'];
+    const body = source.map((r) => [channelName(r.channel), r.order_number, r.nexgo_order_id, stamp(r.booked_at), r.payment_mode === 'cod' ? 'COD' : 'Prepaid', r.payment_mode === 'cod' ? r.cod_amount_paise / 100 : 0, r.subtotal_paise / 100, r.customer_name, r.customer_phone, addressOf(r), r.customer_city, r.customer_state || '', r.customer_pincode, [r.courier_name || '', r.awb || ''].filter(Boolean).join(' / '), r.service_name || '', r.service_type ? modeOf(r) : '', WHATSAPP[r.whatsapp_status] || 'Not sent', label(r.state), r.warehouse_name, r.product_names, r.sku || '—', r.quantity, r.total_weight_g / 1000, r.chargeable_weight_g / 1000, r.shipping_charge_paise / 100, r.last_description || '', r.last_location || '', r.last_event_at ? stamp(r.last_event_at) : '', day(r.promised_delivery_at), r.delivered_at ? stamp(r.delivered_at) : '', isDelayed(r) ? 'Yes' : 'No', (r.tags || []).join(', ')]);
     // Customer name, phone and street address only leave the app for members with Export Customer Details.
     const safeBody = canExportCustomer ? body : body.map((row) => row.map((cell, i) => (i >= 7 && i <= 9 ? '' : cell)));
     await saveRows([head, ...safeBody], `shipments-${isoDay(new Date())}`, exportFormat, 'Shipments');
@@ -482,7 +482,7 @@ export default function LiveTrack({ mobile }) {
     const rows = list.filter((r) => !isUnassigned(r) && r.awb).sort((a, b) => String(a.courier_name).localeCompare(String(b.courier_name)) || String(a.awb).localeCompare(String(b.awb)));
     if (!rows.length) return showToast('There are no shipments with an AWB to list.', 'error');
     await saveRows([['#', 'Courier', 'AWB', 'Order', 'Customer', 'City', 'Pincode', 'Weight (kg)', 'Payment', 'COD to collect (INR)', 'Pickup warehouse', 'Picked up (tick)'],
-      ...rows.map((r, i) => [i + 1, r.courier_name, r.awb, r.order_number, r.customer_name, r.customer_city, r.customer_pincode, Math.max(r.chargeable_weight_g || 0, r.total_weight_g || 0) / 1000, r.payment_mode === 'cod' ? 'COD' : 'Prepaid', r.payment_mode === 'cod' ? (r.cod_amount_paise || 0) / 100 : 0, r.warehouse_name, ''])],
+    ...rows.map((r, i) => [i + 1, r.courier_name, r.awb, r.order_number, r.customer_name, r.customer_city, r.customer_pincode, Math.max(r.chargeable_weight_g || 0, r.total_weight_g || 0) / 1000, r.payment_mode === 'cod' ? 'COD' : 'Prepaid', r.payment_mode === 'cod' ? (r.cod_amount_paise || 0) / 100 : 0, r.warehouse_name, ''])],
       `pickup-manifest-${isoDay(new Date())}`, format, 'Manifest');
     showToast(`Manifest for ${rows.length} shipment${rows.length === 1 ? '' : 's'} downloaded (${format === 'xlsx' ? 'Excel' : 'CSV'}).`);
   };
@@ -597,12 +597,12 @@ export default function LiveTrack({ mobile }) {
           <input aria-label="Search shipments" value={f.q} onChange={set('q')} placeholder="Search AWB, order, customer, phone, pincode or product" style={{ ...FIELD, flex: '1 1 280px', height: 38 }} />
           <Btn disabled={refreshing} onClick={refresh}>{refreshing ? 'Refreshing…' : 'Refresh'}</Btn>
           {canExport && <><select aria-label="Export format" value={exportFormat} onChange={(e) => setExportFormat(e.target.value)} style={{ ...FIELD, height: 32 }}>{FORMATS.map(([id, l]) => <option key={id} value={id}>{l}</option>)}</select>
-          <Btn onClick={exportRows}>{picked.size ? `Export ${picked.size} selected` : 'Export'}</Btn></>}
+            <Btn onClick={exportRows}>{picked.size ? `Export ${picked.size} selected` : 'Export'}</Btn></>}
           <Btn onClick={() => nav('bulk-track')}>Bulk AWB tracking</Btn>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 10 }}>
           <select aria-label="Courier" value={f.courier} onChange={set('courier')} style={FIELD}><option value="">All couriers</option>{options.couriers.map((c) => <option key={c}>{c}</option>)}</select>
-          <select aria-label="Payment method" value={f.pay} onChange={set('pay')} style={FIELD}><option value="">Payment method</option><option value="cod">COD</option><option value="prepaid">Prepaid</option></select>
+          <select aria-label="Payment method" value={f.pay} onChange={set('pay')} style={FIELD}><option value="">Method</option><option value="cod">COD</option><option value="prepaid">Prepaid</option></select>
           <select aria-label="Mode" value={f.mode} onChange={set('mode')} style={FIELD}><option value="">Mode</option><option value="Air">Air</option><option value="Surface">Surface</option></select>
           <select aria-label="Channel" value={f.channel} onChange={set('channel')} style={FIELD}><option value="">Channel</option>{CHANNELS.slice(0, 3).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
           <select aria-label="Pickup warehouse" value={f.warehouse} onChange={set('warehouse')} style={FIELD}><option value="">All warehouses</option>{options.warehouses.map((c) => <option key={c}>{c}</option>)}</select>
@@ -682,7 +682,7 @@ export default function LiveTrack({ mobile }) {
                   <FitTable className="nx-track" style={{ width: '100%', borderCollapse: 'collapse' }}>
                     <thead><tr>
                       <th style={{ ...HEAD, width: 34 }}><input type="checkbox" aria-label="Select all loaded rows" checked={allOnPage} onChange={togglePage} /></th>
-                      {['Channel', 'Order ID', 'NEXGO order ID', 'Date', 'Payment / Method', 'Customer', 'Carrier', 'AWB', 'WhatsApp status', 'Status', ''].map((h) => <th key={h || 'act'} style={HEAD}>{h}</th>)}
+                      {['Channel', 'Order ID', 'NEXGO order ID', 'Date', 'Payment / Method', 'Customer', 'Carrier / AWB', 'Product / SKU', 'WhatsApp status', 'Status', ''].map((h) => <th key={h || 'act'} style={HEAD}>{h}</th>)}
                     </tr></thead>
                     {list.loading && !items.length ? <TableSkeleton cols={12} rows={8} /> : <tbody>
                       {items.map((r) => {
@@ -696,8 +696,25 @@ export default function LiveTrack({ mobile }) {
                             <td style={{ ...CELL, whiteSpace: 'nowrap' }}>{day(r.booked_at)}<small style={SUB}>{new Date(r.booked_at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}</small></td>
                             <td style={{ ...CELL, whiteSpace: 'nowrap' }}>{r.payment_mode === 'cod' ? <><b style={{ color: '#6d28d9' }}>COD</b> {inr0(r.cod_amount_paise)}</> : <><b style={{ color: T.TEXT_SECONDARY }}>Prepaid</b> {inr0(r.subtotal_paise)}</>}</td>
                             <td style={CELL}><b>{r.customer_name}</b><AddressPeek r={r} /><small style={SUB}>{r.customer_city} · {r.customer_pincode}</small></td>
-                            <td style={CELL}>{r.courier_name ? <><b>{r.courier_name}</b><small style={SUB}>{r.service_name}</small></> : <span style={{ color: T.TEXT_MUTED }}>{assigning(r) ? (r.assignment.state === 'running' ? 'Assigning…' : 'Queued') : 'Not assigned'}</span>}</td>
-                            <td style={CELL}>{r.awb ? <b style={{ fontFamily: T.MONO }}>{r.awb}</b> : <span style={{ color: T.TEXT_MUTED }}>—</span>}</td>
+                            <td style={CELL}>
+                              {r.courier_name ? <><b>{r.courier_name}</b><small style={{ ...SUB, display: 'block' }}>{r.service_name}</small></> : <span style={{ color: T.TEXT_MUTED }}>{assigning(r) ? (r.assignment.state === 'running' ? 'Assigning…' : 'Queued') : 'Not assigned'}</span>}
+                              {r.awb ? (
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 4 }}>
+                                  <b style={{ fontFamily: T.MONO, color: T.ACCENT }}>{r.awb}</b>
+                                  <button
+                                    type="button"
+                                    aria-label={`Copy AWB ${r.awb}`}
+                                    title="Copy AWB"
+                                    onClick={(e) => { e.stopPropagation(); copyText(r.awb, showToast, 'AWB copied'); }}
+                                    style={{ width: 24, height: 24, border: 0, borderRadius: 6, background: 'transparent', color: T.ACCENT, cursor: 'pointer', display: 'grid', placeItems: 'center', padding: 0, fontSize: 14 }}
+                                  >⧉</button>
+                                </div>
+                              ) : <span style={{ display: 'block', marginTop: 4, color: T.TEXT_MUTED }}>—</span>}
+                            </td>
+                            <td style={CELL}>
+                              <b>{r.product_names || '—'}</b>
+                              <small style={SUB}>SKU: {r.sku || '—'}</small>
+                            </td>
                             <td style={CELL}><span style={{ color: waTone(r.whatsapp_status), fontWeight: 650 }}>{WHATSAPP[r.whatsapp_status] || 'Not sent'}</span></td>
                             <td style={CELL}><Pill state={r.state} />{(() => { const b = boxOf(r); return b ? <Reason tone="#8A5A00" label="Check box size" text={b} /> : null; })()}{r.state === 'ready' && r.assignment?.reason && <Reason tone={assigning(r) ? T.TEXT_SECONDARY : T.RED} label={assigning(r) ? 'Waiting' : 'Not booked'} text={r.assignment.reason} />}{late && <small style={{ ...SUB, color: T.RED }}>Delayed · due {day(r.promised_delivery_at)}</small>}{(() => { const n = courierNote(r); return n ? <Reason tone={n.tone} label={n.label} text={n.note} /> : null; })()}</td>
                             <td style={CELL} onClick={(e) => e.stopPropagation()}><RowMenu label={`Actions for ${r.order_number}`} items={[
