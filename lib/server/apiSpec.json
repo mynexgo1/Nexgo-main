@@ -3,7 +3,7 @@
  "info": {
   "title": "NEXGO API",
   "version": "1",
-  "description": "285 endpoints, generated from the backend source (`npm run api-spec`). Requests go to this site's `/v1` proxy with your own session cookie, so they act on REAL data: prefer GET calls, and test changes on a test seller."
+  "description": "286 endpoints, generated from the backend source (`npm run api-spec`). Requests go to this site's `/v1` proxy with your own session cookie, so they act on REAL data: prefer GET calls, and test changes on a test seller."
  },
  "servers": [
   {
@@ -373,7 +373,7 @@
      "Admin · Aggregators"
     ],
     "summary": "The aggregator's own list of courier services, so an admin picks the id from a list instead of typing it when adding a courier.",
-    "description": "Needs a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/adminAggregators.ts:84`",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/adminAggregators.ts:85`",
     "operationId": "get_v1_admin_aggregators_aggregator_couriers",
     "x-auth": "admin",
     "x-roles": [
@@ -470,7 +470,7 @@
      "Admin · Aggregators"
     ],
     "summary": "One click: creates a courier + service row for every courier service the aggregator offers (the lists in Assign courier & rates, Add courier",
-    "description": "One click: creates a courier + service row for every courier service the aggregator offers (the lists in Assign courier & rates, Add courier and the rate card read these rows).\r Safe to repeat: existing rows are only refreshed. Nothing is offered to a seller until an admin gives them access and a rate card.\n\nNeeds a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminAggregators.ts:93`",
+    "description": "One click: creates a courier + service row for every courier service the aggregator offers (the lists in Assign courier & rates, Add courier and the rate card read these rows).\r Safe to repeat: existing rows are only refreshed. Nothing is offered to a seller until an admin gives them access and a rate card.\n\nNeeds a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminAggregators.ts:94`",
     "operationId": "post_v1_admin_aggregators_aggregator_import_couriers",
     "x-auth": "admin",
     "x-roles": [
@@ -522,7 +522,7 @@
      "Admin · Aggregators"
     ],
     "summary": "\"Sync tracking now\": asks the aggregator for the newest tracking of every parcel still on the way (the same work the worker does every few m",
-    "description": "\"Sync tracking now\": asks the aggregator for the newest tracking of every parcel still on the way (the same work the worker does every few minutes).\n\nNeeds a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminAggregators.ts:73`",
+    "description": "\"Sync tracking now\": asks the aggregator for the newest tracking of every parcel still on the way (the same work the worker does every few minutes).\n\nNeeds a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminAggregators.ts:74`",
     "operationId": "post_v1_admin_aggregators_aggregator_sync_tracking",
     "x-auth": "admin",
     "x-roles": [
@@ -6706,7 +6706,7 @@
      "Admin · Tds"
     ],
     "summary": "GET /v1/admin/tds",
-    "description": "Needs a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/adminDisputes.ts:59`",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/adminDisputes.ts:80`",
     "operationId": "get_v1_admin_tds",
     "x-auth": "admin",
     "x-roles": [
@@ -7221,6 +7221,85 @@
      },
      "401": {
       "description": "Not signed in (or the session expired)"
+     }
+    }
+   }
+  },
+  "/v1/admin/weight-disputes/import": {
+   "post": {
+    "tags": [
+     "Admin · Weight disputes"
+    ],
+    "summary": "The courier's weight report, uploaded by the admin (for couriers without a disputes API, e.g. Shadowfax and Shiprocket): one row per AWB wit",
+    "description": "The courier's weight report, uploaded by the admin (for couriers without a disputes API, e.g. Shadowfax and Shiprocket): one row per AWB with the weight the courier charged. Each row goes through the same rules as a synced dispute (seller's rate card, notification, one row per shipment).\n\nNeeds a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminDisputes.ts:61`",
+    "operationId": "post_v1_admin_weight_disputes_import",
+    "x-auth": "admin",
+    "x-roles": [
+     "super_admin",
+     "operations_admin",
+     "finance_admin"
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "rows": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "properties": {
+            "awb": {
+             "type": "string",
+             "minLength": 4,
+             "maxLength": 64
+            },
+            "chargedWeightG": {
+             "type": "integer",
+             "minimum": 1,
+             "maximum": 1000000
+            },
+            "courierExtraPaise": {
+             "type": "integer",
+             "minimum": 0,
+             "maximum": 100000000,
+             "default": 0
+            },
+            "note": {
+             "type": "string",
+             "maxLength": 300
+            }
+           },
+           "required": [
+            "awb",
+            "chargedWeightG"
+           ]
+          },
+          "minItems": 1,
+          "maxItems": 2000
+         }
+        },
+        "required": [
+         "rows"
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Success"
+     },
+     "400": {
+      "description": "Invalid input"
+     },
+     "401": {
+      "description": "Not signed in (or the session expired)"
+     },
+     "403": {
+      "description": "Not allowed, or the CSRF token is missing"
      }
     }
    }
@@ -10601,7 +10680,7 @@
      "Orders"
     ],
     "summary": "Clone: a fresh, unshipped copy of an order (same consignee, products, parcel and charges) under a new order number \"<number>-C1\", \"-C2\" ...",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/operations.ts:331`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/operations.ts:332`",
     "operationId": "post_v1_orders_orderId_clone",
     "x-auth": "seller",
     "parameters": [
@@ -10736,6 +10815,20 @@
           "maximum": 1000000000,
           "default": 0
          },
+         "ewayBillNumber": {
+          "oneOf": [
+           {
+            "type": "string",
+            "pattern": "^\\d{12}$"
+           },
+           {
+            "type": "string",
+            "enum": [
+             ""
+            ]
+           }
+          ]
+         },
          "package": {
           "type": "object",
           "properties": {
@@ -10809,7 +10902,7 @@
      "Orders"
     ],
     "summary": "PATCH /v1/orders/{orderId}/state",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/operations.ts:353`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/operations.ts:354`",
     "operationId": "patch_v1_orders_orderId_state",
     "x-auth": "seller",
     "parameters": [

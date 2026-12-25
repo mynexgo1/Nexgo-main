@@ -306,6 +306,7 @@ export async function operationsRoutes(app: FastifyInstance) {
     const p = getPrincipal(request); const orderId = uuid.parse((request.params as { orderId: string }).orderId);
     const input = z.object({
       customer: consignee, paymentMode: z.enum(['prepaid', 'cod']), codAmountPaise: paise.default(0),
+      ewayBillNumber: z.union([z.string().trim().regex(/^\d{12}$/, 'E-way bill number must be 12 digits'), z.literal('')]).optional(), // left out = unchanged, '' = remove
       package: z.object({ weightG: parcelWeight, lengthMm: z.number().int().min(10).max(5_000), widthMm: z.number().int().min(10).max(5_000), heightMm: z.number().int().min(10).max(5_000) }),
     }).superRefine((v, ctx) => {
       if (v.paymentMode === 'cod' && v.codAmountPaise <= 0) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'COD orders require a positive COD amount', path: ['codAmountPaise'] });
@@ -321,8 +322,8 @@ export async function operationsRoutes(app: FastifyInstance) {
       await checkLocation(client, c.pincode, c.state);
       const customerId = await customerIdFor(client, p.sellerId, c);
       const pk = input.package;
-      const updated = await client.query('UPDATE orders SET customer_id=$3, payment_mode=$4, cod_amount_paise=$5, total_weight_g=$6, package_length_mm=$7, package_width_mm=$8, package_height_mm=$9, volumetric_weight_g=$10, updated_at=now() WHERE id=$1 AND seller_id=$2 RETURNING *',
-        [orderId, p.sellerId, customerId, input.paymentMode, input.codAmountPaise, pk.weightG, pk.lengthMm, pk.widthMm, pk.heightMm, volumetricWeightG(pk.lengthMm, pk.widthMm, pk.heightMm)]);
+      const updated = await client.query('UPDATE orders SET customer_id=$3, payment_mode=$4, cod_amount_paise=$5, total_weight_g=$6, package_length_mm=$7, package_width_mm=$8, package_height_mm=$9, volumetric_weight_g=$10, eway_bill_number=CASE WHEN $11::boolean THEN $12::text ELSE eway_bill_number END, updated_at=now() WHERE id=$1 AND seller_id=$2 RETURNING *',
+        [orderId, p.sellerId, customerId, input.paymentMode, input.codAmountPaise, pk.weightG, pk.lengthMm, pk.widthMm, pk.heightMm, volumetricWeightG(pk.lengthMm, pk.widthMm, pk.heightMm), input.ewayBillNumber !== undefined, input.ewayBillNumber || null]);
       await audit(client, { sellerId: p.sellerId, actorUserId: p.userId, action: 'order.corrected', targetType: 'order', targetId: orderId, requestId: request.id });
       return updated.rows[0];
     });

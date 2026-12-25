@@ -1,6 +1,8 @@
 // Everything a real courier needs to create a shipment. Gathered once per booking (lib/bookingDetails.ts); the mock adapter ignores it.
 export type BookingDetails = {
   sellerName: string; orderNumber: string; nexgoOrderId: string;
+  /** 12-digit e-way bill (needed from ₹50,000) and the seller's GSTIN, when there are any. */
+  ewayBillNumber?: string | null; sellerGstin?: string | null;
   /** How many courier bookings of this order were undone: a new booking must be a NEW order at the courier, never the cancelled one. */
   undone?: number;
   /** The courier's own id for the chosen service (courier_services.external_service_id). */
@@ -28,6 +30,8 @@ export type CourierAdapter = {
   providerCode: string;
   /** The courier services this aggregator offers. Optional: only aggregators that expose a list implement it. */
   listServices?(): Promise<ServiceSummary[]>;
+  /** A read-only call that proves the credentials work, for aggregators without a courier list (Admin > Integrations > Test connection). */
+  ping?(): Promise<string>;
   book(request: CourierBookingRequest): Promise<CourierBookingResult>;
   cancel(providerShipmentId: string): Promise<void>;
   /**

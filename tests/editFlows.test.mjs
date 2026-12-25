@@ -155,3 +155,11 @@ test('wiring: OrderEditDialog validates with toPatch and saves via PATCH, errors
   assert.ok(!src.includes('alert('));
   assert.ok(src.includes("method: 'PATCH'"), 'saves via PATCH /v1/orders/:id/details');
 });
+
+test('Edit order: the e-way bill is sent only from the dialog, 12 digits or empty (= remove)', () => {
+  const row = { customerName: 'Moiz', phone: '6299465589', address1: 'H-9, katehar', city: 'Hyderabad', state: 'TS', pincode: '500042', weightG: '500', length: '8', width: '9', height: '9', paymentMode: 'prepaid' };
+  assert.equal('ewayBillNumber' in toPatch(row).body, false); // the sheet re-upload never touches it
+  assert.equal(toPatch({ ...row, ewayBill: '1234 5678 9012' }).body.ewayBillNumber, '123456789012');
+  assert.equal(toPatch({ ...row, ewayBill: '' }).body.ewayBillNumber, '');
+  assert.deepEqual(toPatch({ ...row, ewayBill: '12345' }).errors, ['E-way bill number must be 12 digits']);
+});

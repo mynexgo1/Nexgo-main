@@ -94,7 +94,7 @@ const ORDER_COLUMNS = `o.id,
    FROM assign_batch_items i WHERE i.seller_id = o.seller_id AND i.order_id = o.id
      AND NOT (i.state = 'failed' AND i.finished_at < o.updated_at) -- a refusal from before the seller corrected the order no longer applies
    ORDER BY i.finished_at DESC NULLS FIRST LIMIT 1) AS assignment, o.order_number, o.nexgo_order_id, o.channel, o.state AS order_state, ${ORDER_STATE} AS state, ${READY_SQL} AS ready, o.payment_mode, o.cod_amount_paise, o.subtotal_paise, o.total_weight_g, o.created_at,
-  o.package_length_mm, o.package_width_mm, o.package_height_mm, c.full_name AS customer_name, c.phone AS customer_phone, c.city AS customer_city, c.pincode AS customer_pincode,
+  o.package_length_mm, o.package_width_mm, o.package_height_mm, o.eway_bill_number, c.full_name AS customer_name, c.phone AS customer_phone, c.city AS customer_city, c.pincode AS customer_pincode,
   c.address_line_1 AS customer_address1, c.address_line_2 AS customer_address2, c.landmark AS customer_landmark, c.state AS customer_state, c.email AS customer_email,
   w.name AS warehouse_name, w.pincode AS warehouse_pincode, w.city AS warehouse_city, it.quantity, it.product_names`;
 

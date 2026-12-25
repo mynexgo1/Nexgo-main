@@ -9,7 +9,7 @@ import { BLUE, Btn, CARD, FIELD, Pill, dateTime } from './Kit';
 // Admin > Integrations: the courier aggregators NEXGO books through. Add an API key, test it, and copy the webhook URL to the aggregator's dashboard.
 // Secrets are stored encrypted on the server and are never shown again: leave a field empty to keep what is saved.
 const SOURCE = { saved: ['Saved here', T.GREEN], environment: ['From the server settings', T.AMBER], missing: ['Missing', T.RED] };
-const CAPS = { listServices: 'Courier list', serviceability: 'Lane check', track: 'Tracking by request', ndrAction: 'NDR actions', cancel: 'Cancel' };
+const CAPS = { listServices: 'Courier list', serviceability: 'Lane check', track: 'Tracking by request', ndrAction: 'NDR actions', cancel: 'Cancel', balance: 'Wallet balance' };
 
 function Aggregator({ a, onChanged }) {
   const { showToast } = useAppState();
@@ -45,7 +45,7 @@ function Aggregator({ a, onChanged }) {
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
         <b style={{ fontSize: 17, color: T.TEXT }}>{a.label}</b>
         <Pill color={a.configured ? T.GREEN : T.RED}>{a.configured ? 'Configured' : 'Not configured'}</Pill>
-        <span style={{ color: T.TEXT_MUTED, fontSize: 12.5 }}>{a.courierCount} courier{a.courierCount === 1 ? '' : 's'} use it</span>
+        <span style={{ color: T.TEXT_MUTED, fontSize: 12.5 }}>{a.courierCount} courier{a.courierCount === 1 ? ' uses' : 's use'} it</span>
         <span style={{ flex: 1 }} />
         {Object.entries(a.capabilities).filter(([, on]) => on).map(([k]) => <Pill key={k} color={BLUE}>{CAPS[k] || k}</Pill>)}
       </div>
@@ -83,7 +83,7 @@ function Aggregator({ a, onChanged }) {
       {result && <div role="status" style={{ padding: '10px 12px', borderRadius: 8, border: `1px solid ${result.ok ? '#BFE3C9' : '#F1B8B8'}`, background: result.ok ? '#F1FAF4' : '#FDF2F2', color: result.ok ? '#176B3A' : '#9B1C1C', fontSize: 13 }}>{result.message}</div>}
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
         <Btn primary disabled={!dirty || !!busy} onClick={save}>{busy === 'save' ? 'Saving…' : 'Save'}</Btn>
-        {a.capabilities.listServices && <Btn disabled={!!busy} onClick={test}>{busy === 'test' ? 'Testing…' : 'Test connection'}</Btn>}
+        {(a.capabilities.listServices || a.configured) && <Btn disabled={!!busy} onClick={test}>{busy === 'test' ? 'Testing…' : 'Test connection'}</Btn>}
         {a.capabilities.listServices && a.configured && <Btn disabled={!!busy} onClick={importCouriers}>{busy === 'import' ? 'Fetching couriers…' : 'Fetch couriers'}</Btn>}
         {a.capabilities.track && a.configured && <Btn disabled={!!busy} onClick={syncTracking}>{busy === 'sync' ? 'Syncing…' : 'Sync tracking now'}</Btn>}
         {a.lastTestedAt && !result && <small style={{ color: a.lastTestOk ? T.GREEN : T.RED }}>Last test {dateTime(a.lastTestedAt)}: {a.lastTestMessage}</small>}

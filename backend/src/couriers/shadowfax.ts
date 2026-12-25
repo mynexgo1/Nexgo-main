@@ -4,19 +4,22 @@ import { sellerSafeMessage, BOOKING_PAUSED } from '../lib/sellerSafeError.js';
 import { isBalanceRefusal, markRefused, markWorking } from '../lib/aggregatorRefusals.js';
 import { limiterFor } from './aggregatorLimiterShared.js';
 import { db } from '../db/client.js';
-import type { BookingDetails, CourierAdapter, CourierBookingRequest, CourierBookingResult } from './types.js';
+import type { BookingDetails, CourierAdapter, CourierBookingRequest, CourierBookingResult, NdrCourierAction } from './types.js';
 
 // Shadowfax booked directly (https://developer.shadowfax.in, forward logistics), one adapter per account (its own token). Booking is ONE call:
 //   GET /v1/clients/serviceability/?service=customer_delivery&pincodes=<dest>  (is the pincode served with this order_service?)
 //   POST /v3/clients/orders/  (pickup + return address travel with every order; answers HTTP 200 for refusals too: message "Success" | "Failure")
 // Cancel = POST /v3/clients/orders/cancel/ {request_id: awb}. Tracking = callback (webhook) + POST /v4/clients/bulk_track/ (50 AWBs a call).
 // Built from the public documentation and a fake Shadowfax server; NOT yet run against the live accounts: book one test order per account first.
-// Unconfirmed in the docs: the exact pickup_type value for a seller warehouse ("seller" is the docs example), the NDR/RTO status_update JSON (so no NDR push).
+// NDR = POST /v3/clients/order_update/ {awb_number, status_update: {status: reopen_ndr | rto}} (its success answer is not documented).
+// Unconfirmed in the docs: the exact pickup_type value for a seller warehouse ("seller" is the docs example; "warehouse" also exists).
 
 type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
 const rupees = (paise: number) => Math.round(paise) / 100;
 const kg = (grams: number) => Math.round(Math.max(grams, 1)) / 1000;
+// The pincode check names a service differently per client type (docs: Regular = "Marketplace", Surface = "Surface_Mkt" for seller-pickup clients).
+const SERVICE_NAMES: Record<string, string[]> = { regular: ['regular', 'marketplace'], surface: ['surface', 'surface_mkt'] };
 const tenDigits = (phone: string) => phone.replace(/\D/g, '').slice(-10);
 
 export class ShadowfaxError extends Error {
@@ -43,6 +46,11 @@ function validate(d: BookingDetails, request: CourierBookingRequest) {
   if (d.consignee.name.trim().length < 2) throw invalid('The customer name is missing.');
   if (d.consignee.address1.trim().length < 3 || /^address missing$/i.test(d.consignee.address1.trim())) throw invalid('The customer address is missing. Correct it in Track > Channel orders.');
   if (!d.items.length) throw invalid('The order has no products.');
+  // Shadowfax requires an e-way bill number + the seller's GSTIN from ₹50,000.
+  if (d.items.reduce((s, i) => s + i.unitPricePaise * i.quantity, 0) >= 5_000_000) {
+    if (!d.ewayBillNumber) throw invalid('Parcels worth ₹50,000 or more need an e-way bill. Add its 12-digit number in Track > Edit order, then book again.');
+    if (!d.sellerGstin) throw invalid('Parcels worth ₹50,000 or more need your GSTIN with the e-way bill. Add it in Settings > KYC, then book again.');
+  }
   if (request.paymentMode === 'cod' && !(request.codAmountPaise > 0)) throw invalid('A cash-on-delivery order needs an amount to collect.');
   const w = d.warehouse;
   if (!/^[6-9]\d{9}$/.test(tenDigits(w.phone))) throw invalid(`The pickup warehouse "${w.name}" needs a 10-digit mobile number (starting 6-9) before it can be used with this courier.`);
@@ -90,7 +98,16 @@ export class ShadowfaxAdapter implements CourierAdapter {
     const row = list.find((x) => isObj(x) && String(x.code) === pincode) as Json | undefined;
     if (!row) throw lane(`This courier does not deliver to ${pincode}. Choose another courier.`);
     const services = Array.isArray(row.services) ? row.services.map(String) : [];
-    if (services.length && !services.some((s) => s.toLowerCase() === service.toLowerCase())) throw lane(`This courier delivers to ${pincode} only with ${services.join(' / ')}, not ${service}. Choose another courier.`);
+    if (services.length && !services.some((s) => (SERVICE_NAMES[service.toLowerCase()] ?? [service.toLowerCase()]).includes(s.toLowerCase()))) throw lane(`This courier delivers to ${pincode} only with ${services.join(' / ')}, not ${service}. Choose another courier.`);
+  }
+
+  /** Test connection: the pincode check for Mumbai GPO, which books nothing. A refused token answers 401/403. */
+  async ping(): Promise<string> {
+    const { status, json } = await this.call('GET', '/v1/clients/serviceability/?service=customer_delivery&pincodes=400001');
+    if (status !== 200) this.fail(status, json, 'refused the test call');
+    const list = Array.isArray(json) ? json : isObj(json) && Array.isArray(json.data) ? json.data : [];
+    const row = list.find((x) => isObj(x) && String(x.code) === '400001') as Json | undefined;
+    return `Connected. Pincode 400001: ${row && Array.isArray(row.services) && row.services.length ? row.services.join(', ') : 'not served by this account'}.`;
   }
 
   /** Our order reference (client_order_id): changes when the order's data changes, so a corrected order is a new Shadowfax order. */
@@ -121,6 +138,7 @@ export class ShadowfaxAdapter implements CourierAdapter {
         client_order_id: ref, actual_weight: kg(d.package.weightG), volumetric_weight: kg(d.package.volumetricWeightG),
         product_value: rupees(itemsTotal), total_amount: rupees(cod ? request.codAmountPaise : itemsTotal),
         payment_mode: cod ? 'cod' : 'prepaid', cod_amount: cod ? rupees(request.codAmountPaise) : 0, order_service: service,
+        ...(d.ewayBillNumber ? { eway_bill: d.ewayBillNumber, gstin_number: d.sellerGstin ?? undefined } : {}),
       },
       customer_details: { name: d.consignee.name.trim(), contact: tenDigits(d.consignee.phone), address_line_1: delivery.addressLine1, address_line_2: delivery.addressLine2 ?? '', city: d.consignee.city, state: d.consignee.state, pincode: Number(d.consignee.pincode) },
       pickup_details: { pickup_type: 'seller', ...place },
@@ -155,6 +173,19 @@ export class ShadowfaxAdapter implements CourierAdapter {
     if (status === 200 && (code === 200 || !Number.isFinite(code))) return;
     if (/already\s+cancel/i.test(reasonIn(json))) return; // only an explicit "already cancelled" counts as done, never "not found"
     this.fail(status, json, 'did not cancel the shipment');
+  }
+
+  /** The seller's NDR answer. Reattempt (also reschedule / new address) = reopen_ndr, sent with the order's current delivery address and phone when
+   *  the seller corrected them on the NDR board (NEXGO saves the correction on the order first); return or cancel = rto. */
+  async ndrAction(awb: string, action: NdrCourierAction): Promise<void> {
+    const c = action === 'reattempt' ? (await db.query<{ full_name: string; phone: string; address_line_1: string; address_line_2: string | null; landmark: string | null; city: string; state: string; pincode: string }>(
+      `SELECT c.full_name, c.phone, c.address_line_1, c.address_line_2, c.landmark, c.city, c.state, c.pincode FROM shipments s JOIN orders o ON o.id = s.order_id JOIN customers c ON c.id = o.customer_id
+        WHERE s.awb = $1 AND EXISTS (SELECT 1 FROM ndr_cases n WHERE n.shipment_id = s.id AND n.resolution_action = 'address_update') LIMIT 1`, [awb])).rows[0] : undefined;
+    const lines = c && addressLines(c.address_line_1, [c.address_line_2, c.landmark].filter(Boolean).join(', '), 190);
+    const delivery = c && lines ? { delivery_details: { name: c.full_name, contact: tenDigits(c.phone), address_line_1: lines.addressLine1, address_line_2: lines.addressLine2 ?? '', city: c.city, state: c.state, pincode: Number(c.pincode) } } : {};
+    const { status, json } = await this.call('POST', '/v3/clients/order_update/', { awb_number: awb, ...delivery, status_update: { status: action === 'reattempt' ? 'reopen_ndr' : 'rto' } });
+    if (status === 200 && !(isObj(json) && /fail/i.test(String(json.message ?? '')))) return; // docs: 200 {"message": "Request accepted."}
+    this.fail(status, json, 'did not accept the NDR instruction');
   }
 
   /** Tracking for up to 50 AWBs (POST /v4/clients/bulk_track/); unknown AWBs are left out of the answer. */

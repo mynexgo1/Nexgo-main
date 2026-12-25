@@ -19,6 +19,7 @@ export default function OrderEditDialog({ order, onClose, onSaved }) {
     city: o.customer_city || '', state: o.customer_state || '', pincode: o.customer_pincode || '',
     weightG: o.total_weight_g || '', length: o.package_length_mm ? o.package_length_mm / 10 : '', width: o.package_width_mm ? o.package_width_mm / 10 : '', height: o.package_height_mm ? o.package_height_mm / 10 : '',
     paymentMode: o.payment_mode === 'cod' ? 'cod' : 'prepaid', codAmount: o.payment_mode === 'cod' ? Number(o.cod_amount_paise || 0) / 100 : '',
+    ewayBill: o.eway_bill_number || '',
   });
   const [busy, setBusy] = useState(false); const [errors, setErrors] = useState([]);
   const set = (k) => (e) => setV((s) => ({ ...s, [k]: e.target.value }));
@@ -47,6 +48,7 @@ export default function OrderEditDialog({ order, onClose, onSaved }) {
           {text('Breadth (cm)', 'width', { inputMode: 'decimal' })}{text('Height (cm)', 'height', { inputMode: 'decimal' })}
           <label style={LABEL}>Payment mode<select style={{ ...FIELD, marginTop: 5 }} value={v.paymentMode} onChange={set('paymentMode')}><option value="prepaid">Prepaid</option><option value="cod">COD</option></select></label>
           {v.paymentMode === 'cod' && text('COD amount (₹)', 'codAmount', { inputMode: 'decimal' })}
+          {text('E-way bill no. (₹50,000+ parcels)', 'ewayBill', { inputMode: 'numeric', maxLength: 12, placeholder: '12 digits' })}
         </div>
         {(() => { const mm = [v.length, v.width, v.height].map((x) => Number(x) * 10); const g = Number(v.weightG); const vol = volumetricG(...mm); return g > 0 ? <BoxWeightNote deadG={g} billedG={Math.max(g, vol)} lengthMm={mm[0]} widthMm={mm[1]} heightMm={mm[2]} fix={FIX_IN_FORM} /> : null; })()}
         {errors.length > 0 && <ul style={{ margin: '14px 0 0', paddingLeft: 18, color: T.RED, fontSize: 12.5 }}>{errors.map((m) => <li key={m}>{m}</li>)}</ul>}

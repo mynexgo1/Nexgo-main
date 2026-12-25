@@ -62,7 +62,7 @@ function shadowfaxAccount(id: string, label: string, env: () => { token?: string
       { key: 'webhookToken', label: 'Callback token', secret: true, required: true, hint: 'Any long random text. Save the same value as the Authorization header of the callback URL in Shadowfax 360' },
       { key: 'baseUrl', label: 'API base URL', secret: false, required: false, hint: 'Leave empty for https://dale.shadowfax.in/api' },
     ],
-    capabilities: { listServices: false, serviceability: true, track: true, ndrAction: false, cancel: true },
+    capabilities: { listServices: false, serviceability: true, track: true, ndrAction: true, cancel: true },
     envCredentials: () => { const e = env(); return { token: e.token ?? '', webhookToken: e.webhookToken ?? '', baseUrl: config.SHADOWFAX_BASE_URL }; },
     create(credentials) {
       if (!credentials.token) throw Object.assign(new Error(`${label} is not configured on this server.`), { statusCode: 503, expose: true });

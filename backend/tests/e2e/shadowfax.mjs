@@ -17,7 +17,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const fake = startFakeShadowfax({ port: 4777 });
 
 const svc = (await db.query(`SELECT cs.id, cs.code, p.code AS provider FROM courier_services cs JOIN courier_providers p ON p.id = cs.provider_id WHERE p.aggregator = 'shadowfax-surface'`)).rows[0];
-T('Migration 0100 seeds a bookable Shadowfax Surface courier (and a Brand one)', svc && (await db.query(`SELECT count(*)::int n FROM courier_services cs JOIN courier_providers p ON p.id = cs.provider_id WHERE p.aggregator LIKE 'shadowfax-%' AND cs.external_service_id = 'Regular' AND cs.is_active`)).rows[0].n === 2);
+T('Migration 0100 seeds a bookable Shadowfax Surface courier (and a Brand one)', svc && (await db.query(`SELECT count(*)::int n FROM courier_services cs JOIN courier_providers p ON p.id = cs.provider_id WHERE p.aggregator LIKE 'shadowfax-%' AND cs.external_service_id IN ('Surface', 'Regular') AND cs.is_active`)).rows[0].n === 2);
 
 let jar = ''; let csrf = '';
 const call = async (m, p, b) => {
@@ -54,7 +54,7 @@ const ships = (await db.query(`SELECT awb, provider_shipment_id, shipping_charge
 T('Each has its own Shadowfax AWB, also kept as the id cancel uses', ships.length === 3 && ships.every((s) => /^SF\d+FAKE$/.test(s.awb) && s.provider_shipment_id === s.awb));
 T('Wallet charged once each, with GST (₹51 + 18%)', (await wallet()) === START - ships.reduce((s, x) => s + gross(Number(x.shipping_charge_paise)), 0) && Number(ships[0].shipping_charge_paise) === 5100);
 const ob = fake.stats.bodies.at(-1);
-T('The order sent has the documented fields (kg, prepaid, pickup + return address, products)', ob.order_details.actual_weight === 0.3 && ob.order_details.payment_mode === 'prepaid' && ob.order_details.cod_amount === 0 && ob.order_details.order_service === 'Regular' && ob.customer_details.pincode === 400002 && ob.pickup_details.pincode === 400001 && ob.return_details.contact === '9876543210' && ob.product_details[0].price === 500, JSON.stringify(ob.order_details));
+T('The order sent has the documented fields (kg, prepaid, pickup + return address, products)', ob.order_details.actual_weight === 0.3 && ob.order_details.payment_mode === 'prepaid' && ob.order_details.cod_amount === 0 && ob.order_details.order_service === 'Surface' && ob.customer_details.pincode === 400002 && ob.pickup_details.pincode === 400001 && ob.return_details.contact === '9876543210' && ob.product_details[0].price === 500, JSON.stringify(ob.order_details));
 T('One serviceability check and one create per parcel', fake.stats.calls['GET /v1/clients/serviceability/'] === 3 && fake.stats.calls['POST /v3/clients/orders/'] === 3, JSON.stringify(fake.stats.calls));
 
 // 2. COD, unserved pincode, refusal at HTTP 200
@@ -79,13 +79,42 @@ T('A failed pickup is shown as a pickup exception with the reason, state unchang
 await hook({ awb_number: a1, event: 'nc', status: 'Not Contactable', comments: 'Customer not reachable', event_timestamp: '2026-12-25 09:00:00' });
 const ndr = (await db.query('SELECT reason_detail FROM ndr_cases WHERE shipment_id = $1', [(await ship(a1)).id])).rows[0];
 T('A not-contactable callback opens an NDR with the courier\'s reason', (await ship(a1)).state === 'ndr' && /not reachable/i.test(ndr?.reason_detail || ''), JSON.stringify(ndr));
+const ndrId = (await db.query('SELECT id FROM ndr_cases WHERE shipment_id = $1', [(await ship(a1)).id])).rows[0]?.id;
+const nr = await call('POST', `/v1/ndr/cases/${ndrId}/resolve`, { resolutionAction: 'reattempt' });
+T('A seller reattempt is sent to Shadowfax as reopen_ndr', nr.s === 200 && nr.j?.courier?.status === 'sent' && fake.stats.updates.some((u) => u.awb_number === a1 && u.status_update?.status === 'reopen_ndr'), JSON.stringify({ s: nr.s, c: nr.j?.courier, u: fake.stats.updates }));
 await hook({ awb_number: a3, event: 'delivered', status: 'Delivered', event_timestamp: '2026-12-25 12:00:00' });
 T('A delivered callback delivers the parcel', (await ship(a3)).state === 'delivered');
+
+// 3b. e-way bill (parcels worth ₹50,000+)
+const [big] = await makeOrders(1);
+await db.query('UPDATE order_items SET unit_price_paise = 6000000 WHERE order_id = $1', [big]);
+b = await batchDone([big]);
+T('A ₹60,000 parcel without an e-way bill is refused with the fix, before Shadowfax is called', b?.failed === 1 && /e-way bill/.test(JSON.stringify(b.results)), JSON.stringify(b?.results));
+const pe = await call('PATCH', `/v1/orders/${big}/details`, { ewayBillNumber: '123456789012', customer: { fullName: 'Buyer Big', phone: '9876543210', addressLine1: '12 Road', city: 'Mumbai', state: 'Maharashtra', pincode: '400002' }, paymentMode: 'prepaid', package: { weightG: 300, lengthMm: 100, widthMm: 100, heightMm: 100 } });
+await db.query(`INSERT INTO seller_kyc (seller_id, pan, gstin, status) VALUES ($1, 'ABCDE1234F', '27ABCDE1234F1Z5', 'verified') ON CONFLICT (seller_id) DO UPDATE SET gstin = EXCLUDED.gstin`, [sellerId]);
+b = await batchDone([big]);
+const eb = fake.stats.bodies.at(-1)?.order_details;
+T('Edit order saves the e-way bill; the booking sends it with the seller GSTIN', pe.s === 200 && b?.failed === 0 && eb?.eway_bill === '123456789012' && eb?.gstin_number === '27ABCDE1234F1Z5', JSON.stringify([pe.s, pe.j?.message, b?.results, eb]));
 
 // 4. cancel
 const s2 = await ship(a2); const w0 = await wallet();
 const c = await call('POST', `/v1/shipments/${s2.id}/cancel`, {});
 T('Cancel asks Shadowfax to cancel that AWB and refunds once', (c.s === 200 || c.s === 202) && fake.stats.cancels.includes(a2) && (await wallet()) === w0 + gross(Number(s2.shipping_charge_paise)), JSON.stringify(c.j).slice(0, 160));
+
+// 4b. the courier's weight report, uploaded by the admin
+const adminJar = { jar: '', csrf: '' };
+const acall = async (m, p, body) => {
+  const r = await fetch(API + p, { method: m, headers: { 'content-type': 'application/json', ...(adminJar.jar ? { cookie: adminJar.jar } : {}), ...(m !== 'GET' && adminJar.csrf ? { 'x-csrf-token': adminJar.csrf } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const sc = r.headers.getSetCookie?.() ?? [];
+  if (sc.length) { const kv = Object.fromEntries(adminJar.jar.split('; ').filter(Boolean).map((x) => x.split(/=(.*)/s).slice(0, 2))); for (const c of sc) { const [k, v] = c.split(';')[0].split(/=(.*)/s); kv[k] = v; } adminJar.jar = Object.entries(kv).map(([k, v]) => `${k}=${v}`).join('; '); adminJar.csrf = decodeURIComponent(kv.nx_csrf || ''); }
+  let j = null; try { j = await r.json(); } catch { /* empty */ } return { s: r.status, j };
+};
+await db.query('DELETE FROM admin_email_otps');
+const al = await acall('POST', '/v1/admin/auth/login', { email: 'admin@nexgo.in', password: 'Admin@456' });
+if (al.s === 202 && al.j?.otpToken) await acall('POST', '/v1/admin/auth/verify-otp', { otpToken: al.j.otpToken, code: al.j.devCode });
+const wr = await acall('POST', '/v1/admin/weight-disputes/import', { rows: [{ awb: a3, chargedWeightG: 2000, courierExtraPaise: 4000 }, { awb: 'NOSUCHAWB1', chargedWeightG: 900 }] });
+const wd = (await db.query('SELECT billed_weight_g, status::text AS status FROM weight_disputes wd JOIN shipments s ON s.id = wd.shipment_id WHERE s.awb = $1', [a3])).rows[0];
+T('An uploaded courier weight report opens a weight dispute for the seller (unknown AWBs counted)', wr.s === 200 && wr.j.created === 1 && wr.j.unmatched === 1 && wd?.billed_weight_g === 2000 && wd?.status === 'open', JSON.stringify([wr.s, wr.j, wd]));
 
 // 5. tracking poll (bulk_track) delivers a parcel without a callback
 const a4 = (await db.query(`SELECT awb FROM shipments WHERE seller_id = $1 AND state::text NOT IN ('delivered','cancelled','ndr','in_transit') LIMIT 1`, [sellerId])).rows[0]?.awb;
