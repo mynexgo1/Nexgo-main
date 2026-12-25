@@ -7231,7 +7231,7 @@
      "Admin · Weight disputes"
     ],
     "summary": "The courier's weight report, uploaded by the admin (for couriers without a disputes API, e.g. Shadowfax and Shiprocket): one row per AWB wit",
-    "description": "The courier's weight report, uploaded by the admin (for couriers without a disputes API, e.g. Shadowfax and Shiprocket): one row per AWB with the weight the courier charged. Each row goes through the same rules as a synced dispute (seller's rate card, notification, one row per shipment).\n\nNeeds a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminDisputes.ts:61`",
+    "description": "The courier's weight report, uploaded by the admin (for couriers without a disputes API, e.g. Shadowfax and Shiprocket): one row per AWB with the\r weight the courier charged. Each row goes through the same rules as a synced dispute (seller's rate card, notification, one row per shipment).\n\nNeeds a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminDisputes.ts:61`",
     "operationId": "post_v1_admin_weight_disputes_import",
     "x-auth": "admin",
     "x-roles": [
@@ -10600,8 +10600,8 @@
     "tags": [
      "Orders"
     ],
-    "summary": "Bulk upload: up to 50 orders per request instead of one request per order (the API allows 300 requests a minute, so a 5,000-order sheet woul",
-    "description": "Bulk upload: up to 50 orders per request instead of one request per order (the API allows 300 requests a minute, so a 5,000-order sheet would otherwise take more than 15 minutes). Each order is validated and saved on its own: one bad order never blocks the others.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/operations.ts:269`",
+    "summary": "Bulk upload: up to 50 orders per request instead of one request per order (the API allows 300 requests a minute, so a 5,000-order sheet\r wou",
+    "description": "Bulk upload: up to 50 orders per request instead of one request per order (the API allows 300 requests a minute, so a 5,000-order sheet\r would otherwise take more than 15 minutes). Each order is validated and saved on its own: one bad order never blocks the others.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/operations.ts:269`",
     "operationId": "post_v1_orders_bulk",
     "x-auth": "seller",
     "requestBody": {
