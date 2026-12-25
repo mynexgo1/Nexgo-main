@@ -15,7 +15,7 @@ import Toast from './Toast';
 import NMark from './NMark';
 import NotificationBell from './NotificationBell';
 import SessionHeartbeat from './SessionHeartbeat';
-import ChristmasBanner from './ChristmasBanner';
+
 
 const GROUPS = [
   ['Overview', [['Dashboard', 'a-overview', '▦']]],
@@ -100,7 +100,6 @@ export default function AdminShell({ children }) {
   if (!sessionReady) return <div style={{ minHeight: '100vh', background: 'var(--nx-paper)' }} />;
   return (
     <div style={{ ...opsTheme, height: '100vh', minHeight: 0, overflow: 'hidden', display: 'flex', background: 'var(--ops-bg)', color: 'var(--ops-text)', fontFamily: T.SANS, transition: 'background-color .2s ease, color .2s ease' }}>
-      <ChristmasBanner />
       <SessionHeartbeat loginPath="/admin/login" />
       {mobile && navOpen && <div onClick={() => setNavOpen(false)} style={{ position: 'fixed', inset: 0, zIndex: 60, background: 'rgba(4,14,30,.36)' }} />}
       <AdminNav mobile={mobile} />
