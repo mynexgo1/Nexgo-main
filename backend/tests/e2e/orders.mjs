@@ -38,6 +38,18 @@ T('1. A repeat buyer\'s new order keeps its OWN name and address (not the old on
 T('1. ...and the first order still has its own', c1.full_name === 'Asha Rao' && c1.address_line_1 === '12 Old Street');
 const o3 = (await call('POST', '/v1/orders', body('3'))).j.id;
 T('1. The very same details reuse the same customer record (no duplicates)', (await consignee(o3)).id === c1.id);
+const whAlt = (await call('POST', '/v1/warehouses', { name: 'Alternate', warehouseType: 'secondary', contactName: 'Owner', phone: '9876543210', addressLine1: '7 Side Lane', city: 'Mumbai', state: 'Maharashtra', pincode: '400001' })).j.id;
+let warehouseChange = await call('PATCH', `/v1/orders/${o3}/warehouse`, { warehouseId: whAlt });
+T('1. An unshipped order can switch its pickup warehouse', warehouseChange.s === 200 && warehouseChange.j?.warehouseId === whAlt && (await one('SELECT warehouse_id FROM orders WHERE id=$1', [o3])).warehouse_id === whAlt, `${warehouseChange.s} ${JSON.stringify(warehouseChange.j)}`);
+warehouseChange = await call('PATCH', `/v1/orders/${o3}/warehouse`, { warehouseId: '00000000-0000-4000-8000-000000000001' });
+T('1. A warehouse not owned by the seller cannot be selected', warehouseChange.s === 422 && warehouseChange.j?.code === 'WAREHOUSE_NOT_AVAILABLE', `${warehouseChange.s} ${warehouseChange.j?.code}`);
+const trackOrders = await call('GET', '/v1/shipments/list?tab=ready');
+T('1. Track returns the order warehouse id for the courier chooser', trackOrders.j?.items?.find((x) => x.id === o3)?.warehouse_id === whAlt);
+const rejectedBulkWarehouseChange = await call('PATCH', '/v1/orders/warehouse/bulk', { orderIds: [o1, o3], warehouseId: '00000000-0000-4000-8000-000000000001' });
+T('1. A bulk warehouse change refuses an unavailable warehouse without changing any selected order', rejectedBulkWarehouseChange.s === 422 && (await one('SELECT warehouse_id FROM orders WHERE id=$1', [o1])).warehouse_id === wh && (await one('SELECT warehouse_id FROM orders WHERE id=$1', [o3])).warehouse_id === whAlt);
+const bulkWarehouseChange = await call('PATCH', '/v1/orders/warehouse/bulk', { orderIds: [o1, o2, o3], warehouseId: whAlt });
+const bulkWarehouseRows = await db.query('SELECT warehouse_id FROM orders WHERE id=ANY($1::uuid[])', [[o1, o2, o3]]);
+T('1. Bulk chooser warehouse change saves one active warehouse to every selected unshipped order', bulkWarehouseChange.s === 200 && bulkWarehouseChange.j?.updated === 2 && bulkWarehouseRows.rows.length === 3 && bulkWarehouseRows.rows.every((row) => row.warehouse_id === whAlt), `${bulkWarehouseChange.s} ${JSON.stringify(bulkWarehouseChange.j)}`);
 // 2. bulk: the same, inside one request and against an existing customer
 let r = await call('POST', '/v1/orders/bulk', { orders: [body('4', { phone: '9822200002', addressLine1: 'A Wing 1' }), body('5', { phone: '9822200002', addressLine1: 'B Wing 2', fullName: 'Second Person' }), body('6', NEW), body('7', { phone: '9822200001', addressLine1: 'Third Place 3' })] });
 const b = r.j.results.map((x) => x.id); const cs = []; for (const id of b) cs.push(await consignee(id));
@@ -45,6 +57,10 @@ T('2. Bulk: two buyers behind one phone each keep their own address; a changed a
 // 3. what the courier and the label get
 const key = () => ({ 'Idempotency-Key': `ord-${Date.now()}-${Math.random().toString(36).slice(2, 12)}` });
 for (const id of [o1, o2]) { await call('PATCH', `/v1/orders/${id}/state`, { state: 'ready_to_ship' }); await call('POST', '/v1/shipments/book', { orderId: id, providerCode: svc.pcode, serviceCode: svc.code }, key()); }
+warehouseChange = await call('PATCH', `/v1/orders/${o1}/warehouse`, { warehouseId: whAlt });
+T('3. Pickup warehouse cannot be changed after a shipment is booked', warehouseChange.s === 409, `${warehouseChange.s} ${warehouseChange.j?.error}`);
+const bookedBulkWarehouseChange = await call('PATCH', '/v1/orders/warehouse/bulk', { orderIds: [o1, o3], warehouseId: wh });
+T('3. A bulk warehouse change refuses the whole selection if any order is already booked', bookedBulkWarehouseChange.s === 409 && (await one('SELECT warehouse_id FROM orders WHERE id=$1', [o1])).warehouse_id === whAlt && (await one('SELECT warehouse_id FROM orders WHERE id=$1', [o3])).warehouse_id === whAlt);
 const sh2 = await one('SELECT id, awb FROM shipments WHERE order_id = $1', [o2]); const sh1 = await one('SELECT id, awb FROM shipments WHERE order_id = $1', [o1]);
 r = await call('GET', `/v1/shipments/documents?ids=${sh2?.id}`);
 T('3. The label of the second order carries the second address', JSON.stringify(r.j).includes('99 New Tower') && !JSON.stringify(r.j).includes('12 Old Street'), `${r.s}`);

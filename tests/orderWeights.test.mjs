@@ -9,7 +9,7 @@ function parse(rows, bookType = 'xlsx') {
   const book = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), 'Orders');
   const bytes = XLSX.write(book, { type: 'array', bookType });
-  return groupOrders(readRows(XLSX.read(bytes, { type: 'array' })), []);
+  return groupOrders(readRows(XLSX.read(bytes, { type: 'array' }), XLSX), []);
 }
 
 const headers = ['Order ID', 'Customer name', 'Phone', 'Address1', 'Address2', 'Pincode', 'Length cm', 'Width cm', 'Height cm'];
@@ -42,6 +42,16 @@ test('long CSV totals before rounding and respects a parcel override', () => {
   assert.deepEqual([...a.errors, ...b.errors], []);
   assert.equal(payloadOf(a).package.weightG, 500);
   assert.equal(payloadOf(b).package.weightG, 1002);
+});
+
+test('warehouse IDs in the spreadsheet stay attached to their respective orders', () => {
+  const [first, second] = parse([
+    [...headers, 'Warehouse ID', 'Product', 'Quantity', 'Unit price', 'Weight (g)'],
+    [...row, 'WH000001', 'Book', 1, 150, 100],
+    ['B', ...row.slice(1), 'WH000002', 'Pen', 1, 50, 100],
+  ]);
+  assert.equal(first.warehouseCode, 'WH000001');
+  assert.equal(second.warehouseCode, 'WH000002');
 });
 
 test('boundaries reject invalid inputs without rounding excess weight into range', () => {

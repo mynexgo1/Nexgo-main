@@ -4,7 +4,6 @@ import { boxLooksWrong, volumetricG } from '@/lib/boxWeight';
 import { assignInBatches } from '@/lib/assignBatches';
 import { applyAssignmentResults, bookingSentence, summarizeBulk } from '@/lib/bulkOutcome';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import * as XLSX from 'xlsx';
 import { apiFetch, ApiError, isFundsMessage } from '@/lib/api';
 import { useClientPages } from '@/lib/useClientPages';
 import { Pagination, Spinner } from './Kit';
@@ -48,29 +47,12 @@ function downloadErrorReport(orders, fileName, format = 'xlsx') {
   saveRows([['Order number', 'Sheet rows', 'Status', 'Problem'], ...rows], `${fileName.replace(/\.[^.]+$/, '') || 'bulk-orders'}-errors`, format, 'Errors');
 }
 
-// The pickup warehouse for an order: the one whose ID (WH000004) is in the sheet, else the one chosen on the page.
-// Older sheets with a warehouse name / address column still work.
 // The API allows 300 requests a minute; a big file can touch that, so a "too many requests" answer is waited out and retried instead of failing the order.
 async function apiFetchPatient(path, options, tries = 8) {
   for (let attempt = 1; ; attempt++) {
     try { return await apiFetch(path, options); }
     catch (error) { if (!(error instanceof ApiError) || error.status !== 429 || attempt >= tries) throw error; await new Promise((r) => setTimeout(r, Math.min(4000 * attempt, 15000))); } // waits 4, 8, 12, 15 ... s: longer than the 60 s rate-limit window in total
   }
-}
-
-function pickWarehouse(order, list, fallback) {
-  const code = (order.warehouseCode || '').trim().toUpperCase();
-  if (code) {
-    const byCode = list.find((w) => (w.warehouse_code || '').toUpperCase() === code);
-    return byCode ? { warehouse: byCode } : { error: `Warehouse ID "${order.warehouseCode}" was not found. Use an ID from Settings > Warehouse (for example ${list[0]?.warehouse_code || 'WH000001'}), or leave it blank` };
-  }
-  const name = (order.warehouseName || '').trim().toLowerCase(); const addr = (order.warehouseAddress || '').trim().toLowerCase();
-  if (!name && !addr) return { warehouse: fallback };
-  const hay = (w) => [w.name, w.address_line_1, w.address_line_2, w.city, w.state, w.pincode].filter(Boolean).join(' ').toLowerCase();
-  const byName = name && list.find((w) => w.name.trim().toLowerCase() === name);
-  const byAddress = !byName && list.find((w) => { const text = hay(w); const pin = (addr.match(/\d{6}/) || [])[0]; return (addr && (text.includes(addr) || (w.address_line_1 && addr.includes(w.address_line_1.toLowerCase())))) || (!name && pin && w.pincode === pin); });
-  const found = byName || byAddress;
-  return found ? { warehouse: found } : { error: `Pickup warehouse "${order.warehouseName || order.warehouseAddress}" was not found. Use a warehouse ID from Settings > Warehouse, or leave it blank` };
 }
 
 export default function LiveBulkOrderImport({ mobile, embedded = false }) {
@@ -136,15 +118,25 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
   const [fileName, setFileName] = useState('');
   const result = useMemo(() => summarizeBulk(orders), [orders]);
   const [warehouses, setWarehouses] = useState(null);
+  const [warehouseLoadFailed, setWarehouseLoadFailed] = useState(false);
+  const [warehouseRetry, setWarehouseRetry] = useState(0);
   useEffect(() => { let live = true; apiFetch('/v1/shipping/courier-options').then((x) => live && setCourierOptions(x.items || [])).catch(() => live && setCourierOptions([])); return () => { live = false; }; }, []);
   const [warehouseId, setWarehouseId] = useState('');
   useEffect(() => {
+    let live = true;
     apiFetch('/v1/warehouses').then((x) => {
+      if (!live) return;
       const list = (x.items || []).filter((w) => w.is_active !== false);
       setWarehouses(list);
+      setWarehouseLoadFailed(false);
       setWarehouseId((list.find((w) => w.is_default) || list[0])?.id || '');
-    }).catch(() => setWarehouses([]));
-  }, []);
+    }).catch(() => {
+      if (!live) return;
+      setWarehouses([]);
+      setWarehouseLoadFailed(true);
+    });
+    return () => { live = false; };
+  }, [warehouseRetry]);
   const warehouse = (warehouses || []).find((w) => w.id === warehouseId);
 
   const importFile = async (file) => {
@@ -152,18 +144,25 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
     if (assignMode === 'one' && !courierPick) return showToast('Choose a courier before uploading.', 'error');
     if (!/\.(xlsx|xls|csv)$/i.test(file.name)) return showToast('Upload an .xlsx, .xls or .csv file.', 'error');
     if (file.size > 5 * 1024 * 1024) return showToast('Use a file smaller than 5 MB.', 'error');
-    if (!warehouse) return showToast('Add a pickup warehouse first (Settings → Warehouse). Orders are picked up from your default warehouse.', 'error');
+    if (!warehouse) return showToast(warehouseLoadFailed ? 'Pickup warehouses could not be loaded. Retry loading them before uploading.' : 'Add or activate a pickup warehouse in Settings > Warehouse before uploading.', 'error');
     setLoading(true); setOrders([]); setFileName(file.name);
     try {
-      const productData = await apiFetch('/v1/products');
-      const rows = readRows(XLSX.read(await file.arrayBuffer(), { type: 'array' }));
+      const [productData, XLSX, fileBuffer] = await Promise.all([
+        apiFetch('/v1/products'),
+        import('xlsx'),
+        file.arrayBuffer(),
+      ]);
+      const rows = readRows(XLSX.read(fileBuffer, { type: 'array' }), XLSX);
       if (!rows) throw new Error('No "Order number" column found. Start from the NEXGO template.');
       if (!rows.length) throw new Error('The sheet has headers but no order rows.');
       if (rows.length > MAX_ROWS) throw new Error(`Import up to ${MAX_ROWS} rows at a time.`);
-      const grouped = groupOrders(rows, productData.items || []).map((o) => {
-        const w = pickWarehouse(o, warehouses || [], warehouse);
-        return w.error ? { ...o, warehouseId: '', errors: [...o.errors, w.error] } : { ...o, warehouseId: w.warehouse.id, whPincode: w.warehouse.pincode, whName: w.warehouse.name, whCode: w.warehouse.warehouse_code };
-      });
+      const grouped = groupOrders(rows, productData.items || []).map((order) => ({
+        ...order,
+        warehouseId: warehouse.id,
+        whPincode: warehouse.pincode,
+        whName: warehouse.name,
+        whCode: warehouse.warehouse_code,
+      }));
       if (grouped.length > MAX_ORDERS) throw new Error(`Import up to ${MAX_ORDERS} orders at a time.`);
 
       // Resolve city/state from pincode where the sheet left them blank: distinct pincodes only, 20 per request (a few thousand orders share a few hundred pincodes).
@@ -333,6 +332,10 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
           </div>
         </div>
 
+        {warehouses === null && <div role="status" style={{ marginTop: 16, color: T.TEXT_MUTED, fontSize: 12.5 }}>Loading pickup warehouses…</div>}
+        {warehouseLoadFailed && <div role="alert" style={{ marginTop: 16, color: T.RED, fontSize: 12.5 }}>Could not load pickup warehouses. <Action onClick={() => { setWarehouses(null); setWarehouseLoadFailed(false); setWarehouseRetry((n) => n + 1); }}>Retry</Action></div>}
+        {warehouses?.length === 0 && !warehouseLoadFailed && <div style={{ marginTop: 16 }}><Action onClick={() => nav('warehouse')}>Add a pickup warehouse first</Action></div>}
+
         <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr 1fr' : 'repeat(5,minmax(0,1fr))', gap: 12, marginTop: 18 }}>
           <SummaryCard label="Total uploads" value={fileName ? 1 : 0} tone="#3877fc" icon="⇧" />
           <SummaryCard label="Total orders" value={orders.length} tone="#3B82F6" icon="□" />
@@ -346,9 +349,6 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
         {failedCount > 0 && <div style={{ marginTop: 12, padding: '10px 13px', borderRadius: 9, background: `${T.RED}0D`, fontSize: 12.5, lineHeight: 1.6 }}><b style={{ color: T.RED }}>Why {failedCount} order{failedCount === 1 ? ' was' : 's were'} not saved</b>{reasons.map(([text, n]) => <div key={text} style={{ color: T.TEXT_SECONDARY }}><b style={{ color: T.TEXT }}>{n}</b> × {text}</div>)}</div>}
         {noCourier.length > 0 && <div role="status" style={{ marginTop: 12, padding: '10px 13px', borderRadius: 9, background: '#FFF7E0', border: '1px solid #E0B24A', color: '#6B4A00', fontSize: 12.5, lineHeight: 1.6 }}><b>{noCourier.length} order{noCourier.length === 1 ? ' is' : 's are'} saved but no courier took {noCourier.length === 1 ? 'it' : 'them'}.</b> Do not upload {noCourier.length === 1 ? 'it' : 'them'} again: assign a courier in Track &gt; Ready to ship.{[...noCourier.reduce((m, o) => { const k = o.failure.replace('Order saved, but no courier yet: ', ''); return m.set(k, (m.get(k) || 0) + 1); }, new Map())].sort((x, y) => y[1] - x[1]).slice(0, 4).map(([text, n]) => <div key={text}><b>{n}</b> × {text}</div>)}</div>}
         <p style={{ margin: '12px 0 0', color: T.TEXT_SECONDARY, fontSize: 12.5, lineHeight: 1.6 }}>Enter <b>Weight (g)</b> per unit or <b>Parcel weight (kg)</b> for the whole order. Parcel weight takes priority. Decimals are rounded to the nearest gram after totaling, up to 500 kg. Long addresses wrap to a second line, up to 200 characters each.</p>
-        {warehouses && !warehouses.length && <div style={{ marginTop: 18 }}><Action onClick={() => nav('warehouse')}>Add a pickup warehouse first</Action></div>}
-        {warehouses?.length > 0 && <div style={{ marginTop: 16, fontSize: 12.5, color: T.TEXT_SECONDARY, lineHeight: 1.7 }}><b style={{ color: T.TEXT }}>Your warehouse IDs</b> (use in the Warehouse ID column): {warehouses.filter((w) => w.is_active !== false).map((w) => <span key={w.id} style={{ display: 'inline-block', margin: '0 8px 0 0' }}><code style={{ fontFamily: T.MONO, fontWeight: 700, color: T.TEXT }}>{w.warehouse_code}</code> {w.name}</span>)}</div>}
-
         {!creating && !loading && (
           <div style={{ marginTop: 12, padding: '11px 13px', borderRadius: 9, border: `1px solid ${T.BORDER}`, fontSize: 13, lineHeight: 1.6 }}>
             <b style={{ color: T.TEXT }}>When the file is uploaded, the orders are created straight away. Then:</b>

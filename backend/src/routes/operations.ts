@@ -1,7 +1,7 @@
 import { ADDRESS_ERROR, MAX_WEIGHT_G, WEIGHT_ERROR, addressLines, grams, itemTotalG } from '../shared/orderValues.js';
 import { pageOf, pageWithTotal } from '../lib/paging.js';
 import { consigneeKey, customerIdFor, customerIdsFor } from '../lib/customers.js';
-import { assertNoOpenBooking } from '../lib/bookingAttempts.js';
+import { assertNoOpenBooking, OPEN_SQL } from '../lib/bookingAttempts.js';
 import { queueCodConfirmation } from '../lib/codConfirmation.js';
 import { normalizeState, sameState } from '../lib/indiaStates.js';
 import { maskCustomerRows } from '../lib/permissions.js';
@@ -155,6 +155,68 @@ export const createOrdersBatch = (p: ReturnType<typeof getPrincipal>, requestId:
 export async function operationsRoutes(app: FastifyInstance) {
   app.get('/v1/warehouses', { preHandler: requireSeller }, async (request) => {
     const p = getPrincipal(request); return withSellerTransaction(p.sellerId, async (client) => ({ items: (await client.query('SELECT * FROM warehouses WHERE seller_id = $1 ORDER BY is_active DESC, is_default DESC, name', [p.sellerId])).rows }));
+  });
+  app.patch('/v1/orders/:orderId/warehouse', { preHandler: requireSeller }, async (request) => {
+    const p = getPrincipal(request); const orderId = uuid.parse((request.params as { orderId: string }).orderId);
+    const { warehouseId } = z.object({ warehouseId: uuid }).parse(request.body);
+    return withSellerTransaction(p.sellerId, async (client) => {
+      const order = (await client.query<{ state: string; warehouse_id: string; shipment_count: number }>(
+        `SELECT o.state::text, o.warehouse_id, (SELECT count(*)::int FROM shipments s WHERE s.order_id=o.id) AS shipment_count
+         FROM orders o WHERE o.id=$1 AND o.seller_id=$2 FOR UPDATE`, [orderId, p.sellerId])).rows[0];
+      if (!order) throw Object.assign(new Error('Order not found'), { statusCode: 404 });
+      if (order.shipment_count > 0 || !['new', 'ready_to_ship'].includes(order.state)) {
+        throw Object.assign(new Error('Only orders without a courier can change pickup warehouse'), { statusCode: 409 });
+      }
+      await assertNoOpenBooking(client, orderId);
+      const assignment = await client.query(
+        "SELECT 1 FROM assign_batch_items WHERE seller_id=$1 AND order_id=$2 AND state IN ('queued','running') LIMIT 1", [p.sellerId, orderId]);
+      if (assignment.rows[0]) throw Object.assign(new Error('A courier assignment is already in progress. Check Track for the result.'), { statusCode: 409, code: 'ASSIGNMENT_IN_PROGRESS' });
+      const warehouse = (await client.query<{ id: string }>(
+        'SELECT id FROM warehouses WHERE id=$1 AND seller_id=$2 AND is_active', [warehouseId, p.sellerId])).rows[0];
+      if (!warehouse) throw Object.assign(new Error('Choose an active pickup warehouse from your account'), { statusCode: 422, code: 'WAREHOUSE_NOT_AVAILABLE' });
+      await client.query('UPDATE orders SET warehouse_id=$3, updated_at=now() WHERE id=$1 AND seller_id=$2', [orderId, p.sellerId, warehouseId]);
+      await audit(client, { sellerId: p.sellerId, actorUserId: p.userId, action: 'order.pickup_warehouse_changed', targetType: 'order', targetId: orderId, requestId: request.id, metadata: { fromWarehouseId: order.warehouse_id, warehouseId } });
+      return { warehouseId };
+    });
+  });
+  app.patch('/v1/orders/warehouse/bulk', { preHandler: requireSeller }, async (request) => {
+    const p = getPrincipal(request);
+    const { orderIds: requestedIds, warehouseId } = z.object({
+      orderIds: z.array(uuid).min(1).max(5000),
+      warehouseId: uuid,
+    }).parse(request.body);
+    const orderIds = [...new Set(requestedIds)];
+    return withSellerTransaction(p.sellerId, async (client) => {
+      const warehouse = (await client.query<{ id: string }>(
+        'SELECT id FROM warehouses WHERE id=$1 AND seller_id=$2 AND is_active', [warehouseId, p.sellerId])).rows[0];
+      if (!warehouse) throw Object.assign(new Error('Choose an active pickup warehouse from your account'), { statusCode: 422, code: 'WAREHOUSE_NOT_AVAILABLE' });
+      const orders = await client.query<{ id: string; state: string; warehouse_id: string; has_shipment: boolean }>(
+        `SELECT o.id, o.state::text, o.warehouse_id,
+                EXISTS (SELECT 1 FROM shipments s WHERE s.order_id=o.id) AS has_shipment
+         FROM orders o WHERE o.seller_id=$1 AND o.id=ANY($2::uuid[]) ORDER BY o.id FOR UPDATE OF o`, [p.sellerId, orderIds]);
+      if (orders.rows.length !== orderIds.length) throw Object.assign(new Error('One or more selected orders were not found'), { statusCode: 404 });
+      if (orders.rows.some((order) => order.has_shipment || !['new', 'ready_to_ship'].includes(order.state))) {
+        throw Object.assign(new Error('Only orders without a courier can change pickup warehouse'), { statusCode: 409 });
+      }
+      const openBooking = await client.query<{ order_id: string }>(
+        `SELECT order_id FROM booking_attempts WHERE seller_id=$1 AND order_id=ANY($2::uuid[]) AND ${OPEN_SQL} LIMIT 1`, [p.sellerId, orderIds]);
+      if (openBooking.rows[0]) await assertNoOpenBooking(client, openBooking.rows[0].order_id);
+      const assignment = await client.query(
+        "SELECT 1 FROM assign_batch_items WHERE seller_id=$1 AND order_id=ANY($2::uuid[]) AND state IN ('queued','running') LIMIT 1", [p.sellerId, orderIds]);
+      if (assignment.rows[0]) throw Object.assign(new Error('A courier assignment is already in progress. Check Track for the result.'), { statusCode: 409, code: 'ASSIGNMENT_IN_PROGRESS' });
+      const changed = orders.rows.filter((order) => order.warehouse_id !== warehouseId);
+      if (changed.length) {
+        const changes = changed.map((order) => ({ id: order.id, from_warehouse_id: order.warehouse_id }));
+        await client.query('UPDATE orders SET warehouse_id=$2, updated_at=now() WHERE seller_id=$1 AND id=ANY($3::uuid[])', [p.sellerId, warehouseId, changed.map((order) => order.id)]);
+        await client.query(
+          `INSERT INTO audit_events (seller_id, actor_user_id, action, target_type, target_id, request_id, metadata)
+           SELECT $1, $2, 'order.pickup_warehouse_changed', 'order', x.id, $3,
+                  jsonb_build_object('fromWarehouseId', x.from_warehouse_id, 'warehouseId', $4::uuid)
+           FROM jsonb_to_recordset($5::jsonb) AS x(id uuid, from_warehouse_id uuid)`,
+          [p.sellerId, p.userId, request.id, warehouseId, JSON.stringify(changes)]);
+      }
+      return { warehouseId, updated: changed.length };
+    });
   });
   // A known pincode must match the city/state typed, so a mistyped pincode cannot silently misroute pickups.
   const checkLocation = async (client: PoolClient, pin: string, state?: string) => {

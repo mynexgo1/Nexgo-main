@@ -2,7 +2,6 @@
 import FitTable from './FitTable';
 
 import { useMemo, useRef, useState } from 'react';
-import * as XLSX from 'xlsx';
 import { apiFetch, ApiError } from '@/lib/api';
 import { useAppState } from '@/lib/AppStateContext';
 import { saveRows } from '@/lib/exportFile';
@@ -18,7 +17,8 @@ const label = (state) => ({ booked: 'Booked', pickup_pending: 'Pickup pending', 
 
 // Reads AWBs from an uploaded sheet: the column headed AWB / tracking number if there is one, otherwise the first column.
 async function readSheet(file) {
-  const book = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+  const [XLSX, fileBuffer] = await Promise.all([import('xlsx'), file.arrayBuffer()]);
+  const book = XLSX.read(fileBuffer, { type: 'array' });
   const grid = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1, defval: '', blankrows: false });
   if (!grid.length) return [];
   const head = grid[0].map((c) => String(c).toLowerCase().replace(/[^a-z0-9]/g, ''));

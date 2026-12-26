@@ -200,7 +200,7 @@ export default function LiveCreateOrder({ mobile, flow = 'forward', embedded = f
       if (isReverse) { showToast('Return pickup created. Book a courier from All orders.'); nav('orders'); return; }
       setPlaced({
         id: created.id, order_number: orderNumber.trim(), customer_city: c.city, customer_pincode: c.pincode,
-        total_weight_g: deadWeightG, package_length_mm: dims[0], package_width_mm: dims[1], package_height_mm: dims[2], payment_mode: quoteMode, cod_amount_paise: totals.total, warehouse_name: warehouse.name,
+        total_weight_g: deadWeightG, package_length_mm: dims[0], package_width_mm: dims[1], package_height_mm: dims[2], payment_mode: quoteMode, cod_amount_paise: totals.total, warehouse_id: warehouse.id, warehouse_name: warehouse.name,
       });
       setChoosing(true);
       showToast('Order saved in Track. Choose a courier now or book it later.');

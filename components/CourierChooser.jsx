@@ -2,7 +2,7 @@
 
 import { assignInBatches } from '@/lib/assignBatches';
 import { assignSentence } from '@/lib/batchSteps';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { apiFetch, ApiError, bookingErrorToast, isFundsMessage } from '@/lib/api';
 import { useAppState } from '@/lib/AppStateContext';
 import * as T from '@/lib/theme';
@@ -65,17 +65,52 @@ const Overlay = ({ onClose, children }) => (
 
 // One order: live rates for its own lane, the seller picks. Nothing is pre-selected.
 function SingleOrder({ order, onClose, onDone, onEdit, busy, setBusy }) {
-  const { showToast } = useAppState();
+  const { showToast, nav } = useAppState();
   const [state, setState] = useState({ loading: true, quotes: [], unavailable: [], error: '' });
   const [pick, setPick] = useState('');
+  const [warehouses, setWarehouses] = useState(null);
+  const [warehouseId, setWarehouseId] = useState(order.warehouse_id || '');
+  const [warehouseRetry, setWarehouseRetry] = useState(0);
+  const [warehouseSaving, setWarehouseSaving] = useState(false);
+  const [warehouseError, setWarehouseError] = useState('');
+  const canUseWarehouse = Array.isArray(warehouses) && warehouses.some((w) => w.id === warehouseId);
+  const selectedWarehouse = Array.isArray(warehouses) ? warehouses.find((w) => w.id === warehouseId) : null;
 
   useEffect(() => {
+    let live = true;
+    apiFetch('/v1/warehouses')
+      .then((x) => {
+        if (!live) return;
+        const items = (x.items || []).filter((w) => w.is_active !== false);
+        setWarehouses(items);
+        if (!order.warehouse_id) setWarehouseId((items.find((w) => w.is_default) || items[0])?.id || '');
+      })
+      .catch(() => { if (live) setWarehouses(false); });
+    return () => { live = false; };
+  }, [order.warehouse_id, warehouseRetry]);
+
+  useEffect(() => {
+    if (!canUseWarehouse) return undefined;
     let live = true;
     apiFetch('/v1/shipping/quotes', { method: 'POST', body: { orderId: order.id } })
       .then((x) => live && setState({ loading: false, billedG: x.chargeableWeightG || 0, quotes: x.quotes || [], unavailable: x.unavailable || [], error: (x.quotes || []).length ? '' : 'No courier can take this order for this pincode, weight and payment mode.' }))
       .catch((e) => live && setState({ loading: false, quotes: [], unavailable: [], error: e instanceof ApiError ? e.message : 'Courier rates could not be loaded.' }));
     return () => { live = false; };
-  }, [order]);
+  }, [order, warehouseId, canUseWarehouse]);
+
+  const changeWarehouse = async (nextId) => {
+    if (!nextId || nextId === warehouseId || warehouseSaving || busy) return;
+    setWarehouseSaving(true);
+    setWarehouseError('');
+    try {
+      await apiFetch(`/v1/orders/${order.id}/warehouse`, { method: 'PATCH', body: { warehouseId: nextId } });
+      setState({ loading: true, quotes: [], unavailable: [], error: '' });
+      setPick('');
+      setWarehouseId(nextId);
+    } catch (e) {
+      setWarehouseError(e instanceof ApiError ? e.message : 'Pickup warehouse could not be changed.');
+    } finally { setWarehouseSaving(false); }
+  };
 
   const chosen = state.quotes.find((q) => `${q.provider.code}:${q.service.code}` === pick);
   const book = async () => {
@@ -105,12 +140,26 @@ function SingleOrder({ order, onClose, onDone, onEdit, busy, setBusy }) {
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start' }}>
         <div>
           <b style={{ fontSize: 16, color: T.TEXT }}>Choose a courier</b>
-          <div style={{ fontSize: 12.5, color: T.TEXT_MUTED, marginTop: 3 }}>{order.order_number} · {order.customer_city || ''} {order.customer_pincode} · {(Number(order.total_weight_g) / 1000).toFixed(2)} kg{state.billedG > Number(order.total_weight_g) ? ` (billed ${(state.billedG / 1000).toFixed(2)} kg by box size)` : ''} · {order.payment_mode === 'cod' ? `COD ${inr(Number(order.cod_amount_paise || 0) / 100)}` : 'Prepaid'}{order.warehouse_name ? ` · from ${order.warehouse_name}` : ''}</div>
+          <div style={{ fontSize: 12.5, color: T.TEXT_MUTED, marginTop: 3 }}>{order.order_number} · {order.customer_city || ''} {order.customer_pincode} · {(Number(order.total_weight_g) / 1000).toFixed(2)} kg{state.billedG > Number(order.total_weight_g) ? ` (billed ${(state.billedG / 1000).toFixed(2)} kg by box size)` : ''} · {order.payment_mode === 'cod' ? `COD ${inr(Number(order.cod_amount_paise || 0) / 100)}` : 'Prepaid'}{selectedWarehouse?.name || order.warehouse_name ? ` · from ${selectedWarehouse?.name || order.warehouse_name}` : ''}</div>
         </div>
         <Btn small disabled={busy} onClick={onClose}>Close</Btn>
       </div>
+      <label style={{ display: 'grid', gap: 6, marginTop: 16, color: T.TEXT_SECONDARY, fontSize: 12.5, fontWeight: 700 }}>
+        Pickup warehouse
+        <select aria-label="Pickup warehouse" value={warehouseId} disabled={busy || warehouseSaving || !warehouses?.length} onChange={(e) => changeWarehouse(e.target.value)} style={{ height: 38, width: '100%', border: `1px solid ${T.INPUT_BORDER}`, borderRadius: 8, background: T.SURFACE, color: T.TEXT, padding: '0 10px', fontSize: 13 }}>
+          <option value="" disabled>{warehouses === null ? 'Loading warehouses…' : warehouses === false ? 'Warehouses unavailable' : warehouses.length ? 'Select a pickup warehouse' : 'No active pickup warehouse'}</option>
+          {(warehouses || []).map((w) => <option key={w.id} value={w.id}>{w.name} · {w.city}, {w.pincode}</option>)}
+        </select>
+        <small style={{ color: T.TEXT_MUTED, fontSize: 11.5, fontWeight: 400 }}>Courier rates refresh for the selected pickup location.</small>
+        {warehouseSaving && <small role="status" style={{ color: T.TEXT_MUTED }}>Updating warehouse and refreshing courier rates…</small>}
+      </label>
+      {warehouses === false && <div role="alert" style={{ marginTop: 8, fontSize: 12.5, color: T.RED }}>Could not load pickup warehouses. <Btn small onClick={() => { setWarehouses(null); setWarehouseRetry((n) => n + 1); }}>Retry</Btn></div>}
+      {warehouses?.length === 0 && <div style={{ marginTop: 8, fontSize: 12.5, color: T.RED }}>Add an active pickup warehouse in Settings before booking. <Btn small onClick={() => nav('warehouse')}>Manage warehouses</Btn></div>}
+      {Array.isArray(warehouses) && warehouseId && !canUseWarehouse && <div role="alert" style={{ marginTop: 8, fontSize: 12.5, color: T.RED }}>The current pickup warehouse is inactive. Select an active warehouse before booking.</div>}
+      {warehouseError && <div role="alert" style={{ marginTop: 8, fontSize: 12.5, color: T.RED }}>{warehouseError}</div>}
       {!state.loading && <BoxWeightNote deadG={order.total_weight_g} billedG={state.billedG} lengthMm={order.package_length_mm} widthMm={order.package_width_mm} heightMm={order.package_height_mm} cheapestAtDead={cheapestAtRealWeight(state.quotes)} action={onEdit && <Btn small disabled={busy} onClick={() => onEdit(order)}>Edit order</Btn>} />}
-      {state.loading && <div style={{ padding: 22, textAlign: 'center', fontSize: 13, color: T.TEXT_MUTED }}>Fetching live courier rates…</div>}
+      {state.loading && canUseWarehouse && <div style={{ padding: 22, textAlign: 'center', fontSize: 13, color: T.TEXT_MUTED }}>Fetching live courier rates…</div>}
+      {!canUseWarehouse && !warehouseId && <div role="status" style={{ marginTop: 14, fontSize: 13, color: T.TEXT_MUTED }}>Select a pickup warehouse to see courier rates.</div>}
       {state.error && <div style={{ marginTop: 14, padding: 12, fontSize: 13, color: T.RED, border: `1px dashed ${T.BORDER}`, borderRadius: 9 }}>{state.error}</div>}
       {state.refusal && <div role="alert" style={{ marginTop: 14, padding: 12, fontSize: 13, color: T.RED, border: `1px solid ${T.RED}`, borderRadius: 9, lineHeight: 1.45 }}>{state.refusal}</div>}
       <div style={{ display: 'grid', gap: 12, marginTop: 20 }}>
@@ -141,8 +190,8 @@ function SingleOrder({ order, onClose, onDone, onEdit, busy, setBusy }) {
         </div>
       )}
       <div style={{ display: 'flex', gap: 12, marginTop: 24, flexWrap: 'wrap' }}>
-        <Btn primary loading={busy} disabled={!chosen} onClick={book}>{busy ? 'Booking…' : chosen ? `Book with ${chosen.provider.name} · ${inr(chosen.price.totalWithGst)}` : 'Select a courier to book'}</Btn>
-        <Btn loading={busy} onClick={async () => { setBusy(true); try { await assignCouriers([order.id], showToast, async () => onDone()); } catch (e) { showToast(e instanceof ApiError ? e.message : 'The order could not be queued. Please try again.', 'error'); } finally { setBusy(false); } }}>Let NEXGO pick by my courier priority</Btn>
+        <Btn primary loading={busy} disabled={!chosen || warehouseSaving || !canUseWarehouse} onClick={book}>{busy ? 'Booking…' : chosen ? `Book with ${chosen.provider.name} · ${inr(chosen.price.totalWithGst)}` : 'Select a courier to book'}</Btn>
+        <Btn loading={busy} disabled={warehouseSaving || !canUseWarehouse} onClick={async () => { setBusy(true); try { await assignCouriers([order.id], showToast, async () => onDone()); } catch (e) { showToast(e instanceof ApiError ? e.message : 'The order could not be queued. Please try again.', 'error'); } finally { setBusy(false); } }}>Let NEXGO pick by my courier priority</Btn>
       </div>
       <div style={{ marginTop: 10, fontSize: 12, color: T.TEXT_MUTED }}>Booking charges your wallet the total shown, GST included, and creates one AWB.</div>
     </>
@@ -156,13 +205,52 @@ function ManyOrders({ orders, onClose, onDone, busy, setBusy }) {
   const [retry, setRetry] = useState(0);
   const [mode, setMode] = useState('auto');
   const [courier, setCourier] = useState('');
+  const [warehouses, setWarehouses] = useState(null);
+  const [warehouseLoadFailed, setWarehouseLoadFailed] = useState(false);
+  const [warehouseRetry, setWarehouseRetry] = useState(0);
+  const { orderIds, currentWarehouseId, selectedWarehouseIds } = useMemo(() => {
+    const ids = [];
+    const warehouseIds = new Set();
+    for (const order of orders) {
+      ids.push(order.id);
+      warehouseIds.add(order.warehouse_id);
+    }
+    return {
+      orderIds: ids,
+      currentWarehouseId: warehouseIds.size === 1 ? warehouseIds.values().next().value || '' : '',
+      selectedWarehouseIds: warehouseIds,
+    };
+  }, [orders]);
+  const [warehouseId, setWarehouseId] = useState(currentWarehouseId);
+  const warehouse = (warehouses || []).find((item) => item.id === warehouseId);
   useEffect(() => { let live = true; apiFetch('/v1/shipping/courier-options').then((x) => live && setOptions(x.items || [])).catch(() => live && setOptions(false)); return () => { live = false; }; }, [retry]);
+  useEffect(() => {
+    let live = true;
+    apiFetch('/v1/warehouses').then((x) => {
+      if (!live) return;
+      const items = (x.items || []).filter((item) => item.is_active !== false);
+      setWarehouses(items);
+      setWarehouseLoadFailed(false);
+      setWarehouseId((current) => items.some((item) => item.id === current) ? current : items.length === 1 ? items[0].id : '');
+    }).catch(() => {
+      if (!live) return;
+      setWarehouses([]);
+      setWarehouseLoadFailed(true);
+    });
+    return () => { live = false; };
+  }, [warehouseRetry]);
 
   const go = async () => {
     const [providerCode, serviceCode] = courier.split(':');
     if (mode === 'one' && !providerCode) return showToast('Choose the courier to use.', 'error');
+    if (!warehouse) return showToast('Choose an active pickup warehouse for the selected orders.', 'error');
     setBusy(true);
-    try { await assignCouriers(orders.map((o) => o.id), showToast, async () => onDone(), mode === 'one' ? { providerCode, serviceCode } : undefined); }
+    try {
+      if (selectedWarehouseIds.size !== 1 || !selectedWarehouseIds.has(warehouse.id)) {
+        await apiFetch('/v1/orders/warehouse/bulk', { method: 'PATCH', body: { orderIds, warehouseId: warehouse.id } });
+      }
+      await assignCouriers(orderIds, showToast, async () => onDone(), mode === 'one' ? { providerCode, serviceCode } : undefined);
+    }
     catch (e) { showToast(e instanceof ApiError ? e.message : 'The orders could not be queued. Please try again.', 'error'); }
     finally { setBusy(false); }
   };
@@ -178,6 +266,26 @@ function ManyOrders({ orders, onClose, onDone, busy, setBusy }) {
         <div><b style={{ fontSize: 16, color: T.TEXT }}>Assign a courier to {orders.length} order{orders.length === 1 ? '' : 's'}</b><div style={{ fontSize: 12.5, color: T.TEXT_MUTED, marginTop: 3 }}>Choose how couriers are picked. Orders the courier cannot take stay in Ready to ship with the reason.</div></div>
         <Btn small disabled={busy} onClick={onClose}>Close</Btn>
       </div>
+      {warehouseLoadFailed && <div role="alert" style={{ marginTop: 16, color: T.RED, fontSize: 12.5 }}>Could not load pickup warehouses. <Btn small onClick={() => { setWarehouses(null); setWarehouseLoadFailed(false); setWarehouseRetry((n) => n + 1); }}>Retry</Btn></div>}
+      {warehouses === null && <div role="status" style={{ marginTop: 16, color: T.TEXT_MUTED, fontSize: 12.5 }}>Loading pickup warehouses…</div>}
+      {warehouses?.length === 0 && !warehouseLoadFailed && <div style={{ marginTop: 16, color: T.TEXT_SECONDARY, fontSize: 12.5 }}>Add an active pickup warehouse before assigning these orders. <Btn small onClick={() => nav('warehouse')}>Add a warehouse</Btn></div>}
+      {warehouses?.length > 0 && (
+        <div style={{ marginTop: 16 }}>
+          <label style={{ display: 'grid', gap: 6, color: T.TEXT_SECONDARY, fontSize: 12.5, fontWeight: 700 }}>
+            Pickup warehouse for selected orders
+            <select aria-label="Pickup warehouse for selected orders" value={warehouseId} disabled={busy} onChange={(e) => (e.target.value === '__add' ? nav('warehouse') : setWarehouseId(e.target.value))} style={{ height: 38, width: '100%', border: `1px solid ${T.INPUT_BORDER}`, borderRadius: 8, background: T.SURFACE, color: T.TEXT, padding: '0 10px', fontSize: 13 }}>
+              <option value="" disabled>Select a pickup warehouse</option>
+              {warehouses.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+              <option value="__add">+ Add a warehouse</option>
+            </select>
+          </label>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginTop: 8, color: T.TEXT_SECONDARY, fontSize: 12.5 }}>
+            <Btn small disabled={busy} onClick={() => nav('warehouse')}>+ Add a warehouse</Btn>
+            <span>{warehouse ? <>{warehouse.address_line_1}, {warehouse.city} · <b style={{ color: T.TEXT }}>{warehouse.pincode}</b></> : <span style={{ color: T.AMBER }}>Select a pickup warehouse before assigning.</span>}</span>
+          </div>
+          <small style={{ display: 'block', marginTop: 6, color: T.TEXT_MUTED, fontSize: 11.5 }}>The selected warehouse is saved for all selected unbooked orders before courier assignment.</small>
+        </div>
+      )}
       {(() => {
         const big = orders.filter((o) => boxLooksWrong(o.total_weight_g, o.volumetric_weight_g ?? volumetricG(o.package_length_mm, o.package_width_mm, o.package_height_mm))).length;
         return big ? <div role="note" style={{ marginTop: 18, padding: '14px 16px', borderRadius: 12, background: '#FFF7E0', border: '1px solid #E0B24A', color: '#6B4A00', fontSize: 13, lineHeight: 1.5 }}>{big} of these order{big === 1 ? ' is' : 's are'} billed by a box more than 3 times heavier than the parcel, so the courier charge is for the box. Close this and check those orders (Track shows &quot;Check box size&quot;) if the size is wrong.</div> : null;
@@ -197,7 +305,7 @@ function ManyOrders({ orders, onClose, onDone, busy, setBusy }) {
         </div>
       )}
       <div style={{ display: 'flex', gap: 12, marginTop: 24 }}>
-        <Btn primary loading={busy} disabled={mode === 'one' && !courier} onClick={go}>{busy ? 'Assigning…' : `Assign ${orders.length} order${orders.length === 1 ? '' : 's'}`}</Btn>
+        <Btn primary loading={busy} disabled={!warehouse || warehouseLoadFailed || warehouses === null || (mode === 'one' && !courier)} onClick={go}>{busy ? 'Assigning…' : `Assign ${orders.length} order${orders.length === 1 ? '' : 's'}`}</Btn>
         <Btn disabled={busy} onClick={onClose}>Cancel</Btn>
       </div>
     </>
