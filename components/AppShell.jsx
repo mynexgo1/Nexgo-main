@@ -14,7 +14,6 @@ import ImpersonationBanner from './ImpersonationBanner';
 import SessionHeartbeat from './SessionHeartbeat';
 import OnboardingGate from './OnboardingGate';
 import JobProgressHost from './JobProgressHost';
-import ChristmasBanner from './ChristmasBanner';
 
 export default function AppShell({ children }) {
   const pathname = usePathname();
@@ -26,7 +25,6 @@ export default function AppShell({ children }) {
 
   return (
     <div style={{ '--ac': '#3877fc', height: '100vh', minHeight: 0, minWidth: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', background: PAPER, color: TEXT }}>
-      <ChristmasBanner />
       <SessionHeartbeat loginPath="/login" />
       <ImpersonationBanner />
       <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
