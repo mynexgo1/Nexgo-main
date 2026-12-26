@@ -66,7 +66,7 @@ d = await dash();
 T('After pushing 3: 1 order still waiting, 3 pickups pending, 3 shipped', d.pipeline.ready_to_ship === 1 && d.pipeline.pickup_pending === 3 && d.metrics.shipped === 3, JSON.stringify([d.pipeline.ready_to_ship, d.pipeline.pickup_pending, d.metrics.shipped]));
 T('Decisions: pickups waiting 3, none missed', d.queue.pickup.pending === 3 && d.queue.pickup.missed === 0, JSON.stringify(d.queue.pickup));
 T('Wallet is 5,000 - 3 x 100 = 4,700', (await wallet()) === 470000);
-T('Shipping spend = 3 x 100 and average 100', d.metrics.shippingSpendPaise === 30000 && d.metrics.avgShippingPaise === 10000);
+T('Shipping spend = the 3 x 100 the wallet paid (these debits carry no GST) and average 100', d.metrics.shippingSpendPaise === 30000 && d.metrics.avgShippingPaise === 10000, JSON.stringify([d.metrics.shippingSpendPaise, d.metrics.avgShippingPaise]));
 
 // ---- 4. cancelling one pushed shipment refunds exactly its booking debit, once
 q = await call('POST', '/v1/shipments/cancel-batch', { shipmentIds: [booked[0]] });
@@ -83,7 +83,7 @@ T('Decisions: pickups waiting now 2', (await dash()).queue.pickup.pending === 2)
 const dec = async (tag, state, extra = '') => {
   const orderId = await mk(tag);
   const sh = await db.query(`INSERT INTO shipments (seller_id,order_id,provider_id,service_id,awb,provider_shipment_id,chargeable_weight_g,shipping_charge_paise,quote_snapshot,idempotency_key,destination_pincode,destination_city,state,booked_at,created_at,delivered_at,promised_delivery_at)
-    VALUES ($1,$2,$3,$4,$5,$6,500,10000,'{"zone":"within_city"}',$7,'400002','Mumbai',$8::shipment_state, now() - interval '3 days', now() - interval '3 days', ${state === 'delivered' ? "now() - interval '1 hour'" : 'NULL'}, now() + interval '2 days') RETURNING id`, [sellerId, orderId, prov.pid, prov.sid, `AC${stamp}${tag}`, 'ps-' + tag, `act-key-${stamp}${tag}-padding-padding`, state]);
+    VALUES ($1,$2,$3,$4,$5,$6,500,10000,'{"zone":"within_city"}',$7,'400002','Mumbai',$8::shipment_state, now() - interval '3 days', now() - interval '3 days', ${state === 'delivered' ? "GREATEST(now() - interval '1 hour', (date_trunc('day', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata') + interval '1 second')" : 'NULL'}, now() + interval '2 days') RETURNING id`, [sellerId, orderId, prov.pid, prov.sid, `AC${stamp}${tag}`, 'ps-' + tag, `act-key-${stamp}${tag}-padding-padding`, state]);
   await db.query("UPDATE orders SET state = 'booked' WHERE id = $1", [orderId]);
   await db.query("INSERT INTO wallet_entries (seller_id,entry_type,amount_paise,reference_type,reference_id,idempotency_key,description) VALUES ($1,'debit',10000,'shipment',$2,$3,'Shipping charge')", [sellerId, sh.rows[0].id, 'act-debit-' + sh.rows[0].id]);
   void extra; return { orderId, shipmentId: sh.rows[0].id };

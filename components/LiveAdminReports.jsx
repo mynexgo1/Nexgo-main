@@ -1,4 +1,5 @@
 'use client';
+import FitTable from './FitTable';
 
 import { useCallback, useEffect, useState } from 'react';
 import { reportsApi } from '@/lib/api';
@@ -103,10 +104,10 @@ export default function LiveAdminReports({ activeId, mobile }) {
         </div>
         {table.rows.length === 0 ? <div style={{ padding: 22, color: 'var(--ops-muted)', fontSize: 13 }}>No records for this period yet.</div> : (
           <div style={{ overflowX: 'auto' }}>
-            <table style={{ minWidth: 640, width: '100%', borderCollapse: 'collapse' }}>
+            <FitTable style={{ minWidth: 640, width: '100%', borderCollapse: 'collapse' }}>
               <thead><tr>{table.columns.map((h) => <th key={h} style={{ padding: '10px 16px', background: 'var(--ops-surface-soft)', color: 'var(--ops-muted)', textAlign: 'left', fontSize: 10.5, letterSpacing: '.07em', textTransform: 'uppercase', whiteSpace: 'nowrap' }}>{h}</th>)}</tr></thead>
               <tbody>{table.rows.map((row, i) => <tr key={i}>{row.map((cell, j) => <td key={j} style={{ padding: '12px 16px', borderTop: '1px solid var(--ops-divider)', color: j === 0 ? 'var(--ops-heading)' : 'var(--ops-text)', fontSize: 12.5, fontWeight: j === 0 ? 720 : 500, whiteSpace: 'nowrap' }}>{fmt(table.formats[j], cell)}</td>)}</tr>)}</tbody>
-            </table>
+            </FitTable>
           </div>
         )}
       </section>

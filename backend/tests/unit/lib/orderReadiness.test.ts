@@ -60,7 +60,7 @@ describe('order readiness (one rule for every booking path)', () => {
     expect(e.issues).toHaveLength(4);
     expect(e.message).toMatch(/cannot be booked yet/);
     expect(e.message).toMatch(/package size \(length, width, height\) is missing/); // the three dimension issues are ONE problem for the seller
-    expect(e.message).toMatch(/Track > Needs fixing/);
+    expect(e.message).toMatch(/Track > Channel orders/);
     expect(e.message.length).toBeLessThan(300); // sellerSafeMessage cuts at 300: the action must survive
     expect(e.message).not.toMatch(/lorrigo|shiprocket|sql|stack/i);
   });
@@ -74,6 +74,6 @@ describe('order readiness (one rule for every booking path)', () => {
     const s = readinessSentence(readinessIssues(ok({ full_name: '', phone: '1', address_line_1: '', pincode: '1', city: '', state: '', total_weight_g: 0, package_length_mm: null, package_width_mm: null, package_height_mm: null })));
     expect(s).toMatch(/and \d+ more/);
     expect(s.length).toBeLessThan(300);
-    expect(s).toMatch(/Track > Needs fixing/);
+    expect(s).toMatch(/Track > Channel orders/);
   });
 });

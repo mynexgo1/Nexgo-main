@@ -51,6 +51,8 @@ const LivePincodeServiceability = dynamic(() => import('./LivePincodeServiceabil
 const LiveTrack = dynamic(() => import('./LiveTrack'));
 const LiveCourierZones = dynamic(() => import('./LiveCourierZones'));
 const AdminAuditTrail = dynamic(() => import('./AdminAuditTrail'));
+// Swagger UI is large: it only loads on this admin page, in the browser.
+const AdminApiExplorer = dynamic(() => import('./AdminApiExplorer'), { ssr: false });
 const AdminIntegrations = dynamic(() => import('./AdminIntegrations'));
 const LiveCourierSla = dynamic(() => import('./LiveCourierSla'));
 const LiveCourierPerformance = dynamic(() => import('./LiveCourierPerformance'));
@@ -159,6 +161,7 @@ export default function AppPage({ id, isDashboard = false, sellerId }) {
         {isNotifyChannels && <LiveNotifyChannels initialTab={id === 'sms-api' ? 'sms' : 'whatsapp'} mobile={mobile} />}
         {isLiveAdminOperations && !isAdminAudit && <LiveAdminOperations activeId={id} mobile={mobile} />}
         {isAdminAudit && <AdminAuditTrail mobile={mobile} />}
+        {id === 'a-api-docs' && <AdminApiExplorer mobile={mobile} />}
         {isLiveAdminReport && <LiveAdminReports activeId={id} mobile={mobile} />}
         {isLiveWorkspaceTool && <LiveWorkspaceTools activeId={id} mobile={mobile} />}
         {hasForm && !isNew && !isWeight && !isWarehouse && !isRateCalc && !isPincode && !isCreateOrder && !isComingSoon && !isLiveCreateOrder && !isLiveMarketing && !isLiveSellerSecurity && !isLiveSellerWorkspace && !isLiveWorkspaceTool && !isCustomSetting && !isLiveShipmentDetail && !isWebhook && <FormPage activeId={id} mobile={mobile} phone={phone} />}

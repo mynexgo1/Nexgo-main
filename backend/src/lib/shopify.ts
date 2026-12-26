@@ -1,3 +1,4 @@
+import { addressLines, grams } from '../shared/orderValues.js';
 import { customerIdFor } from './customers.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { PoolClient } from 'pg';
@@ -5,6 +6,10 @@ import { config } from '../config.js';
 import { db, withSellerTransaction } from '../db/client.js';
 import { decryptSecret, encryptSecret } from './crypto.js';
 import { queueCodConfirmation } from './codConfirmation.js';
+import { volumetricWeightG } from './money.js';
+
+const DEFAULT_BOX_MM: [number, number, number] = [100, 100, 50];
+const DEFAULT_WEIGHT_G = 250;
 
 // Shopify Admin GraphQL integration: OAuth helpers, order import, webhook registration and tracking push-back.
 // REST orders are legacy for new apps, so everything (including webhook-triggered imports) goes through GraphQL.
@@ -39,6 +44,21 @@ export function validOauthHmac(query: Record<string, string>): boolean {
 export function validWebhookHmac(raw: string, header: string | undefined): boolean {
   if (!header) return false;
   return [config.SHOPIFY_CLIENT_SECRET, config.SHOPIFY_PREVIOUS_CLIENT_SECRET].some((secret) => !!secret && safeEqual(createHmac('sha256', secret).update(raw).digest('base64'), header));
+}
+/** Webhooks from a store connected with the seller's OWN app are signed with that app's secret: try NEXGO's app secrets first, then the
+ *  secret stored (encrypted) with that shop's connection. */
+export async function validShopWebhook(raw: string, header: string | undefined, shop: string | null): Promise<boolean> {
+  if (validWebhookHmac(raw, header)) return true;
+  if (!header || !shop) return false;
+  const rows = await db.query<{ encrypted_credentials: Buffer | null; key_reference: string | null }>(
+    "SELECT encrypted_credentials, key_reference FROM channel_connections WHERE provider='shopify' AND lower(store_url)=$1 AND encrypted_credentials IS NOT NULL", [`https://${shop}`]);
+  for (const r of rows.rows) {
+    try {
+      const c = decodeCredentials(decryptSecret(r.encrypted_credentials!, r.key_reference!));
+      if (c.grant === 'client_credentials' && c.clientSecret && safeEqual(createHmac('sha256', c.clientSecret).update(raw).digest('base64'), header)) return true;
+    } catch { /* undecryptable: not this one */ }
+  }
+  return false;
 }
 // The state ties the install to one seller, one shop and one browser (the nonce is also kept in a cookie).
 export function signState(sellerId: string, shop: string, nonce: string) {
@@ -79,7 +99,10 @@ export async function gql(shop: string, token: string, query: string, variables:
 
 /** What is stored (encrypted) for a connected store. Older rows hold only the bare token string. Expiring offline tokens (required for public
  *  apps) last 1 hour and come with a 90-day refresh token that rotates on every refresh; clientId says which app issued them. */
-export type ShopifyCredentials = { accessToken: string; refreshToken?: string; expiresAt?: number; refreshExpiresAt?: number; clientId?: string };
+export type ShopifyCredentials = { accessToken: string; refreshToken?: string; expiresAt?: number; refreshExpiresAt?: number; clientId?: string;
+  /** 'client_credentials' = the seller's OWN Dev Dashboard app (see ownAppToken): its secret is kept here (encrypted with the token) to renew the
+   *  24-hour token and to check that app's webhook signatures. Absent = NEXGO's own app (authorization code grant). */
+  grant?: 'client_credentials'; clientSecret?: string };
 export const encodeCredentials = (c: ShopifyCredentials) => encryptSecret(JSON.stringify(c));
 export function decodeCredentials(plain: string): ShopifyCredentials {
   if (plain.startsWith('{')) { const c = JSON.parse(plain) as ShopifyCredentials; if (c.accessToken) return c; }
@@ -113,7 +136,26 @@ function appKeysFor(c: ShopifyCredentials): { id: string; secret: string } | nul
   return null;
 }
 const REFRESH_EARLY_MS = 5 * 60_000;
-const needsRefresh = (c: ShopifyCredentials) => !!c.expiresAt && !!c.refreshToken && c.expiresAt - Date.now() < REFRESH_EARLY_MS;
+const ownApp = (c: ShopifyCredentials) => c.grant === 'client_credentials' && !!c.clientId && !!c.clientSecret;
+const needsRefresh = (c: ShopifyCredentials) => !!c.expiresAt && (!!c.refreshToken || ownApp(c)) && c.expiresAt - Date.now() < REFRESH_EARLY_MS;
+
+/**
+ * The seller's OWN app ("Connect with your own app keys"): a merchant creates an app in their own Shopify Dev Dashboard, installs it on their
+ * store and gives NEXGO its Client ID + Client secret. Shopify's client credentials grant then issues a 24-hour Admin API token. It only works
+ * when the app and the store are in the same Shopify organisation (Shopify answers shop_not_permitted otherwise). Used while NEXGO's own app is
+ * not public; no Shopify review is needed. Errors are worded for the seller.
+ */
+export async function ownAppToken(shop: string, clientId: string, clientSecret: string): Promise<ShopifyCredentials> {
+  let r: { status: number; json: TokenAnswer & { error?: string; error_description?: string; errors?: string } };
+  try { r = await tokenRequest(shop, { grant_type: 'client_credentials', client_id: clientId, client_secret: clientSecret }) as typeof r; }
+  catch { throw new ShopifyError('Shopify did not respond. Check the store address and try again.'); }
+  if (r.status < 300 && r.json.access_token) return { ...toCredentials(r.json, clientId), grant: 'client_credentials', clientSecret };
+  const why = `${r.json.error ?? ''} ${r.json.error_description ?? ''} ${typeof r.json.errors === 'string' ? r.json.errors : ''}`.toLowerCase();
+  if (/shop_not_permitted|not permitted/.test(why)) throw new ShopifyError('Shopify refused: this app is not in the same Shopify organisation as the store. Create the app from the Dev Dashboard of the account that owns this store.', 'auth');
+  if (/application_cannot_be_found|invalid_client/.test(why) || r.status === 401) throw new ShopifyError('Shopify did not accept the Client ID / Client secret. Copy both again from the Settings page of the app, and make sure the app is installed on this store.', 'auth');
+  if (r.status === 404) throw new ShopifyError('No Shopify store at this address. Use the address ending in .myshopify.com.', 'auth');
+  throw new ShopifyError(`Shopify refused the keys (${r.status}${why.trim() ? `: ${why.trim().slice(0, 120)}` : ''}).`, 'auth');
+}
 const markReconnect = (client: PoolClient, channelId: string, why: string) => client.query("UPDATE channel_connections SET state='error', last_error=$2, updated_at=now() WHERE id=$1", [channelId, why]);
 
 /** Refreshes one store's token, one process at a time (row lock: Shopify rotates the refresh token, so two parallel refreshes would leave one
@@ -128,6 +170,18 @@ async function refreshChannel(channelId: string): Promise<ShopifyCredentials | n
     const current = decodeCredentials(decryptSecret(row.encrypted_credentials, row.key_reference));
     if (!needsRefresh(current)) { await client.query('COMMIT'); return current; } // another process refreshed it while we waited
     const stillValid = () => (current.expiresAt ?? 0) > Date.now() ? current : null;
+    if (ownApp(current)) { // seller's own app: ask for a new 24-hour token with its keys (there is no refresh token)
+      let next: ShopifyCredentials;
+      try { next = await ownAppToken(row.store_url.replace(/^https?:\/\//, ''), current.clientId!, current.clientSecret!); }
+      catch (e) {
+        if (e instanceof ShopifyError && e.kind === 'auth') { await markReconnect(client, channelId, `${e.message} Then connect the store again.`.slice(0, 500)); await client.query('COMMIT'); return null; }
+        await client.query('ROLLBACK'); return stillValid();
+      }
+      const enc = encodeCredentials(next);
+      await client.query("UPDATE channel_connections SET encrypted_credentials=$2, key_reference=$3, state='connected', last_error=NULL, updated_at=now() WHERE id=$1", [channelId, enc.ciphertext, enc.keyReference]);
+      await client.query('COMMIT');
+      return next;
+    }
     const keys = appKeysFor(current);
     if (!keys) { await markReconnect(client, channelId, 'This store was connected through a Shopify app whose keys are no longer on the server. Reconnect it with Shopify.'); await client.query('COMMIT'); return stillValid(); }
     let r: { status: number; json: TokenAnswer };
@@ -220,7 +274,8 @@ export async function importOrder(ch: Channel, node: Node): Promise<ImportResult
     const wh = (await c.query<{ id: string }>('SELECT id FROM warehouses WHERE seller_id=$1 AND is_active ORDER BY is_return_address, created_at LIMIT 1', [ch.seller_id])).rows[0];
     if (!wh) throw new Error('Add a pickup warehouse before importing orders.');
 
-    const totalQty = lines.reduce((n, l) => n + Math.max(1, l.quantity | 0), 0) || 1; const orderWeight = Math.max(0, Math.round(Number(node.totalWeight) || 0));
+    // Shopify gives no box size and often no weight: a small default box (10 x 10 x 5 cm) and 250 g put the order straight into Ready to ship; the seller can edit it before booking.
+    const totalQty = lines.reduce((n, l) => n + Math.max(1, l.quantity | 0), 0) || 1; const orderWeight = Number(node.totalWeight) > 0 ? grams(Number(node.totalWeight), 2_147_483_647) : DEFAULT_WEIGHT_G;
     let items = lines.map((l) => ({ sku: String(l.sku || 'NA').slice(0, 80), name: String(l.title || 'Item').trim().slice(0, 200).padEnd(2, ' '), quantity: Math.min(10_000, Math.max(1, l.quantity | 0)), unit: paise(l.originalUnitPriceSet), weightG: Math.round(orderWeight / totalQty) }));
     if (items.length > 5) { // the DB allows 5 products per order: fold the tail into one line so no order is lost
       const rest = items.slice(4);
@@ -231,16 +286,20 @@ export async function importOrder(ch: Channel, node: Node): Promise<ImportResult
     const isCod = (node.paymentGatewayNames ?? []).some((g: string) => COD_GATEWAY.test(g)) && total > 0;
     const outstanding = paise(node.totalOutstandingSet); const codAmount = isCod ? Math.min(total, outstanding > 0 ? outstanding : total) : 0; // part-paid COD: collect only what is still owed
 
-    // Missing/odd consignee data still imports (placeholder values) so the order lands in Track > Needs fixing where the seller can correct it.
+    // Missing/odd consignee data still imports (placeholder values) so the order lands in Track > Channel orders where the seller can correct it.
     const name = String(ship.name || node.customer?.displayName || 'Customer').trim().slice(0, 120).padEnd(2, ' '); const phone = tenDigits(String(ship.phone || node.phone || node.customer?.phone || ''));
     const zip = String(ship.zip ?? '').replace(/\s/g, ''); const pin = /^\d{6}$/.test(zip) ? zip : '000000';
-    const customer = { id: await customerIdFor(c, ch.seller_id, { fullName: name, email: node.email || node.customer?.email || null, phone, addressLine1: String(ship.address1 || 'Address missing').slice(0, 200), addressLine2: ship.address2 || null, city: String(ship.city || 'Unknown').slice(0, 80), state: String(ship.province || 'Unknown').slice(0, 80), pincode: pin, companyName: ship.company || null }) };
+    const first = String(ship.address1 || 'Address missing');
+    const second = String(ship.address2 || '');
+    // Keep the original text even if it needs manual correction for a specific courier.
+    const delivery = addressLines(first, second) ?? { addressLine1: first, addressLine2: second };
+    const customer = { id: await customerIdFor(c, ch.seller_id, { fullName: name, email: node.email || node.customer?.email || null, phone, ...delivery, city: String(ship.city || 'Unknown').slice(0, 80), state: String(ship.province || 'Unknown').slice(0, 80), pincode: pin, companyName: ship.company || null }) };
 
     const clash = await c.query('SELECT 1 FROM orders WHERE seller_id=$1 AND order_number=$2', [ch.seller_id, node.name]);
     const orderNumber = String(clash.rowCount ? `${node.name}-${ext}` : node.name).slice(0, 100);
-    const inserted = await c.query<{ id: string }>(`INSERT INTO orders (seller_id,warehouse_id,customer_id,order_number,external_reference,payment_mode,cod_amount_paise,subtotal_paise,total_weight_g,notes,state,shipping_charges_paise,discount_paise,tax_paise,total_paise,channel,channel_connection_id)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'new',$11,$12,$13,$14,'shopify',$15) ON CONFLICT (seller_id, external_reference) DO NOTHING RETURNING id`,
-    [ch.seller_id, wh.id, customer.id, orderNumber, ext, isCod ? 'cod' : 'prepaid', codAmount, subtotal, orderWeight, node.note ? String(node.note).slice(0, 2000) : null, paise(node.totalShippingPriceSet), paise(node.totalDiscountsSet), paise(node.totalTaxSet), total, ch.id]);
+    const inserted = await c.query<{ id: string }>(`INSERT INTO orders (seller_id,warehouse_id,customer_id,order_number,external_reference,payment_mode,cod_amount_paise,subtotal_paise,total_weight_g,notes,state,shipping_charges_paise,discount_paise,tax_paise,total_paise,channel,channel_connection_id,package_length_mm,package_width_mm,package_height_mm,volumetric_weight_g)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'new',$11,$12,$13,$14,'shopify',$15,$16,$17,$18,$19) ON CONFLICT (seller_id, external_reference) DO NOTHING RETURNING id`,
+    [ch.seller_id, wh.id, customer.id, orderNumber, ext, isCod ? 'cod' : 'prepaid', codAmount, subtotal, orderWeight, node.note ? String(node.note).slice(0, 2000) : null, paise(node.totalShippingPriceSet), paise(node.totalDiscountsSet), paise(node.totalTaxSet), total, ch.id, ...DEFAULT_BOX_MM, volumetricWeightG(...DEFAULT_BOX_MM)]);
     if (!inserted.rows[0]) return 'exists';
     for (const i of items) await c.query('INSERT INTO order_items (order_id,sku,name,quantity,unit_price_paise,weight_g) VALUES ($1,$2,$3,$4,$5,$6)', [inserted.rows[0].id, i.sku, i.name, i.quantity, i.unit, i.weightG]);
     await queueCodConfirmation(c, { sellerId: ch.seller_id, orderId: inserted.rows[0].id, paymentMode: isCod ? 'cod' : 'prepaid', channel: 'shopify', customerName: name, orderNumber });

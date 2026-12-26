@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { motion } from 'motion/react';
 import { useAppState } from '@/lib/AppStateContext';
@@ -24,7 +24,9 @@ export default function AdminLogin() {
   const [now, setNow] = useState(() => Date.now());
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [sending, setBusy] = useState(false);
+  const [navigating, startTransition] = useTransition();
+  const busy = sending || navigating;
   // Ticks once a second while a code is waiting, for the countdown; the server enforces the same limit.
   useEffect(() => { if (!otp?.until) return undefined; const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, [otp?.until]);
   const otpLeft = otp?.until ? Math.max(0, Math.ceil((otp.until - now) / 1000)) : null;
@@ -35,6 +37,7 @@ export default function AdminLogin() {
   
   async function submitPassword(event) {
     event.preventDefault();
+    if (busy) return;
     setError(''); setBusy(true);
     try {
       const result = await adminApi.login(email, password);
@@ -42,7 +45,7 @@ export default function AdminLogin() {
       if (result.requiresEmailOtp) { setOtp({ token: result.otpToken, sentTo: result.sentTo, until: untilFrom(result.expiresInSeconds) }); setNow(Date.now()); setNotice((result.emailed ? 'We sent a 6-digit code to ' + result.sentTo + '.' : 'The code email could not be sent. Press Resend code.') + (result.devCode ? ' (local development code: ' + result.devCode + ')' : '')); return; }
       // Signed in with the e-mailed temporary password: go straight to choosing a new one.
       if (result.mustChangePassword) { router.push(`/reset-password?token=${encodeURIComponent(result.resetToken)}&admin=1`); return; }
-      nav('a-overview');
+      startTransition(() => nav('a-overview'));
     } catch (err) {
       setError(err instanceof ApiError && err.status === 401 ? 'Incorrect email or password.' : err instanceof ApiError && err.status === 429 ? 'Too many attempts. Wait a minute and try again.' : 'Something went wrong. Try again.');
     } finally { setBusy(false); }
@@ -69,13 +72,14 @@ export default function AdminLogin() {
 
   async function submitMfa(event) {
     event.preventDefault();
+    if (busy) return;
     setError(''); setBusy(true);
     try {
       if (otp) {
         const step = await adminApi.verifyEmailOtp(otp.token, mfaCode);
         if (step.requiresMfa) { setMfaToken(step.mfaToken); setOtp(null); setMfaCode(''); setNotice(''); return; } // authenticator-app step comes next
       } else await adminApi.verifyMfa(mfaToken, mfaCode);
-      nav('a-overview');
+      startTransition(() => nav('a-overview'));
     } catch (err) {
       setError(otp && err instanceof ApiError && err.status === 401 ? err.message : err instanceof ApiError && err.status === 401 ? 'That code didn’t work — check the time on your authenticator app.' : 'Something went wrong. Try again.');
     } finally { setBusy(false); }
@@ -120,19 +124,19 @@ export default function AdminLogin() {
           {notice && <div role="status" style={{ marginTop: 15, padding: '10px 12px', borderRadius: 8, background: 'rgba(31,138,76,.1)', border: '1px solid rgba(31,138,76,.25)', color: '#1F6B3D', fontSize: 12.5, lineHeight: 1.5 }}>{notice}</div>}
 
           {mfaToken || otp ? (
-            <form onSubmit={submitMfa} style={{ display: 'grid', gap: 15, marginTop: 20 }}>
+            <form key="submitMfa" className="nx-auth" onSubmit={submitMfa} style={{ display: 'grid', gap: 15, marginTop: 20 }}>
               <label style={{ display: 'grid', gap: 6 }}><span style={{ color: T.TEXT_LABEL, fontSize: 12.5, fontWeight: 650 }}>6-digit code <span style={{ color: T.RED }}>*</span></span><input aria-label="Verification code" value={mfaCode} onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" placeholder="000000" autoFocus autoComplete="one-time-code" style={{ ...field, fontVariantNumeric: 'tabular-nums', letterSpacing: '.3em', textAlign: 'center' }} /></label>
               {otp && otpLeft !== null && <div role="status" style={{ textAlign: 'center', fontSize: 12.5, fontWeight: 700, color: otpExpired ? T.RED : otpLeft <= 60 ? '#B45309' : T.TEXT_SECONDARY }}>{otpExpired ? 'This code has expired. Press Resend code for a new one.' : `Code expires in ${Math.floor(otpLeft / 60)}:${String(otpLeft % 60).padStart(2, '0')}`}</div>}
-              <motion.button whileTap={{ scale: .98 }} type="submit" disabled={busy || mfaCode.length !== 6 || (!!otp && otpExpired)} style={{ height: 41, marginTop: 2, border: 0, borderRadius: 8, background: '#1a6aa3', color: '#fff', cursor: busy ? 'default' : 'pointer', opacity: busy || mfaCode.length !== 6 || (!!otp && otpExpired) ? .6 : 1, fontSize: 14, fontWeight: 700, boxShadow: '0 9px 18px rgba(15,31,61,.2)' }}>{busy ? 'Verifying…' : 'Verify and sign in'}</motion.button>
+              <motion.button whileTap={{ scale: .98 }} type="submit" aria-busy={busy} disabled={busy || mfaCode.length !== 6 || (!!otp && otpExpired)} style={{ height: 41, marginTop: 2, border: 0, borderRadius: 8, background: '#1a6aa3', color: '#fff', cursor: busy ? 'default' : 'pointer', opacity: busy || mfaCode.length !== 6 || (!!otp && otpExpired) ? .6 : 1, fontSize: 14, fontWeight: 700, boxShadow: '0 9px 18px rgba(15,31,61,.2)' }}>{busy ? 'Verifying…' : 'Verify and sign in'}</motion.button>
               {otp && <button type="button" onClick={resendOtp} disabled={busy} style={{ border: 0, background: 'transparent', color: '#1a6aa3', fontSize: 12.5, fontWeight: 700, cursor: 'pointer' }}>Resend code</button>}
               <div onClick={() => { setMfaToken(null); setOtp(null); setMfaCode(''); setError(''); setNotice(''); }} style={{ textAlign: 'center', color: T.TEXT_SECONDARY, fontSize: 12, cursor: 'pointer' }}>← Back to password</div>
             </form>
           ) : (
-            <form onSubmit={submitPassword} style={{ display: 'grid', gap: 15, marginTop: 20 }}>
+            <form key="submitPassword" className="nx-auth" onSubmit={submitPassword} style={{ display: 'grid', gap: 15, marginTop: 20 }}>
               <label style={{ display: 'grid', gap: 6 }}><span style={{ color: T.TEXT_LABEL, fontSize: 12.5, fontWeight: 650 }}>Work email <span style={{ color: T.RED }}>*</span></span><input aria-label="Work email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@nexgo.in" autoComplete="email" required style={field} /></label>
               <label style={{ display: 'grid', gap: 6 }}><span style={{ color: T.TEXT_LABEL, fontSize: 12.5, fontWeight: 650 }}>Password <span style={{ color: T.RED }}>*</span></span><span style={{ position: 'relative' }}><input aria-label="Password" type={showPassword ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Enter your password" autoComplete="current-password" required style={{ ...field, paddingRight: 68 }} /><button type="button" onClick={() => setShowPassword(!showPassword)} style={{ position: 'absolute', top: 7, right: 8, height: 28, border: 0, borderRadius: 6, background: 'transparent', color: '#1a6aa3', cursor: 'pointer', fontSize: 12, fontWeight: 700 }}>{showPassword ? 'Hide' : 'Show'}</button></span></label>
               <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, color: T.TEXT_SECONDARY, fontSize: 12 }}><span>Restricted to platform staff</span><button type="button" onClick={sendTemporaryPassword} disabled={busy} style={{ color: '#1a6aa3', fontWeight: 700, cursor: 'pointer', background: 'none', border: 0, padding: 0, fontSize: 12 }}>Forgot password?</button></div>
-              <motion.button whileTap={{ scale: .98 }} type="submit" disabled={busy} style={{ height: 41, marginTop: 2, border: 0, borderRadius: 8, background: '#1a6aa3', color: '#fff', cursor: busy ? 'default' : 'pointer', opacity: busy ? .7 : 1, fontSize: 14, fontWeight: 700, boxShadow: '0 9px 18px rgba(15,31,61,.2)' }}>{busy ? 'Signing in…' : 'Sign in to operations'}</motion.button>
+              <motion.button whileTap={{ scale: .98 }} type="submit" aria-busy={busy} disabled={busy} style={{ height: 41, marginTop: 2, border: 0, borderRadius: 8, background: '#1a6aa3', color: '#fff', cursor: busy ? 'default' : 'pointer', opacity: busy ? .7 : 1, fontSize: 14, fontWeight: 700, boxShadow: '0 9px 18px rgba(15,31,61,.2)' }}>{busy ? 'Signing in…' : 'Sign in to operations'}</motion.button>
             </form>
           )}
           <div style={{ marginTop: 21, paddingTop: 16, borderTop: '1px solid var(--nx-divider)', color: T.TEXT_MUTED, fontSize: 11.5, lineHeight: 1.55 }}>Protected workspace · Access is logged and governed by platform role permissions.</div>

@@ -63,7 +63,7 @@ rs = await Promise.all(Array.from({ length: 6 }, (_, i) => book(id, key('diff' +
 f = await facts(id);
 T('6 requests at once with DIFFERENT keys: exactly ONE shipment, ONE AWB, ONE debit', f.shipments === 1 && f.awbs === 1 && f.debits === 1 && f.state === 'booked', JSON.stringify({ ...f, codes: rs.map((r) => r.s) }));
 const losers = rs.filter((r) => r.s >= 300);
-T('...the losers are told exactly what happened: code ORDER_ALREADY_BOOKED, the AWB, "nothing charged twice" (not the old "This record already exists")', clean(rs) && losers.length >= 1 && losers.every((r) => r.s === 409 && r.j?.code === 'ORDER_ALREADY_BOOKED' && /AWB \S+/.test(r.j?.error || '') && /Nothing was charged twice/.test(r.j?.error || '')), JSON.stringify(losers.slice(0, 2).map((r) => `${r.s}:${r.j?.code}:${String(r.j?.error ?? '').slice(0, 80)}`)));
+T('...the losers are told exactly what happened: code ORDER_ALREADY_BOOKED, the AWB, "nothing charged twice" (not the old "This record already exists")', clean(rs) && losers.length >= 1 && losers.every((r) => r.s === 409 && r.j?.code === 'ORDER_ALREADY_BOOKED' && /AWB \S+/.test(r.j?.error || '') && /Nothing was charged twice/.test(r.j?.error || '')), JSON.stringify(losers.filter((r) => !(r.s === 409 && r.j?.code === 'ORDER_ALREADY_BOOKED' && /Nothing was charged twice/.test(r.j?.error || ''))).concat(losers.slice(0, 1)).map((r) => `${r.s}:${r.j?.code}:${String(r.j?.error ?? '').slice(0, 160)}`)));
 
 // 3. manual booking + synchronous auto-assign + the queue, all at once for the same order
 id = await newOrder();
@@ -91,7 +91,7 @@ const manyRs = await Promise.all(many.map((o) => book(o, key('many'))));
 const rows = (await db.query('SELECT count(*)::int AS n, count(DISTINCT awb)::int AS awbs, count(DISTINCT order_id)::int AS orders FROM shipments WHERE order_id = ANY($1::uuid[])', [many])).rows[0];
 T('12 different orders booked at once: 12 shipments, 12 different AWBs, 12 orders, all answered cleanly', rows.n === 12 && rows.awbs === 12 && rows.orders === 12 && clean(manyRs), JSON.stringify({ ...rows, codes: [...new Set(manyRs.map((r) => r.s))] }));
 const walletOk = Number((await db.query(`SELECT COALESCE(SUM(CASE WHEN entry_type IN ('credit','release') THEN amount_paise ELSE -amount_paise END),0)::bigint AS b FROM wallet_entries WHERE seller_id = $1`, [sellerId])).rows[0].b);
-const charged = Number((await db.query(`SELECT COALESCE(sum(shipping_charge_paise),0)::bigint AS c FROM shipments WHERE seller_id = $1 AND state <> 'cancelled'`, [sellerId])).rows[0].c);
+const charged = Number((await db.query(`SELECT COALESCE(sum(shipping_charge_paise + round(shipping_charge_paise * 0.18)),0)::bigint AS c FROM shipments WHERE seller_id = $1 AND state <> 'cancelled'`, [sellerId])).rows[0].c);
 T('The wallet equals the start minus the charges of the shipments that exist (no double charge, no free shipment)', walletOk === 5000000 - charged, JSON.stringify({ wallet: walletOk, expected: 5000000 - charged }));
 
 console.log(out.join('\n'));

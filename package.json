@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start -p 3021",
     "test": "node --test \"tests/*.test.mjs\"",
-    "lint": "eslint"
+    "lint": "eslint",
+    "api-spec": "node scripts/build-api-spec.mjs"
   },
   "dependencies": {
     "@fontsource/ibm-plex-mono": "^5.3.0",
@@ -18,11 +19,15 @@
     "react": "19.2.8",
     "react-barcode": "^1.6.1",
     "react-dom": "19.2.8",
+    "swagger-ui-react": "^5.36.0",
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "eslint": "^9",
     "eslint-config-next": "16.3.4",
     "exceljs": "^4.4.0"
+  },
+  "scarfSettings": {
+    "enabled": false
   }
 }

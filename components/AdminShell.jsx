@@ -11,9 +11,11 @@ import * as T from '@/lib/theme';
 import { adminApi } from '@/lib/api';
 import SearchBox from './SearchBox';
 import CommandPalette from './CommandPalette';
+import Toast from './Toast';
 import NMark from './NMark';
 import NotificationBell from './NotificationBell';
 import SessionHeartbeat from './SessionHeartbeat';
+
 
 const GROUPS = [
   ['Overview', [['Dashboard', 'a-overview', '▦']]],
@@ -23,7 +25,7 @@ const GROUPS = [
   ['Finance', [['COD settlements', 'a-cod', '₹'], ['Invoices', 'a-invoices', '▤'], ['Credit notes & TDS', 'a-notes', '▥'], ['GST reports', 'a-gst', '▧']]],
   ['Reports', [['Revenue', 'a-revenue', '↗'], ['SLA', 'a-sla-report', '◷'], ['Courier analytics', 'a-analytics', '◉']]],
   ['Support centre', [['Tickets', 'a-tickets', '◌'], ['Escalations', 'a-escalations', '↑'], ['Weight disputes', 'a-disputes', '◇']]],
-  ['Settings', [['System settings', 'a-system', '⚙'], ['Audit logs', 'a-audit', '◫'], ['Role permissions', 'a-roles', '♙']]],
+  ['Settings', [['System settings', 'a-system', '⚙'], ['Audit logs', 'a-audit', '◫'], ['Role permissions', 'a-roles', '♙'], ['API explorer', 'a-api-docs', '{}']]],
 ];
 
 function AdminNav({ mobile }) {
@@ -55,7 +57,7 @@ function AdminNav({ mobile }) {
       </nav>
       <Link href={pathFor('a-system')} className="admin-system-health" style={{ margin: '0 8px 12px', padding: '11px 10px', display: 'flex', alignItems: 'center', gap: 9, border: '1px solid var(--nx-side-edge)', borderRadius: 10, textDecoration: 'none', background: 'var(--nx-side-soft)' }}>
         <span style={{ position: 'relative', width: 8, height: 8, borderRadius: '50%', background: T.ACCENT, boxShadow: '0 0 0 4px rgba(56,119,252,.12)' }} />
-        <span><b style={{ display: 'block', color: 'var(--nx-side-text)', fontSize: 11.5, lineHeight: 1.2 }}>Platform healthy</b><span style={{ display: 'block', marginTop: 3, color: 'var(--nx-side-sub)', fontSize: 10.5 }}>99.4% API availability</span></span>
+        <span><b style={{ display: 'block', color: 'var(--nx-side-text)', fontSize: 11.5, lineHeight: 1.2 }}>System status</b><span style={{ display: 'block', marginTop: 3, color: 'var(--nx-side-sub)', fontSize: 10.5 }}>View platform health</span></span>
       </Link>
       <div style={{ margin: '0 8px 16px', paddingTop: 12, borderTop: '1px solid var(--nx-side-edge)' }}>
         <Link href="/admin/login" onClick={(e) => { e.preventDefault(); adminApi.logout().finally(() => { window.location.assign('/admin/login') /* eslint-disable-line @next/next/no-location-assign-relative-destination -- full reload on logout drops all in-memory client state */; }); }} style={{ height: 38, padding: '0 10px', borderRadius: 9, display: 'flex', alignItems: 'center', gap: 9, textDecoration: 'none', color: 'var(--nx-side-sub)', fontSize: 13, fontWeight: 650, cursor: 'pointer' }}>
@@ -122,6 +124,7 @@ export default function AdminShell({ children }) {
         {children}
       </main>
       <CommandPalette admin />
+      <Toast />
     </div>
   );
 }

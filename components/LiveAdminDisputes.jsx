@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import * as XLSX from 'xlsx';
 import { apiFetch, ApiError } from '@/lib/api';
 import { useAppState } from '@/lib/AppStateContext';
 import { FORMATS, saveRows } from '@/lib/exportFile';
@@ -31,11 +32,33 @@ export default function LiveAdminDisputes({ mobile }) {
     catch (e) { showToast(e instanceof ApiError ? e.message : 'Could not record the decision', 'error'); } finally { setBusy(false); }
   };
   // Pull the couriers' own weight disputes now (the worker also does it every 30 minutes).
+  // The courier's weight report (couriers without a disputes API): a sheet with an AWB column and a charged-weight column, headed "(kg)" or "(g)".
+  const fileRef = useRef(null);
+  const importReport = async (file) => {
+    if (!file) return;
+    setBusy(true);
+    try {
+      const book = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+      const grid = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1, defval: '', blankrows: false });
+      const head = (grid[0] || []).map((c) => String(c).toLowerCase());
+      const awbCol = head.findIndex((h) => /awb|waybill|tracking/.test(h)); const wCol = head.findIndex((h) => /weight/.test(h)); const extraCol = head.findIndex((h) => /amount|charge|₹|inr/.test(h));
+      if (awbCol < 0 || wCol < 0) return showToast('The sheet needs an "AWB" column and a "Charged weight (kg)" or "(g)" column.', 'error');
+      const perUnit = /kg/.test(head[wCol]) ? 1000 : 1;
+      const rows = grid.slice(1).map((x) => ({ awb: String(x[awbCol]).trim(), chargedWeightG: Math.round(Number(x[wCol]) * perUnit), courierExtraPaise: extraCol >= 0 ? Math.round(Number(x[extraCol] || 0) * 100) : 0 }))
+        .filter((x) => x.awb && x.chargedWeightG > 0);
+      if (!rows.length) return showToast('No rows with an AWB and a weight in that sheet.', 'error');
+      const r = await apiFetch('/v1/admin/weight-disputes/import', { method: 'POST', body: { rows } });
+      showToast(`${rows.length} rows read: ${r.created} new disputes, ${r.skipped} within the declared weight, ${r.unchanged} already raised${r.unmatched ? `, ${r.unmatched} AWBs not found` : ''}${r.failed ? `, ${r.failed} failed` : ''}.`);
+      setTick((t) => t + 1);
+    } catch (e) { showToast(e instanceof ApiError ? e.message : 'Could not read that weight report', 'error'); } finally { setBusy(false); }
+  };
+  const template = () => saveRows([['AWB', 'Charged weight (kg)', 'Courier extra charge (INR)']], 'courier-weight-report-template', format, 'Weights');
+
   const syncNow = async () => {
     setBusy(true);
     try {
       const r = await apiFetch('/v1/admin/weight-disputes/sync', { method: 'POST', body: {} });
-      showToast(`Read ${r.read} courier disputes: ${r.created} new, ${r.settled} settled${r.unmatched ? `, ${r.unmatched} not matched to a NEXGO shipment` : ''}.`);
+      showToast(`Read ${r.read} courier disputes: ${r.created} new, ${r.settled} settled${r.unmatched ? `, ${r.unmatched} not matched to a NEXGO shipment` : ''}.${r.courierOnlyCount ? ` ${r.courierOnlyCount} disputes (${inr(r.courierOnlyPaise)}) cost NEXGO itself: the seller's rate card has no price for the extra weight. Raise them on the courier's dashboard.` : ''}`);
       setTick((t) => t + 1);
     } catch (e) { showToast(e instanceof ApiError ? e.message : 'Could not sync weight disputes', 'error'); } finally { setBusy(false); }
   };
@@ -61,7 +84,7 @@ export default function LiveAdminDisputes({ mobile }) {
         </div>
         <div style={{ padding: 14, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           <input aria-label="Search" style={{ ...FIELD, flex: '1 1 240px' }} placeholder="Search seller, AWB or order…" value={qInput} onChange={(e) => setQInput(e.target.value)} />
-          <select aria-label="Export format" style={FIELD} value={format} onChange={(e) => setFormat(e.target.value)}>{FORMATS.map(([id, l]) => <option key={id} value={id}>{l}</option>)}</select><Btn onClick={exportAll} disabled={busy}>⤓ Export</Btn><Btn primary onClick={syncNow} disabled={busy}>{busy ? 'Working…' : '↻ Sync from couriers'}</Btn>
+          <select aria-label="Export format" style={FIELD} value={format} onChange={(e) => setFormat(e.target.value)}>{FORMATS.map(([id, l]) => <option key={id} value={id}>{l}</option>)}</select><Btn onClick={exportAll} disabled={busy}>⤓ Export</Btn><Btn onClick={template} disabled={busy}>Template</Btn><Btn onClick={() => fileRef.current?.click()} disabled={busy}>⤒ Upload courier weights</Btn><input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; importReport(f); }} /><Btn primary onClick={syncNow} disabled={busy}>{busy ? 'Working…' : '↻ Sync from couriers'}</Btn>
         </div>
         <Table loading={loading} error={data.error} rows={data.items} minWidth={1000} empty="No weight disputes in this view."
           columns={[

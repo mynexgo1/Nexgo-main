@@ -7,13 +7,13 @@ const ZONE_EXTRA_DAYS: Record<PincodeInfo['zone'], number> = { metro: 0, tier1: 
 const dayLabel = (d: Date) => d.toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short', timeZone: 'Asia/Kolkata' });
 
 // Courier's base window, stretched for harder destination zones and shortened for same-city lanes.
-export function deliveryWindow(base: { typical: number | null; max: number | null }, dest: PincodeInfo | null, pickup: PincodeInfo | null, now = new Date()) {
+export function deliveryWindow(base: { typical: number | null; max: number | null; laneDays?: number | null }, dest: PincodeInfo | null, pickup: Pick<PincodeInfo, 'city' | 'state'> | null, now = new Date()) {
   const typical = base.typical ?? 3;
   const max = Math.max(base.max ?? typical + 2, typical);
   const extra = ZONE_EXTRA_DAYS[dest?.zone ?? 'tier2'];
   const sameCity = !!(dest && pickup && dest.city === pickup.city && dest.state === pickup.state);
-  const minDays = Math.max(1, typical + extra - (sameCity ? 1 : 0));
-  const maxDays = Math.max(minDays, max + extra - (sameCity ? 1 : 0));
+  const minDays = Math.max(1, base.laneDays ?? (typical + extra - (sameCity ? 1 : 0)));
+  const maxDays = Math.max(minDays, base.laneDays ?? (max + extra - (sameCity ? 1 : 0)));
   const add = (days: number) => { const d = new Date(now); d.setDate(d.getDate() + 1 + days); return d; }; // pickup next day
   return { minDays, maxDays, earliest: dayLabel(add(minDays)), latest: dayLabel(add(maxDays)), sameCity };
 }

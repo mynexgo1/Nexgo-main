@@ -4,6 +4,7 @@ import { PLUGINS } from '../couriers/aggregators/index.js';
 import type { AggregatorPlugin } from '../couriers/aggregators/types.js';
 import { credentialsFor, isConfigured } from '../couriers/credentials.js';
 import { ingestUpdate } from './trackingIngest.js';
+import { inBackground } from '../couriers/aggregatorLimiter.js';
 
 /**
  * Safety net next to the aggregators' webhooks: every TRACKING_POLL_MINUTES the worker asks each aggregator that supports it for the newest
@@ -41,7 +42,8 @@ export function startTrackingPoll(log: Log) {
   let running = false;
   const tick = async () => {
     if (running) return; running = true;
-    try { const n = await pollOnce(log); if (n) log.info(`Tracking poll applied ${n} update(s)`); }
+    try { const n = await inBackground(() => pollOnce(log)); // never takes a courier-call slot a booking is waiting for
+      if (n) log.info(`Tracking poll applied ${n} update(s)`); }
     catch (error) { log.error(error, 'Tracking poll failed'); }
     finally { running = false; }
   };

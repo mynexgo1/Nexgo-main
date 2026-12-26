@@ -77,7 +77,7 @@ export default function LiveCourierZones({ mobile }) {
       apiFetch(`/v1/admin/couriers/${courierId}/zones/lanes/stats`)
     ])
       .then(([lanesData, stats]) => {
-        if (live) setData({ key, error: '', lanes: lanesData.lanes || [], total: lanesData.pagination?.total || 0, pages: lanesData.pagination?.totalPages || 1, stats });
+        if (live) setData({ key, error: '', lanes: lanesData.items || [], total: lanesData.pagination?.totalItems || 0, pages: lanesData.pagination?.totalPages || 1, stats });
       })
       .catch((e) => {
         if (live) setData({ key, lanes: [], total: 0, pages: 1, stats: null, error: e.status === 401 || e.status === 403 ? 'Sign in as admin.' : e.message || 'Lanes could not be loaded.' });
@@ -209,7 +209,7 @@ export default function LiveCourierZones({ mobile }) {
       const p = new URLSearchParams(params);
       p.set('pageSize', '1000');
       const all = [];
-      for (let n = 1; n <= 200; n++) { p.set('page', String(n)); const x = await apiFetch(`/v1/admin/couriers/${courierId}/zones/lanes?${p}`); all.push(...(x.lanes || [])); if (n >= (x.pagination?.totalPages || 1)) break; }
+      for (let n = 1; n <= 200; n++) { p.set('page', String(n)); const x = await apiFetch(`/v1/admin/couriers/${courierId}/zones/lanes?${p}`); all.push(...(x.items || [])); if (n >= (x.pagination?.totalPages || 1)) break; }
 
       if (!all.length) return showToast('Nothing to export.', 'error');
 
@@ -249,7 +249,7 @@ export default function LiveCourierZones({ mobile }) {
           onChange={(e) => { setCourierId(e.target.value); setPage(1); setTick(t => t + 1); }}
         >
           {couriers.map((c) => (
-            <option key={c.id} value={c.id}>{c.name}</option>
+            <option key={c.id} value={c.id}>{c.name} · {c.aggregator || c.code}</option>
           ))}
         </select>
       </div>

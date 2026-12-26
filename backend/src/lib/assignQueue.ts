@@ -5,6 +5,8 @@ import { BOOKING_PAUSED, sellerSafeMessage } from './sellerSafeError.js';
 import { notify, notifyFunds } from './notify.js';
 import { isTemporaryError } from './transientErrors.js';
 import { allBookingPaused } from './aggregatorBalance.js';
+import { aggregatorWaitMs } from '../couriers/aggregatorLimiterShared.js';
+import { withPriority } from '../couriers/aggregatorLimiter.js';
 
 /**
  * Works through assign_batch_items (courier assignment queued by POST /v1/shipments/assign-batch).
@@ -95,9 +97,9 @@ async function run(item: Claimed, log: { error: (o: unknown, m?: string) => void
     await db.query(
       `UPDATE assign_batch_items SET state = $2, awb = $3, courier = $4, error = $5, duration_ms = $6, finished_at = now() WHERE id = $1`,
       [item.id, out.ok ? 'ok' : 'failed', out.awb ?? null, out.courier ?? null, out.ok ? null : sellerSafeMessage(out.error ?? 'Could not assign a courier').slice(0, 500), out.ms]);
-    // Out of money (or debit limit reached): the rest of this batch cannot succeed either, so stop it now instead of trying every order.
+    // Prices differ across lanes and weights. A cheaper parcel in the same batch
+    // may still fit the wallet. Each booking checks funds under the wallet lock.
     if (!out.ok && out.error && FUNDS.test(out.error)) {
-      await db.query(`UPDATE assign_batch_items SET state = 'failed', error = $2, finished_at = now() WHERE batch_id = $1 AND state = 'queued'`, [item.batch_id, sellerSafeMessage(out.error).slice(0, 500)]);
       await notifyFunds(item.seller_id, sellerSafeMessage(out.error));
     }
     if (out.ok && Date.now() - lastPausedAt > 30_000) openUntil = Date.now() + OPEN_MS; // bookings work: no need to probe (a booking that was already in flight when the pause began does not count)
@@ -153,14 +155,17 @@ export function startAssignProcessor(log: { error: (o: unknown, m?: string) => v
       do {
         again = false;
         if (Date.now() - lastRecover > 15_000) { lastRecover = Date.now(); await recoverStale(); }
-        const room = config.ASSIGN_WORKERS - inflight;
+        // Courier calls already queue for several seconds (the aggregator is rate limiting us): starting more bookings would only make every booking slower.
+        const room = aggregatorWaitMs() > 5000 ? 0 : config.ASSIGN_WORKERS - inflight;
         if (room > 0) {
           const gate = await pauseGate();
           // Closed gate: orders queued meanwhile are shown as paused straight away (not "0 of N" until the next trial booking).
           if (gate.limit === 0) await db.query(`UPDATE assign_batch_items SET error = $1, retry_at = now() + ($2 || ' seconds')::interval WHERE id IN (SELECT id FROM assign_batch_items WHERE state = 'queued' AND error IS NULL ORDER BY id FOR UPDATE SKIP LOCKED)`, [BOOKING_PAUSED, String(PAUSE_RETRY_SECONDS)]);
           const items = gate.limit === 0 ? [] : await claim(gate.limit ? Math.min(room, gate.limit) : room, gate.includePaused);
           if (items.length) console.log(JSON.stringify({ evt: 'assign.claim', claimed: items.length, inflight: inflight + items.length }));
-          for (const item of items) { inflight++; void run(item, log).finally(() => { inflight--; void pump(); }); }
+          // Each booking's courier calls are ranked by when it was taken (oldest first), so bookings finish one after another instead of all at the end.
+          const base = Date.now();
+          items.forEach((item, i) => { inflight++; void withPriority(base + i / 1000, () => run(item, log)).finally(() => { inflight--; void pump(); }); });
           if (items.length) again = true; // there may be more waiting
         }
       } while (again);

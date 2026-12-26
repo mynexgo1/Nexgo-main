@@ -44,13 +44,13 @@ export async function assignBatchRoutes(app: FastifyInstance) {
       // Only this seller's orders that still have no courier.
       const found = await client.query<{ id: string; ready: boolean; state: string; shipped: boolean; awb: string | null; courier: string | null; ship_state: string | null }>(
         `SELECT o.id, o.state::text AS state, ${READY_SQL} AS ready, (sh.id IS NOT NULL) AS shipped, sh.awb, cp.name AS courier, sh.state::text AS ship_state
-           FROM orders o JOIN customers c ON c.id = o.customer_id LEFT JOIN shipments sh ON sh.order_id = o.id LEFT JOIN courier_providers cp ON cp.id = sh.provider_id WHERE o.seller_id = $1 AND o.id = ANY($2::uuid[])`, [p.sellerId, ids]);
+           FROM orders o JOIN customers c ON c.id = o.customer_id LEFT JOIN shipments sh ON sh.order_id = o.id LEFT JOIN courier_providers cp ON cp.id = sh.provider_id WHERE o.seller_id = $1 AND o.id = ANY($2::uuid[]) ORDER BY o.id FOR UPDATE OF o`, [p.sellerId, ids]);
       const eligible = { rows: found.rows.filter((r) => !r.shipped && ['new', 'ready_to_ship'].includes(r.state)) };
       const known = new Set(found.rows.map((r) => r.id));
       notQueued = [
         ...ids.filter((x) => !known.has(x)).map((x) => ({ id: x, reason: 'Order not found.' })),
         ...found.rows.filter((r) => r.shipped || !['new', 'ready_to_ship'].includes(r.state)).map((r) => (r.shipped && r.ship_state !== 'cancelled' ? { id: r.id, reason: 'This order already has a courier.', awb: r.awb ?? undefined, courier: r.courier ?? undefined } : { id: r.id, reason: r.state === 'booked' ? 'This order already has a courier.' : `This order is ${r.state}.` })),
-        ...eligible.rows.filter((r) => !r.ready).map((r) => ({ id: r.id, reason: 'Order details are incomplete. Fix it in Track > Needs fixing, then assign again.' })),
+        ...eligible.rows.filter((r) => !r.ready).map((r) => ({ id: r.id, reason: 'Order details are incomplete. Fix it in Track > Channel orders, then assign again.' })),
       ];
       // Incomplete orders are NOT queued (the booking would refuse them anyway): they come back as `notReady` so the seller can fix them (ORD-004).
       notReady = eligible.rows.filter((r) => !r.ready).map((r) => r.id);
@@ -71,7 +71,9 @@ export async function assignBatchRoutes(app: FastifyInstance) {
       return { batchId, queued };
     });
     const skipped = ids.length - created.queued;
-    return reply.code(created.batchId ? 202 : 200).send({ id: created.batchId, queued: created.queued, skipped, notReady: notReady.length, notReadyIds: notReady, notQueued, workerDelayed: !(await workerHealth()).alive });
+    // A unique active item already owns these orders. Do not report them as failures or zero successful assignments.
+    const alreadyQueued = skipped - notQueued.length;
+    return reply.code(created.batchId ? 202 : 200).send({ id: created.batchId, queued: created.queued, skipped, alreadyQueued, notReady: notReady.length, notReadyIds: notReady, notQueued, workerDelayed: !(await workerHealth()).alive });
   });
 
   app.get('/v1/shipments/assign-batch/active', { preHandler: requireSeller }, async (request) => {
@@ -89,13 +91,14 @@ export async function assignBatchRoutes(app: FastifyInstance) {
       const r = await client.query(`${progressSql} AND b.id = $2 GROUP BY b.id`, [p.sellerId, id]);
       if (!r.rows[0]) return reply.code(404).send({ error: 'BATCH_NOT_FOUND' });
       const batch = r.rows[0];
-      // Per-order results only once the batch is over (keeps the progress polls small).
-      const results = batch.finished_at
+      const health = await workerHealth();
+      // Return settled rows when the browser stops polling, including partially paused batches.
+      const results = batch.finished_at || ((batch.paused + batch.confirming) > 0 && !batch.running && batch.paused + batch.confirming >= batch.queued) || !health.alive
         ? (await client.query<{ order_id: string; state: string; awb: string | null; courier: string | null; error: string | null }>(
-            `SELECT order_id, state, awb, courier, error FROM assign_batch_items WHERE batch_id = $1`, [id])).rows
+            `SELECT order_id, state, awb, courier, error FROM assign_batch_items WHERE batch_id = $1 AND state IN ('ok', 'failed')`, [id])).rows
             .map((x) => ({ orderId: x.order_id, ok: x.state === 'ok', awb: x.awb ?? undefined, courier: x.courier ?? undefined, error: x.error ?? undefined }))
         : undefined;
-      return { ...batch, done: batch.assigned + batch.failed, results, stalled: !batch.finished_at && !(await workerHealth()).alive };
+      return { ...batch, done: batch.assigned + batch.failed, results, stalled: !batch.finished_at && !health.alive };
     });
   });
 }

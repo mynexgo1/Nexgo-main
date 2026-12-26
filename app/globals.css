@@ -282,5 +282,61 @@ a:hover {
 }
 
 @keyframes nx-spin { to { transform: rotate(360deg); } }
+@keyframes nx-auth-enter {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.nx-auth button[aria-busy="true"] { cursor: progress !important; }
+@media (prefers-reduced-motion: no-preference) {
+  .nx-auth { animation: nx-auth-enter .22s ease-out; }
+  .nx-auth button[aria-busy="true"]::before {
+    content: ""; display: inline-block; width: .9em; height: .9em; margin-right: .6em;
+    border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%;
+    vertical-align: -.14em; animation: nx-spin .7s linear infinite;
+  }
+}
+
+/* Workspace data only. Shipping labels, printed invoices and legal documents
+   have their own physical dimensions. */
+.nx-fit :is(th,td) {
+  min-width: 0 !important; white-space: normal !important; overflow-wrap: anywhere;
+  padding: 14px clamp(8px, .8vw, 14px) !important; line-height: 1.45;
+}
+.nx-fit :is(th,td) :is(span,small,b,a,label,button,div,input,select,textarea) {
+  min-width: 0 !important; max-width: 100% !important;
+  white-space: normal !important; overflow-wrap: anywhere;
+}
+.nx-fit :is(th,td) :is(div,span,label) { flex-wrap: wrap; }
+/* A pop-up inside a cell keeps its own width (it was squeezed to the cell, one letter per line). */
+.nx-fit [role="tooltip"] { max-width: min(260px, 80vw) !important; overflow-wrap: normal; word-break: normal; }
+.nx-fit :is(th,td) button {
+  height: auto !important; min-height: 30px; padding: 5px 7px !important;
+}
+.nx-fit :is(th,td) .nx-nowrap { white-space: nowrap !important; max-width: none !important; }
+.nx-fit :is(th,td) button.nx-peek { padding: 0 !important; min-height: 0; min-width: 15px !important; } /* eye icon, not a full button */
+.nx-fit:not(.nx-stacked) th { width: auto !important; }
+.nx-fit:not(.nx-stacked) th:has(input[type="checkbox"]) { width: 36px !important; }
+.nx-fit.nx-track:not(.nx-stacked) th:nth-child(7) { width: 12% !important; }
+.nx-fit.nx-track:not(.nx-stacked) th:last-child { width: 52px !important; } /* only the ⋮ menu */
+.nx-fit.nx-stacked, .nx-stacked tbody, .nx-stacked tfoot { display: block; }
+.nx-stacked thead th:not(:has(input,button,select)) {
+  position: absolute; width: 1px !important; height: 1px;
+  padding: 0 !important; clip-path: inset(50%); overflow: hidden;
+}
+.nx-stacked thead th:has(input[type="checkbox"]) { width: auto !important; }
+.nx-stacked thead th:has(input[type="checkbox"])::after { content: " Select page"; }
+.nx-stacked :is(tbody,tfoot) > tr {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(148px, 100%), 1fr));
+  gap: 10px 14px; border-bottom: 1px solid var(--nx-border); padding: 14px;
+}
+.nx-stacked :is(tbody,tfoot) > tr > :is(td,th) {
+  display: block; width: auto !important; max-width: none !important; text-align: left !important;
+  border: 0 !important; padding: 0 !important;
+}
+.nx-stacked [data-label]::before {
+  content: attr(data-label); display: block; margin-bottom: 4px; font-size: 11px;
+  font-family: var(--font-sans, sans-serif); font-weight: 700; color: var(--nx-table-head);
+}
+.nx-stacked :is(td[colspan],td:has(button)) { grid-column: 1 / -1; }
 @keyframes nx-indeterminate { 0% { margin-left: -40%; } 100% { margin-left: 100%; } }
 @media (prefers-reduced-motion: reduce) { [role="status"][aria-label="Loading"] { animation-duration: 2s !important; } }

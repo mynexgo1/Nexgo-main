@@ -1,4 +1,5 @@
 'use client';
+import FitTable from './FitTable';
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -34,7 +35,7 @@ export default function AdminRateCards({ mobile }) {
       {error ? <div style={{ ...CARD, padding: 28, color: 'var(--ops-muted)', fontSize: 13.5 }}>{unauth ? 'Sign in as a platform administrator to manage rate cards.' : 'Rate cards could not be loaded. Try again.'}</div> : !rows ? <div style={{ ...CARD, padding: 28, color: 'var(--ops-muted)' }}>Loading…</div> : !rows.length ? <div style={{ ...CARD, padding: 28, color: 'var(--ops-muted)' }}>No seller matches this search.</div> : (
         <div style={{ ...CARD, overflow: 'hidden' }}>
           <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', minWidth: 820, borderCollapse: 'collapse' }}>
+            <FitTable style={{ width: '100%', minWidth: 820, borderCollapse: 'collapse' }}>
               <thead><tr>{['Seller', 'Nexgo code', 'Rate card', 'Couriers priced', 'Actions'].map((h) => <th key={h} style={TH}>{h}</th>)}</tr></thead>
               <tbody>{rows.map((r) => (
                 <tr key={r.id}>
@@ -45,7 +46,7 @@ export default function AdminRateCards({ mobile }) {
                   <td style={TD}><div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}><Btn primary onClick={() => router.push(`/admin/rate-cards/${r.id}/assign`)}>Assign courier &amp; rates</Btn><Btn onClick={() => router.push(`/admin/rate-cards/${r.id}`)}>View rate card</Btn></div></td>
                 </tr>
               ))}</tbody>
-            </table>
+            </FitTable>
           </div>
           <Pagination page={list.page} pages={list.pages} size={list.size} total={list.total} loading={list.loading} onPage={list.setPage} onSize={list.setSize} noun="sellers" />
         </div>

@@ -21,7 +21,7 @@ function KycProgress({ me, mobile }) {
   if (!progress) return null;
   const { steps, done, total } = progress;
   return (
-    <section aria-label="KYC progress" style={{ ...CARD, margin: mobile ? '12px 12px 0' : '16px 24px 0', padding: mobile ? 14 : '16px 20px' }}>
+    <section aria-label="KYC progress" style={{ ...CARD, margin: mobile ? 12 : '16px 24px', padding: mobile ? 14 : '16px 20px' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
         <strong style={{ fontSize: 15, color: T.TEXT, whiteSpace: 'nowrap' }}>Set up your NEXGO account</strong>
         <div style={{ flex: 1, height: 6, borderRadius: 3, background: T.BORDER }}><div style={{ width: `${(done / total) * 100}%`, height: '100%', borderRadius: 3, background: BLUE }} /></div>
@@ -50,7 +50,7 @@ function ShipChecklist({ me, mobile }) {
     [s.wallet, 'Add money to your wallet', 'Each booking is charged to the wallet', '/billing', 'Recharge wallet'],
   ];
   return (
-    <section aria-label="Get ready to ship" style={{ ...CARD, margin: mobile ? '12px 12px 0' : '16px 24px 0', padding: mobile ? 14 : '14px 20px' }}>
+    <section aria-label="Get ready to ship" style={{ ...CARD, margin: mobile ? 12 : '16px 24px', padding: mobile ? 14 : '14px 20px' }}>
       <strong style={{ fontSize: 15, color: T.TEXT }}>Get ready to ship</strong>
       <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr' : 'repeat(3, 1fr)', gap: mobile ? 10 : 16, marginTop: 12 }}>
         {items.map(([done, label, hint, href, action]) => (
@@ -76,7 +76,7 @@ function Agreement({ me, onAccepted, mobile }) {
     finally { setBusy(false); }
   };
   return (
-    <section aria-label="Welcome" style={{ ...CARD, margin: mobile ? '12px 12px 0' : '16px 24px 0', padding: mobile ? 16 : 22 }}>
+    <section aria-label="Welcome" style={{ ...CARD, margin: mobile ? 12 : '16px 24px', padding: mobile ? 16 : 22 }}>
       <h2 style={{ margin: 0, fontSize: 19, color: T.TEXT }}>Welcome to NEXGO{me?.full_name ? `, ${me.full_name}` : ''}</h2>
       <p style={{ margin: '8px 0 14px', color: T.TEXT_SECONDARY, fontSize: 13.5, lineHeight: 1.6 }}>To create orders and book shipments, please read and accept the NEXGO seller agreement.</p>
       <a href={AGREEMENT[1]} target="_blank" rel="noreferrer" style={{ display: 'inline-block', marginBottom: 16, color: BLUE, fontSize: 14, fontWeight: 700, textDecoration: 'none' }}>{AGREEMENT[0]} ↗</a>

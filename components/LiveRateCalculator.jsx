@@ -1,5 +1,10 @@
 'use client';
 
+import BoxWeightNote from './BoxWeightNote';
+import { cheapestAtRealWeight, FIX_IN_FORM } from '@/lib/boxWeight';
+import { kgToGrams, QUOTE_MAX_G } from '../backend/src/shared/orderValues.ts';
+import FitTable from './FitTable';
+
 import { useEffect, useMemo, useState } from 'react';
 import { apiFetch, ApiError } from '@/lib/api';
 import { useAppState } from '@/lib/AppStateContext';
@@ -34,14 +39,15 @@ export default function LiveRateCalculator({ mobile, embedded = false }) {
   const set = (k) => (v) => setForm((f) => ({ ...f, [k]: typeof v === 'string' ? v : v.target.value }));
   const dims = [form.length, form.width, form.height];
   const dimsFilled = dims.filter((d) => d !== '').length;
-  const valid = /^\d{6}$/.test(form.pickup) && /^\d{6}$/.test(form.delivery) && Number(form.weightKg) > 0 && (dimsFilled === 0 || dimsFilled === 3);
+  const weightG = kgToGrams(form.weightKg, QUOTE_MAX_G);
+  const valid = /^\d{6}$/.test(form.pickup) && /^\d{6}$/.test(form.delivery) && weightG > 0 && (dimsFilled === 0 || dimsFilled === 3);
 
   const calculate = async (e) => {
     e.preventDefault();
     if (!valid) return setError('Enter both pincodes, a weight, and either all three dimensions or none.');
     setBusy(true); setError('');
     try {
-      const body = { destinationPincode: form.delivery, pickupPincode: form.pickup, weightG: Math.round(Number(form.weightKg) * 1000), paymentMode: form.mode, orderValue: Number(form.value) || 0, ...(dimsFilled === 3 ? { lengthMm: Math.round(form.length * 10), widthMm: Math.round(form.width * 10), heightMm: Math.round(form.height * 10) } : {}) };
+      const body = { destinationPincode: form.delivery, pickupPincode: form.pickup, weightG, paymentMode: form.mode, orderValue: Number(form.value) || 0, ...(dimsFilled === 3 ? { lengthMm: Math.round(form.length * 10), widthMm: Math.round(form.width * 10), heightMm: Math.round(form.height * 10) } : {}) };
       setResult(await apiFetch('/v1/shipping/quotes', { method: 'POST', body }));
     } catch (x) { setResult(null); setError(x instanceof ApiError ? x.message : 'Rates could not be calculated.'); }
     finally { setBusy(false); }
@@ -76,7 +82,7 @@ export default function LiveRateCalculator({ mobile, embedded = false }) {
               {[['prepaid', 'Prepaid'], ['cod', 'COD']].map(([id, label]) => <button key={id} type="button" aria-pressed={form.mode === id} onClick={() => set('mode')(id)} style={{ flex: 1, border: 0, background: form.mode === id ? '#3877fc' : T.SURFACE, color: form.mode === id ? '#fff' : T.TEXT_SECONDARY, fontWeight: 750, fontSize: 13.5, cursor: 'pointer' }}>{label}</button>)}
             </div>
           </div>
-          <label style={LABEL}>Shipment Weight (kg) <span style={{ color: T.RED }}>*</span><input style={{ ...FIELD, marginTop: 6 }} type="number" min="0.01" step="0.01" value={form.weightKg} onChange={set('weightKg')} /></label>
+          <label style={LABEL}>Shipment Weight (kg, max 50) <span style={{ color: T.RED }}>*</span><input style={{ ...FIELD, marginTop: 6 }} type="number" min="0" max="50" step="any" value={form.weightKg} onChange={set('weightKg')} /></label>
         </div>
         <div style={{ marginTop: 6, display: 'grid', gridTemplateColumns: mobile ? '1fr' : '1.3fr 1fr 1fr auto', gap: 14, alignItems: 'end' }}>
           <div style={LABEL}>Package Dimensions (cm)
@@ -97,16 +103,17 @@ export default function LiveRateCalculator({ mobile, embedded = false }) {
           <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>{SORTS.map(([id, label]) => <button key={id} type="button" onClick={() => setSort(id)} aria-pressed={sort === id} style={{ height: 32, padding: '0 12px', borderRadius: 8, border: `1px solid ${sort === id ? '#3877fc' : T.BORDER}`, background: sort === id ? '#3877fc14' : T.SURFACE, color: sort === id ? '#3877fc' : T.TEXT_SECONDARY, fontSize: 12.5, fontWeight: 700, cursor: 'pointer' }}>{label}</button>)}</div>
         </div>
         {result && <div style={{ padding: '0 18px 12px', display: 'flex', gap: 18, flexWrap: 'wrap', color: T.TEXT_SECONDARY, fontSize: 12.5 }}>
-          <span>Dead weight: <b style={{ color: T.TEXT }}>{(result.deadWeightG / 1000).toFixed(2)} kg</b></span>
-          <span>Volumetric: <b style={{ color: T.TEXT }}>{result.volumetricWeightG ? `${(result.volumetricWeightG / 1000).toFixed(2)} kg` : '—'}</b></span>
-          <span>Billed: <b style={{ color: T.ACCENT }}>{(result.chargeableWeightG / 1000).toFixed(2)} kg</b></span>
+          <span>Dead weight: <b style={{ color: T.TEXT }}>{(result.deadWeightG / 1000).toFixed(3)} kg</b></span>
+          <span>Volumetric: <b style={{ color: T.TEXT }}>{result.volumetricWeightG ? `${(result.volumetricWeightG / 1000).toFixed(3)} kg` : '—'}</b></span>
+          <span>Billed: <b style={{ color: T.ACCENT }}>{(result.chargeableWeightG / 1000).toFixed(3)} kg</b></span>
           {result.zoneLabel && <span>Zone: <b style={{ color: T.TEXT }}>{result.zoneLabel}</b></span>}
           {result.destination?.city && <span>To: <b style={{ color: T.TEXT }}>{result.destination.city}, {result.destination.state}</b></span>}
         </div>}
+        {result && <div style={{ padding: '0 18px' }}><BoxWeightNote deadG={result.deadWeightG} billedG={result.chargeableWeightG} lengthMm={form.length * 10} widthMm={form.width * 10} heightMm={form.height * 10} cheapestAtDead={cheapestAtRealWeight(result.quotes)} fix={FIX_IN_FORM} /></div>}
         {result && !rows.length && <div style={{ padding: '4px 18px 22px', color: T.TEXT_SECONDARY, fontSize: 13 }}>{sort === 'cod' ? 'No courier offers cash on delivery here.' : 'No courier can ship this parcel to this pincode.'}{result.unavailable?.length ? ` Not available: ${result.unavailable.map((u) => `${u.provider.name} (${u.reason})`).join(', ')}.` : ''}</div>}
         {rows.length > 0 && (
           <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', minWidth: 1040, borderCollapse: 'collapse' }}>
+            <FitTable style={{ width: '100%', minWidth: 1040, borderCollapse: 'collapse' }}>
               <thead><tr>{['Courier', 'Service', 'Delivery Estimate', 'Freight (₹)', 'COD Fee (₹)', 'GST 18% (₹)', 'Total incl. GST (₹)', 'RTO (₹)', 'Serviceability', 'Action'].map((h) => <th key={h} style={{ padding: '11px 14px', textAlign: 'left', fontSize: 12, color: T.TEXT_MUTED, background: T.TABLE_HEAD_BG, fontWeight: 700 }}>{h}</th>)}</tr></thead>
               <tbody>{rows.map((q) => {
                 const top = q === best;
@@ -125,7 +132,7 @@ export default function LiveRateCalculator({ mobile, embedded = false }) {
                   </tr>
                 );
               })}</tbody>
-            </table>
+            </FitTable>
           </div>
         )}
       </section>

@@ -1,4 +1,5 @@
 'use client';
+import FitTable from './FitTable';
 
 import { askConfirm } from '@/lib/dialog';
 import { useEffect, useMemo, useState } from 'react';
@@ -33,7 +34,7 @@ function ActionDialog({ row, onClose, onDone }) {
   const ok = !needsNotes || notes.trim().length >= 10;
   const submit = async () => {
     setBusy(true);
-    try { await apiFetch(`/v1/weight-disputes/${row.id}/action`, { method: 'POST', body: { action, sellerNotes: notes.trim() || undefined } }); showToast(action === 'dispute' ? 'Dispute submitted to the courier' : action === 'accept' ? `Charge accepted — ${inr(extra)} debited from your wallet` : 'Dispute withdrawn'); onDone(); }
+    try { await apiFetch(`/v1/weight-disputes/${row.id}/action`, { method: 'POST', body: { action, sellerNotes: notes.trim() || undefined } }); showToast(action === 'dispute' ? 'Dispute recorded. NEXGO will raise it with the courier before the deadline' : action === 'accept' ? (extra > 0 ? `Charge accepted — ${inr(extra)} debited from your wallet` : 'Accepted. Nothing was debited') : 'Dispute withdrawn'); onDone(); }
     catch (e) { showToast(e instanceof ApiError ? e.message : 'Action failed', 'error'); setBusy(false); }
   };
   return (
@@ -48,7 +49,7 @@ function ActionDialog({ row, onClose, onDone }) {
         {open && (
           <div style={{ marginTop: 14, display: 'grid', gap: 12 }}>
             <div style={{ display: 'grid', gap: 8 }}>
-              {[['dispute', 'Dispute the weight', 'Send your evidence to the courier. The held amount stays on hold until they decide.'], ['accept', 'Accept the charge', `${inr(extra)} is debited from your wallet and the case closes.`], ['withdraw', 'Withdraw', 'Close the case and pay the extra charge.']].map(([id, title, hint]) => (
+              {[['dispute', 'Dispute the weight', 'NEXGO raises it with the courier on your behalf before the deadline. Nothing is charged to your wallet until the courier decides.'], ['accept', 'Accept the charge', extra > 0 ? `${inr(extra)} is debited from your wallet and the case closes.` : 'Your rate card has no extra charge for this weight: nothing is debited and the case closes.'], ['withdraw', 'Withdraw', extra > 0 ? 'Close the case and pay the extra charge.' : 'Close the case. Nothing is debited.']].map(([id, title, hint]) => (
                 <label key={id} style={{ display: 'flex', gap: 10, padding: '10px 12px', borderRadius: 9, border: `1px solid ${action === id ? '#3877fc' : T.BORDER}`, background: action === id ? '#3877fc08' : T.SURFACE, cursor: 'pointer' }}>
                   <input type="radio" name="wd-action" checked={action === id} onChange={() => setAction(id)} style={{ marginTop: 3 }} /><span><b style={{ color: T.TEXT, fontSize: 13.5 }}>{title}</b><small style={{ display: 'block', color: T.TEXT_MUTED, marginTop: 2 }}>{hint}</small></span>
                 </label>
@@ -131,7 +132,7 @@ export default function LiveWeightDisputes({ mobile }) {
         {openSelected.length > 0 && <div style={{ margin: '0 14px 10px', padding: '8px 12px', borderRadius: 8, background: '#3877fc0d', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 13 }}><b style={{ color: T.TEXT }}>{openSelected.length} selected</b><Btn small disabled={busy} onClick={() => bulk('dispute')}>Dispute all</Btn><Btn small danger disabled={busy} onClick={() => bulk('accept')}>Accept all charges</Btn><Btn small onClick={() => setSelected(new Set())}>Clear</Btn></div>}
         {data.error ? <div style={{ padding: 24, color: T.RED, fontSize: 13 }}>{data.error}</div> : (
           <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', minWidth: 980, borderCollapse: 'collapse' }}>
+            <FitTable style={{ width: '100%', minWidth: 980, borderCollapse: 'collapse' }}>
               <thead><tr><th style={{ width: 40, padding: '10px 14px', background: T.TABLE_HEAD_BG }} />{['Order / AWB', 'Courier', 'Declared → Billed', 'Extra charge', 'On hold', 'Respond by', 'Status', 'Action'].map((h) => <th key={h} style={{ padding: '10px 12px', textAlign: 'left', fontSize: 11.5, color: T.TEXT_MUTED, background: T.TABLE_HEAD_BG, fontWeight: 700 }}>{h}</th>)}</tr></thead>
               <tbody>
                 {loading && <tr><td colSpan={9} style={{ padding: 28, textAlign: 'center', color: T.TEXT_MUTED, fontSize: 13 }}>Loading weight discrepancies…</td></tr>}
@@ -144,7 +145,7 @@ export default function LiveWeightDisputes({ mobile }) {
                       <td style={{ padding: 12, borderTop: `1px solid ${T.DIVIDER}` }}><b style={{ color: '#3877fc', fontSize: 13 }}>{r.order_number}</b><small style={{ display: 'block', fontFamily: T.MONO, color: T.TEXT_MUTED, fontSize: 11.5 }}>{r.awb}</small></td>
                       <td style={{ padding: 12, borderTop: `1px solid ${T.DIVIDER}`, fontSize: 13 }}><b style={{ color: T.TEXT }}>{r.courier_name}</b><small style={{ display: 'block', color: T.TEXT_MUTED }}>{r.service_name}</small></td>
                       <td style={{ padding: 12, borderTop: `1px solid ${T.DIVIDER}`, fontSize: 13, color: T.TEXT }}>{kg(r.declared_weight_g)} → <b>{kg(r.billed_weight_g)}</b><small style={{ display: 'block', color: T.AMBER, fontWeight: 700 }}>+{kg(r.difference_g)}</small></td>
-                      <td style={{ padding: 12, borderTop: `1px solid ${T.DIVIDER}`, fontSize: 13.5, fontWeight: 700, color: T.TEXT }}>{inr(r.additional_charge_paise)}</td>
+                      <td style={{ padding: 12, borderTop: `1px solid ${T.DIVIDER}`, fontSize: 13.5, fontWeight: 700, color: T.TEXT }}>{inr(r.additional_charge_paise)}{!(Number(r.additional_charge_paise) > 0) && <span style={{ display: 'block', fontSize: 11, fontWeight: 500, color: T.TEXT_MUTED }}>Not charged to you</span>}</td>
                       <td style={{ padding: 12, borderTop: `1px solid ${T.DIVIDER}`, fontSize: 13, color: T.TEXT_SECONDARY }}>{inr(r.held_amount_paise)}</td>
                       <td style={{ padding: 12, borderTop: `1px solid ${T.DIVIDER}`, fontSize: 12.5, whiteSpace: 'nowrap', color: urgent ? T.RED : T.TEXT_SECONDARY }}>{r.status === 'open' || r.status === 'disputed' ? <><b>{day(r.dispute_deadline)}</b><small style={{ display: 'block' }}>{days < 0 ? 'overdue' : days < 1 ? 'due today' : `${Math.ceil(days)} day${Math.ceil(days) === 1 ? '' : 's'} left`}</small></> : '—'}</td>
                       <td style={{ padding: 12, borderTop: `1px solid ${T.DIVIDER}` }}><Pill s={r.status} /></td>
@@ -153,7 +154,7 @@ export default function LiveWeightDisputes({ mobile }) {
                   );
                 })}
               </tbody>
-            </table>
+            </FitTable>
           </div>
         )}
         <Pagination page={list.page} pages={list.pages} size={list.size} total={list.total} loading={list.loading && !list.items.length} onPage={list.setPage} onSize={list.setSize} noun="results" />

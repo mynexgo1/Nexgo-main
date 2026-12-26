@@ -192,6 +192,28 @@ If you did not ask for this, ignore this email.`);
     return { id: providerId };
   });
 
+  // Set (or correct) the aggregator's courier id on an existing service, e.g. when Shiprocket gives the id of "Xpressbees 250gm Surface" (2026-12-07).
+  // A service on an aggregator with no id is never offered or booked; setting it here makes it bookable at once, no deploy needed.
+  app.patch('/v1/admin/courier-services/:serviceId', { preHandler: [requirePlatformAdmin, requireCommercialAdmin] }, async (request, reply) => {
+    const serviceId = z.string().uuid().parse((request.params as { serviceId: string }).serviceId);
+    const { externalServiceId } = z.object({ externalServiceId: z.string().trim().regex(/^[A-Za-z0-9_-]{1,120}$/, 'Enter the courier id exactly as the aggregator gives it.') }).parse(request.body);
+    const before = await db.query<{ external_service_id: string | null; aggregator: string | null; display_name: string }>(
+      `SELECT cs.external_service_id, cp.aggregator, cs.display_name FROM courier_services cs JOIN courier_providers cp ON cp.id = cs.provider_id WHERE cs.id = $1`, [serviceId]);
+    const row = before.rows[0];
+    if (!row) return reply.code(404).send({ error: 'SERVICE_NOT_FOUND', message: 'This courier service was not found.' });
+    if (!row.aggregator) return reply.code(422).send({ error: 'NO_AGGREGATOR', message: 'This courier does not book through an aggregator, so it has no courier id.' });
+    const clash = await db.query<{ display_name: string }>(
+      `SELECT cs.display_name FROM courier_services cs JOIN courier_providers cp ON cp.id = cs.provider_id WHERE cp.aggregator = $1 AND cs.external_service_id = $2 AND cs.id <> $3 AND cs.is_active LIMIT 1`,
+      [row.aggregator, externalServiceId, serviceId]);
+    if (clash.rows[0]) return reply.code(409).send({ error: 'COURIER_ID_IN_USE', message: `Courier id ${externalServiceId} is already used by ${clash.rows[0].display_name}. Check the id with the aggregator.` });
+    await db.query('UPDATE courier_services SET external_service_id = $2 WHERE id = $1', [serviceId, externalServiceId]);
+    await db.query(
+      `INSERT INTO audit_events (actor_user_id, action, target_type, target_id, request_id, metadata)
+       VALUES ($1, 'courier.service_id_set', 'courier_service', $2, $3, $4)`,
+      [request.adminPrincipal!.userId, serviceId, request.id, JSON.stringify({ service: row.display_name, from: row.external_service_id, to: externalServiceId })]);
+    return { id: serviceId, externalServiceId };
+  });
+
   app.put('/v1/admin/sellers/:sellerId/courier-access', { preHandler: [requirePlatformAdmin, requireCommercialAdmin] }, async (request) => {
     const sellerId = z.string().uuid().parse((request.params as { sellerId: string }).sellerId);
     const input = accessInput.parse(request.body);
@@ -268,6 +290,11 @@ If you did not ask for this, ignore this email.`);
              ON CONFLICT (seller_id, service_id) DO UPDATE SET state='enabled', cod_enabled=EXCLUDED.cod_enabled, updated_at=now()`,
             [sellerId, a.serviceId, a.codEnabled],
           );
+        }
+        // The editor sends the whole card: a courier left out of it is no longer assigned to this seller.
+        if (input.replaceAll) {
+          await client.query(`UPDATE seller_courier_access SET state = 'disabled', updated_at = now() WHERE seller_id = $1 AND state = 'enabled' AND NOT (service_id = ANY($2::uuid[]))`,
+            [sellerId, input.access.map((a) => a.serviceId)]);
         }
       }
       await client.query(

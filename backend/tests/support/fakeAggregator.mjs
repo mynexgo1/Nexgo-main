@@ -1,6 +1,7 @@
 // A fake courier aggregator for end-to-end tests: speaks the few endpoints the Lorrigo adapter uses, with a fixed delay per call and switchable behaviour.
 //   mode.nobalance   POST /shipments answers "Insufficient balance"; mode.balance is what GET /users/me reports (wallet_balance, rupees)
 //   mode.maxInflight more calls than this at once answer HTTP 429 (Retry-After: 1)
+//   mode.perSecond  more calls than this inside any one second answer HTTP 429 (no Retry-After); 0 = no limit
 //   mode.listCap     the order list returns at most this many orders per page (the real list pages, and its hasMore cannot be trusted)
 //   mode.fail502Once  the FIRST booking call and the FIRST rates call of every order answer HTTP 502 (a struggling aggregator), then work
 //   mode.postAwb     POST /shipments carries the AWB and shipment id in its answer (false: they must be read back with GET /orders/:id)
@@ -15,13 +16,13 @@ import http from 'node:http';
 
 const RUN = Date.now().toString(36).toUpperCase();
 export function startFakeAggregator({ port = 4555, latencyMs = 300, courierIds = [] } = {}) {
-  const mode = { balance: 1000, nobalance: false, maxInflight: 0, postAwb: true, listCap: 0, fail502Once: false, loseAnswer: false, readsDown: false, dropShip: false, cancelDown: false, hideMs: 0, ndrDown: false, latencyMs };
+  const mode = { perSecond: 0, balance: 1000, nobalance: false, maxInflight: 0, postAwb: true, listCap: 0, fail502Once: false, loseAnswer: false, readsDown: false, dropShip: false, cancelDown: false, hideMs: 0, ndrDown: false, latencyMs };
   const failedOnce = new Set(); // keys already answered with a 502
   const stats = { calls: {}, peak: 0, tooMany: 0, ordersCreated: 0, shipmentsBooked: 0, cancels: 0, duplicateOrderRefusals: 0, repeatShips: 0 };
   const orders = new Map(); // id -> { id, ref, shipment: null | { id, awb }, cancelled }
   const byRef = new Map();
   const hubs = new Map(); // facilityName -> { id, name }
-  let inflight = 0; let seq = 0;
+  let inflight = 0; let seq = 0; const recent = [];
 
   const send = (res, status, body, headers = {}) => { res.writeHead(status, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   const readBody = (req) => new Promise((resolve) => { let d = ''; req.on('data', (c) => { d += c; }); req.on('end', () => { try { resolve(d ? JSON.parse(d) : {}); } catch { resolve({}); } }); });
@@ -33,6 +34,11 @@ export function startFakeAggregator({ port = 4555, latencyMs = 300, courierIds =
       const url = new URL(req.url, 'http://x'); const path = url.pathname; const method = req.method;
       const body = method === 'POST' ? await readBody(req) : {};
       if (mode.maxInflight && inflight > mode.maxInflight) { stats.tooMany += 1; return send(res, 429, { message: 'Too many requests' }, { 'retry-after': '1' }); }
+      if (mode.perSecond) {
+        const t = Date.now(); while (recent.length && t - recent[0] >= 1000) recent.shift();
+        if (recent.length >= mode.perSecond) { stats.tooMany += 1; count('429 ' + method + ' ' + path.replace(/(ord|shp)_\d+/g, ':id')); return send(res, 429, { message: 'Too many requests' }); }
+        recent.push(t);
+      }
       await new Promise((r) => setTimeout(r, mode.latencyMs));
       if (method === 'GET' && path === '/users/me') { count('GET /users/me'); return send(res, 200, { is_active: true, wallet_balance: mode.balance }); }
       if (method === 'GET' && path === '/pickup-address') { count('GET /pickup-address'); return send(res, 200, { hubs: [...hubs.values()].map((h) => ({ id: h.id, name: h.name, is_active: true })), hasNextPage: false }); }
@@ -72,6 +78,8 @@ export function startFakeAggregator({ port = 4555, latencyMs = 300, courierIds =
         return send(res, 200, mode.postAwb ? { success: true, shipment: o.shipment } : { success: true });
       }
       if (method === 'POST' && path === '/ndr/action') { count('POST /ndr/action'); if (mode.ndrDown) return send(res, 500, { message: 'Internal error' }); stats.ndrActions = (stats.ndrActions || 0) + 1; return send(res, 200, { success: true }); }
+      const shipOne = path.match(/^\/shipments\/(shp_[^/]+)$/);
+      if (method === 'GET' && shipOne) { count('GET /shipments/:id'); return send(res, 200, { id: shipOne[1], routing_code: 'BOM/DEL' }); }
       const cancel = path.match(/^\/shipments\/([^/]+)\/cancel$/);
       if (method === 'POST' && cancel) { count('POST /shipments/:id/cancel'); if (mode.cancelDown) return send(res, 500, { message: 'Internal error' }); stats.cancels += 1; for (const o of orders.values()) if (o.shipment?.id === cancel[1]) o.cancelled = true; return send(res, 200, { success: true }); }
       send(res, 404, { message: 'Unknown endpoint ' + method + ' ' + path });

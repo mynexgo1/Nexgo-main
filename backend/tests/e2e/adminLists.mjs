@@ -66,8 +66,26 @@ const mine = await cnt(`SELECT count(*) AS n FROM orders WHERE seller_id = '${si
 const w = await walk('/v1/admin/orders', `&sellerId=${sid}`, 200, 50000);
 T('orders: seller filter + paging returns exactly that seller', w.rows.length === mine && w.rows.every((r) => true), `${w.rows.length} of ${mine}`);
 const sq = await walk('/v1/admin/shipments', '&q=LZ', 200, 50000);
-const sqExpect = await cnt(`SELECT count(*) AS n FROM shipments sh JOIN orders o ON o.id = sh.order_id WHERE sh.awb ILIKE '%LZ%' OR o.order_number ILIKE '%LZ%'`);
+const sqExpect = await cnt(`SELECT count(*) AS n FROM shipments sh JOIN orders o ON o.id = sh.order_id JOIN customers c ON c.id = o.customer_id WHERE sh.awb ILIKE '%LZ%' OR o.order_number ILIKE '%LZ%' OR o.nexgo_order_id ILIKE '%LZ%' OR c.pincode = 'LZ' OR c.full_name ILIKE '%LZ%'`);
 T('shipments: search + paging matches brute force', sq.rows.length === sqExpect, `${sq.rows.length} of ${sqExpect}`);
+// Columns operations asked for (2026-12-07): seller code, customer address, both pincodes, pickup date, attempts, NDR reason.
+const one = (await call('GET', '/v1/admin/shipments?pageSize=1000&page=1')).j;
+const r0 = one.items[0] || {};
+T('shipments: rows carry seller code, customer address and both pincodes', ['seller_code', 'customer_address', 'delivery_pincode', 'pickup_pincode', 'customer_city', 'customer_state'].every((k) => r0[k] !== undefined && r0[k] !== null), JSON.stringify(Object.keys(r0)));
+T('shipments: rows carry pickup date, attempts and NDR reason fields', ['picked_up_at', 'attempts', 'ndr_reason', 'ndr_reason_code'].every((k) => k in r0) && Number.isInteger(r0.attempts));
+T('shipments: pageSize 1000 (export) is honoured', one.items.length === Math.min(1000, await cnt('SELECT count(*) AS n FROM shipments')));
+const byCourier = (await call('GET', '/v1/admin/shipments/couriers')).j.items;
+T('shipments: courier filter lists only couriers with shipments, counts add up', byCourier.every((c) => c.shipments > 0) && byCourier.reduce((n, c) => n + c.shipments, 0) === await cnt('SELECT count(*) AS n FROM shipments'));
+const st = (await db.query('SELECT state::text AS s, count(*)::int AS n FROM shipments GROUP BY 1 ORDER BY 2 DESC LIMIT 1')).rows[0];
+const stw = await walk('/v1/admin/shipments', `&state=${st.s}`, 500, 50000);
+T('shipments: status filter matches brute force', stw.rows.length === st.n && stw.rows.every((r) => r.state === st.s), `${st.s}: ${stw.rows.length} of ${st.n}`);
+const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+const dated = await walk('/v1/admin/shipments', `&from=${today}&to=${today}`, 500, 50000);
+const datedExpect = await cnt(`SELECT count(*) AS n FROM shipments WHERE (booked_at AT TIME ZONE 'Asia/Kolkata')::date = '${today}'`);
+T('shipments: booked-date filter uses India dates', dated.rows.length === datedExpect, `${dated.rows.length} of ${datedExpect}`);
+const ndrRow = (await db.query(`SELECT sh.awb, n.reason_detail, n.reason_code FROM ndr_cases n JOIN shipments sh ON sh.id = n.shipment_id LIMIT 1`)).rows[0];
+if (ndrRow) { const x = (await call('GET', `/v1/admin/shipments?q=${ndrRow.awb}`)).j.items.find((r) => r.awb === ndrRow.awb); T('shipments: NDR reason and attempts shown for an NDR parcel', x && x.ndr_reason_code === ndrRow.reason_code && x.attempts >= 1, JSON.stringify({ code: x?.ndr_reason_code, attempts: x?.attempts })); }
+T('shipments: bad status rejected', (await call('GET', '/v1/admin/shipments?state=nope')).s === 400);
 T('bad offset is rejected', (await call('GET', '/v1/admin/orders?offset=-1')).s === 400);
 await db.end();
 console.log(out.join('\n'));

@@ -19,6 +19,7 @@ Use this document as the single primary instruction to Claude Code. The other QA
 - [Regression and acceptance test matrix](./TEST_MATRIX.md)
 - [Release gates and sign-off](./RELEASE_GATES.md)
 - [Frontend order-flow audit](./FRONTEND_ORDER_FLOW_AUDIT.md)
+- [Claude Code implementation handoff](./CLAUDE_CODE_HANDOFF.md)
 
 ## Working principles
 

@@ -6,6 +6,15 @@ import { applyAssignmentResults, summarizeBulk, bookingSentence } from '../lib/b
 const created = (n, over = {}) => ({ created: true, orderId: `id-${n}`, errors: [], ...over });
 const rows = () => new Map([['A1', created(1)], ['A2', created(2)], ['A3', created(3)], ['A4', { failure: 'Pincode not found' }], ['A5', created(5)]]);
 
+test('bulk completion counts duplicates even when one saved order has no courier', () => {
+  const s = summarizeBulk([created(1, { existing: true, unassigned: true }), created(2, { awb: 'AWB2' }), created(3, { queued: true }), { failure: 'Bad phone' }]);
+  assert.equal(s.existing, 1);
+  assert.equal(s.saved, 3);
+  assert.equal(s.saved - s.existing, 2);
+  assert.equal(s.failed, 1);
+  assert.match(bookingSentence(s), /3 orders saved.*1 booked, 1 saved and waiting.*1 more in Track/);
+});
+
 test('a paused batch returns no results: every sent order is "queued", none is "booked"', () => {
   const out = applyAssignmentResults(rows(), ['id-1', 'id-2', 'id-3', 'id-5'], []);
   const s = summarizeBulk([...out.values()]);

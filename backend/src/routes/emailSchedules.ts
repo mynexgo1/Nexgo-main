@@ -7,7 +7,7 @@ import { requireSeller } from './seller.js';
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5][05]$/, 'Times use 24-hour HH:mm with minutes in steps of 5');
 const emails = z.array(z.string().trim().toLowerCase().email().max(254)).max(20);
 const scheduleInput = z.object({
-  reportType: z.enum(['pickup_pending', 'delivery', 'delivery_failed']),
+  reportType: z.enum(['pickup_pending', 'delivery', 'delivery_failed', 'ndr', 'mis']),
   frequency: z.enum(['daily', 'weekly', 'monthly']),
   runTimes: z.array(hhmm).min(1).max(6),
   fromDaysAgo: z.number().int().min(0).max(365).nullable().optional(),

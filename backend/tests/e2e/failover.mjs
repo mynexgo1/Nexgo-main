@@ -64,11 +64,11 @@ T('Both aggregators funded: all 6 book, through Lorrigo (the seller\'s first cho
 fakeL.mode.nobalance = true; fakeL.mode.balance = -6237;
 const lorrigoShipCalls = () => fakeL.stats.calls['POST /shipments'] || 0;
 const before = lorrigoShipCalls();
-ids = await makeOrders(60);
-b = await until(await queueBatch(ids), (x) => !!x.finished_at, 120000);
+ids = await makeOrders(150); // more than one wave of bookings in flight (ASSIGN_PER_SELLER, 64), so the skip is visible
+b = await until(await queueBatch(ids), (x) => !!x.finished_at, 180000);
 split = await byProvider(ids);
-T('Lorrigo out of balance: all 60 orders are booked through Shiprocket instead (failover), none failed, none paused', b.assigned === 60 && b.failed === 0 && b.paused === 0 && split.shiprocket === 60 && !split.lorrigo, JSON.stringify({ assigned: b.assigned, failed: b.failed, paused: b.paused, split }));
-T('...and Lorrigo was not hammered: only the first wave in flight was refused, every later order skipped Lorrigo without a call', lorrigoShipCalls() - before <= 36, `${lorrigoShipCalls() - before} refused booking calls for 60 orders (the first wave of 32 was already in flight)`);
+T('Lorrigo out of balance: all 150 orders are booked through Shiprocket instead (failover), none failed, none paused', b.assigned === 150 && b.failed === 0 && b.paused === 0 && split.shiprocket === 150 && !split.lorrigo, JSON.stringify({ assigned: b.assigned, failed: b.failed, paused: b.paused, split }));
+T('...and Lorrigo was not hammered: only the first wave in flight was refused, every later order skipped Lorrigo without a call', lorrigoShipCalls() - before <= 68, `${lorrigoShipCalls() - before} refused booking calls for 150 orders (the first wave of up to 64 was already in flight)`);
 const sum1 = (await call('GET', '/v1/shipments/summary')).j;
 T('Track does NOT say booking is paused while one aggregator still has funds', sum1.bookingPaused === false, JSON.stringify({ bookingPaused: sum1.bookingPaused }));
 

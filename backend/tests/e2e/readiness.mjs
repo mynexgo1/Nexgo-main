@@ -67,7 +67,7 @@ for (const [label, sql, code] of BREAKS) {
 
   const book = await call('POST', '/v1/shipments/book', { orderId: id, providerCode: svc.pcode, serviceCode: svc.code }, idem());
   T(`[${label}] manual book is refused with ORDER_NOT_READY and the field-level issue ${code}`, book.s === 422 && book.j?.code === 'ORDER_NOT_READY' && Array.isArray(book.j?.issues) && book.j.issues.some((x) => x.code === code) && !book.j.issues.some((x) => x.code === 'ORDER_INCOMPLETE'), `${book.s} ${book.j?.code} ${JSON.stringify((book.j?.issues || []).map((x) => x.code))}`);
-  T(`[${label}] the refusal text is plain (what is wrong and where to fix it)`, /cannot be booked yet/.test(book.j?.error || '') && /Track > Needs fixing/.test(book.j?.error || ''), (book.j?.error || '').slice(0, 120));
+  T(`[${label}] the refusal text is plain (what is wrong and where to fix it)`, /cannot be booked yet/.test(book.j?.error || '') && /Track > Channel orders/.test(book.j?.error || ''), (book.j?.error || '').slice(0, 120));
 
   const auto = await call('POST', '/v1/shipments/auto-assign', { orderIds: [id] });
   const r0 = auto.j?.results?.[0];

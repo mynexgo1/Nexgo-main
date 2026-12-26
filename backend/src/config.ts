@@ -30,8 +30,8 @@ const schema = z.object({
   WEIGHT_DISPUTE_SYNC_MINUTES: z.coerce.number().int().min(0).max(1440).default(30), // worker imports courier weight disputes (Lorrigo GET /billing/disputes); 0 = off
   TRACKING_POLL_BATCH: z.coerce.number().int().min(10).max(5000).default(200), // aggregators that can only be asked per AWB (Shiprocket): parcels asked per round; a bigger fleet is covered over several rounds
   // Background courier assignment (lib/assignQueue.ts): bookings in flight per process, and per seller.
-  ASSIGN_WORKERS: z.coerce.number().int().min(1).max(128).default(64),
-  ASSIGN_PER_SELLER: z.coerce.number().int().min(1).max(64).default(32),
+  ASSIGN_WORKERS: z.coerce.number().int().min(1).max(256).default(96),
+  ASSIGN_PER_SELLER: z.coerce.number().int().min(1).max(128).default(64),
   CANCEL_WORKERS: z.coerce.number().int().min(1).max(128).default(16),
   CANCEL_PER_SELLER: z.coerce.number().int().min(1).max(64).default(16),
   // A courier booking whose outcome is unclear is looked up at the courier after this long; one still marked "started" after BOOKING_STALE_SECONDS (longer than any
@@ -45,7 +45,10 @@ const schema = z.object({
   // Whether the API process also works the queues. Default: yes outside production, no in production (the worker container does it).
   QUEUES_IN_API: bool(!production),
   // Calls to the courier aggregator in flight at once from this process; it backs off by itself when the aggregator answers 429 (couriers/aggregatorLimiter.ts).
-  AGGREGATOR_MAX_CONCURRENCY: z.coerce.number().int().min(4).max(200).default(32),
+  AGGREGATOR_MAX_CONCURRENCY: z.coerce.number().int().min(4).max(200).default(64),
+  // Shiprocket limits calls per second (it answers 429 beyond it). The rate starts here and adapts between 1 and the max from its answers.
+  SHIPROCKET_RATE_START: z.coerce.number().min(1).max(200).default(8),
+  SHIPROCKET_RATE_MAX: z.coerce.number().min(1).max(500).default(30),
   SESSION_TTL_DAYS: z.coerce.number().int().positive().max(30).default(14), // absolute lifetime of one sign-in
   SESSION_IDLE_MINUTES: z.coerce.number().int().min(5).max(24 * 60).default(720), // signed out after this long without user activity
   // Cookies are Secure whenever NODE_ENV=production. Only set false to test a production image over plain http://localhost.
@@ -83,6 +86,12 @@ const schema = z.object({
   LORRIGO_API_KEY: z.string().optional(),
   LORRIGO_BASE_URL: z.string().url().default('https://app.lorrigo.com/api/v2'),
   LORRIGO_WEBHOOK_TOKEN: z.string().min(24).optional(),
+  // Shadowfax, booked directly (two accounts, each its own token and prices): "NEXGO Surface" (zone-wise) and "NEXGO Brand" (flat rate).
+  SHADOWFAX_SURFACE_TOKEN: z.string().optional(),
+  SHADOWFAX_SURFACE_WEBHOOK_TOKEN: z.string().min(24).optional(),
+  SHADOWFAX_BRAND_TOKEN: z.string().optional(),
+  SHADOWFAX_BRAND_WEBHOOK_TOKEN: z.string().min(24).optional(),
+  SHADOWFAX_BASE_URL: z.string().url().default('https://dale.shadowfax.in/api'),
   ADMIN_OTP_MINUTES: z.coerce.number().int().min(1).max(60).default(10), // how long an e-mailed admin sign-in code stays valid
   // TEST ONLY. A fixed 6-digit code that is accepted as the e-mailed admin code for ONE account (the e-mail below), for a test mailbox that cannot receive mail.
   // Both must be set. Delete both variables to remove it. Every use is written to the audit log.

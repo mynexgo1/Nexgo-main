@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import Link from 'next/link';
 import NMark from './NMark';
 import { useAppState } from '@/lib/AppStateContext';
@@ -74,7 +74,9 @@ export default function AuthScreen({ mode: requestedMode }) {
   const { vw, nav, showToast } = useAppState();
   const mobile = vw <= MOBILE_BREAK;
   const [form, setForm] = useState({ fullName: '', email: '', password: '', phone: '', confirmPassword: '' });
-  const [submitting, setSubmitting] = useState(false);
+  const [sending, setSubmitting] = useState(false);
+  const [navigating, startTransition] = useTransition();
+  const submitting = sending || navigating;
   const inFlight = useRef(false);
   const [notice, setNotice] = useState(() => {
     if (typeof window === 'undefined') return '';
@@ -94,7 +96,7 @@ export default function AuthScreen({ mode: requestedMode }) {
   const submit = async (event) => {
     event.preventDefault();
     // A ref, not state: state only updates after a re-render, so a fast double click would send two requests.
-    if (inFlight.current) return;
+    if (inFlight.current || navigating) return;
     if (mode === 'signup') {
       const problem = signupProblem(form);
       if (problem) { showToast(problem, 'error'); return; }
@@ -111,7 +113,7 @@ export default function AuthScreen({ mode: requestedMode }) {
         await apiFetch('/v1/auth/signup', { method: 'POST', body: { fullName: form.fullName, email: form.email, password: form.password } });
         showToast(`Welcome ${form.fullName.trim()}! Your account is ready.`);
         if (continueShopifyInstall()) return;
-        nav('dashboard'); return;
+        startTransition(() => nav('dashboard')); return;
       }
       if (mode === 'forgot') { await apiFetch('/v1/auth/forgot-password', { method: 'POST', body: { email: form.email } }); showToast(`If ${form.email.trim()} is registered, a reset link is on its way. Open it from your email to choose a new password.`); return; }
       if (mode === 'reset') {
@@ -121,18 +123,18 @@ export default function AuthScreen({ mode: requestedMode }) {
         await apiFetch('/v1/auth/reset-password', { method: 'POST', body: { token, password: form.password } });
         showToast('Password reset. Please sign in.');
         // An admin who just set their own password goes back to the admin sign-in, not the seller one.
-        if (new URLSearchParams(window.location.search).get('admin') === '1') { nav('a-login'); return; }
-        nav('login'); return;
+        if (new URLSearchParams(window.location.search).get('admin') === '1') { startTransition(() => nav('a-login')); return; }
+        startTransition(() => nav('login')); return;
       }
       if (continueShopifyInstall()) return;
-      nav('dashboard');
+      startTransition(() => nav('dashboard'));
     } catch (error) {
       const code = error instanceof ApiError ? error.message : '';
       const text = code === 'INVALID_CREDENTIALS' ? 'Incorrect email or password.'
         : code === 'EMAIL_ALREADY_REGISTERED' ? 'This email is already registered. Sign in instead.'
         : error instanceof ApiError ? (error.status === 429 ? 'Too many attempts. Wait a minute and try again.' : error.message) : error.message || 'Unable to continue';
       showToast(text, 'error');
-      if (mode === 'signup' && code === 'EMAIL_ALREADY_REGISTERED') nav('login');
+      if (mode === 'signup' && code === 'EMAIL_ALREADY_REGISTERED') startTransition(() => nav('login'));
     }
     finally { inFlight.current = false; setSubmitting(false); }
   };
@@ -184,7 +186,7 @@ export default function AuthScreen({ mode: requestedMode }) {
           <Link href="/" aria-label="NEXGO home" style={{ display: 'inline-block', marginBottom: 20 }}>
             <NMark size={40} />
           </Link>
-          <form onSubmit={submit}>{mode === 'login' && (
+          <form key={mode} className="nx-auth" onSubmit={submit}>{mode === 'login' && (
             <>
               <div style={{ fontSize: 21, fontWeight: 700, letterSpacing: '-.01em', color: AUTH_TEXT, textShadow: 'none' }}>Sign in with email</div>
               <div style={{ fontSize: 13, color: AUTH_SUB, marginTop: 4 }}>Access your shipping workspace</div>
@@ -193,7 +195,7 @@ export default function AuthScreen({ mode: requestedMode }) {
               <div style={{ display: 'flex', flexDirection: 'column', gap: 15, marginTop: 16 }}>
                 <Field label="Work email" required value={form.email} onChange={set('email')} placeholder="you@company.com" />
                 <Field label="Password" required type="password" value={form.password} onChange={set('password')} />
-                <button type="submit" disabled={submitting} style={{ ...PRIMARY_BTN, width: '100%', border: 0, opacity: submitting ? .7 : 1 }}>{submitting ? 'Signing in…' : 'Sign In'}</button>
+                <button type="submit" aria-busy={submitting} disabled={submitting} style={{ ...PRIMARY_BTN, width: '100%', border: 0, opacity: submitting ? .7 : 1 }}>{submitting ? 'Signing in…' : 'Sign In'}</button>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 2 }}>
                   <span onClick={() => nav('forgot')} style={{ fontSize: 12, color: AUTH_LINK, fontWeight: 700, cursor: 'pointer' }}>Forgot Password</span>
                   <span style={{ fontSize: 12, color: AUTH_SUB }}>New here? <span onClick={() => nav('signup')} style={{ color: AUTH_LINK, fontWeight: 700, cursor: 'pointer' }}>Sign Up</span></span>
@@ -211,7 +213,7 @@ export default function AuthScreen({ mode: requestedMode }) {
                 <Field label="Work email" required value={form.email} onChange={set('email')} />
                 <Field label="Password" required type="password" placeholder="At least 12 characters" value={form.password} onChange={set('password')} />
                 <Field label="Confirm password" required type="password" value={form.confirmPassword} onChange={set('confirmPassword')} />
-                <button type="submit" disabled={submitting} style={{ ...PRIMARY_BTN, width: '100%', border: 0, opacity: submitting ? .7 : 1 }}>{submitting ? 'Creating…' : 'Create account'}</button>
+                <button type="submit" aria-busy={submitting} disabled={submitting} style={{ ...PRIMARY_BTN, width: '100%', border: 0, opacity: submitting ? .7 : 1 }}>{submitting ? 'Creating…' : 'Create account'}</button>
                 <div style={{ textAlign: 'center', fontSize: 12, color: AUTH_SUB }}>Already on NEXGO? <span onClick={() => nav('login')} style={{ color: AUTH_LINK, fontWeight: 700, cursor: 'pointer' }}>Sign in</span></div>
               </div>
             </>
@@ -222,19 +224,19 @@ export default function AuthScreen({ mode: requestedMode }) {
               <div style={{ fontSize: 13, color: AUTH_SUB, marginTop: 4, lineHeight: 1.6 }}>Enter your work email and we&apos;ll send a link to reset your password.</div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 15, marginTop: 22 }}>
                 <Field label="Work email" required value={form.email} onChange={set('email')} />
-                <button type="submit" disabled={submitting} style={{ ...PRIMARY_BTN, width: '100%', border: 0 }}>{submitting ? 'Sending…' : 'Send reset link'}</button>
+                <button type="submit" aria-busy={submitting} disabled={submitting} style={{ ...PRIMARY_BTN, width: '100%', border: 0 }}>{submitting ? 'Sending…' : 'Send reset link'}</button>
                 <div onClick={() => nav('login')} style={{ textAlign: 'center', fontSize: 12, color: AUTH_SUB, cursor: 'pointer' }}>← Back to sign in</div>
               </div>
             </>
           )}</form>
           {mode === 'reset' && (
-            <form onSubmit={submit}>
+            <form key={mode} className="nx-auth" onSubmit={submit}>
               <div style={{ fontSize: 21, fontWeight: 700, letterSpacing: '-.01em', color: AUTH_TEXT }}>Set a new password</div>
               <div style={{ fontSize: 13, color: AUTH_SUB, marginTop: 4 }}>Choose a strong password for your workspace.</div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 15, marginTop: 22 }}>
                 <Field label="New password" required type="password" value={form.password} onChange={set('password')} />
                 <Field label="Confirm new password" required type="password" value={form.confirmPassword} onChange={set('confirmPassword')} />
-                <button type="submit" disabled={submitting} style={{ ...PRIMARY_BTN, width: '100%', border: 0, opacity: submitting ? .7 : 1 }}>{submitting ? 'Resetting…' : 'Reset password and sign in'}</button>
+                <button type="submit" aria-busy={submitting} disabled={submitting} style={{ ...PRIMARY_BTN, width: '100%', border: 0, opacity: submitting ? .7 : 1 }}>{submitting ? 'Resetting…' : 'Reset password'}</button>
               </div>
             </form>
           )}

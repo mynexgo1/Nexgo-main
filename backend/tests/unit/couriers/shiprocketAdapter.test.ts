@@ -51,7 +51,8 @@ describe('Shiprocket adapter: booking', () => {
     expect(out.awb).toBe('SR123456789');
     expect(out.providerShipmentId).toBe('5001'); // the ORDER id: that is what cancel needs
     expect(out.pickupHubId).toMatch(/^NX-/);
-    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(['POST /auth/login', 'GET /settings/company/pickup', 'POST /settings/company/addpickup', 'POST /orders/create/adhoc', 'GET /courier/serviceability/', 'POST /courier/assign/awb', 'POST /courier/generate/pickup']);
+    await vi.waitFor(() => expect(calls.some((c) => c.path === '/courier/generate/pickup')).toBe(true)); // the pickup request follows the booking in the background lane
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(['POST /auth/login', 'GET /settings/company/pickup', 'POST /settings/company/addpickup', 'GET /courier/serviceability/', 'POST /orders/create/adhoc', 'POST /courier/assign/awb', 'POST /courier/generate/pickup']);
     const order = calls.find((c) => c.path === '/orders/create/adhoc')!.body as Record<string, unknown>;
     expect(order).toMatchObject({ payment_method: 'COD', sub_total: 899, weight: 0.5, length: 20, breadth: 15, height: 10, billing_pincode: '400001', billing_phone: '9876543211', shipping_is_billing: true, billing_country: 'India', pickup_location: out.pickupHubId });
     expect((order.order_items as { selling_price: number; units: number }[])[0]).toMatchObject({ selling_price: 400, units: 2 });
@@ -117,6 +118,43 @@ describe('Shiprocket adapter: booking', () => {
     const calls = fakeShiprocket(happy({ 'GET /courier/serviceability/': () => json({ data: { available_courier_companies: [{ courier_company_id: 99, courier_name: 'Other' }] } }) }));
     await expect(new ShiprocketAdapter('api-g@example.com', 'pw', 'https://sr-g.test').book(request())).rejects.toMatchObject({ statusCode: 422, laneRefusal: true });
     expect(calls.some((c) => c.path === '/courier/assign/awb')).toBe(false);
+  });
+
+  // Seen live 2026-12-18: 0.15 kg in a 30x25x5 cm box passed the check (no box size sent), then Delhivery 250gm gave no AWB.
+  it('the price check carries the box size, and a refusal names the box', async () => {
+    let asked: URLSearchParams | null = null;
+    const calls = fakeShiprocket(happy({ 'GET /courier/serviceability/': (url) => { asked = url.searchParams; return json({ status: 404, message: 'No Courier serviceable for entered pincodes.' }); } }));
+    const big = { weightG: 150, lengthMm: 300, widthMm: 250, heightMm: 50, volumetricWeightG: 750 };
+    const err = await new ShiprocketAdapter('api-y@example.com', 'pw', 'https://sr-y.test').book(request({ details: details({ pickupHubId: 'NX-hub', package: big }) })).catch((e) => e);
+    expect(Object.fromEntries(asked!)).toMatchObject({ weight: '0.15', length: '30', breadth: '25', height: '5', courier_company_id: '10' });
+    expect(err).toMatchObject({ statusCode: 422, laneRefusal: true });
+    expect(err.message).toMatch(/0\.75 kg \(by its 30x25x5 cm box; actual weight 0\.15 kg\)/);
+    expect(err.message).toMatch(/choose another courier\.$/); // not cut off by the 300-character limit
+    expect(calls.some((c) => c.path === '/orders/create/adhoc')).toBe(false);
+  });
+
+  it('a parcel too heavy for the chosen product goes whole on the next product of the same company; a closed lane does not', async () => {
+    const parcel = { weightG: 600, lengthMm: 100, widthMm: 100, heightMm: 100, volumetricWeightG: 200 };
+    const only = (ok: string, message: string) => happy({ 'GET /courier/serviceability/': (url) => (url.searchParams.get('courier_company_id') === ok ? json({ data: { available_courier_companies: [{ courier_company_id: Number(ok) }] } }) : json({ message }, 404)) });
+    const book = (n: string) => new ShiprocketAdapter(`api-p${n}@example.com`, 'pw', `https://sr-p${n}.test`).book(request({ details: details({ pickupHubId: 'NX-hub', package: parcel, heavierServiceIds: ['42', '43'] }) })).catch((e) => e);
+    let calls = fakeShiprocket(only('43', 'No Courier serviceable for entered pincodes.'));
+    expect(await book('1')).toMatchObject({ awb: 'SR123456789' });
+    expect(calls.filter((c) => c.path === '/courier/assign/awb').map((c) => (c.body as { courier_id: string }).courier_id)).toEqual(['43']);
+    expect(calls.filter((c) => c.path === '/orders/create/adhoc').map((c) => c.body)).toEqual([expect.objectContaining({ weight: 0.6, sub_total: 899, payment_method: 'COD' })]);
+    calls = fakeShiprocket(only('43', 'Selected courier not available between 700001 and 400001'));
+    expect(await book('2')).toMatchObject({ statusCode: 422, laneRefusal: true });
+    expect(calls.some((c) => c.path === '/orders/create/adhoc')).toBe(false);
+  });
+
+  it('a 200 refusal shows the courier\'s nested reason; a nested balance reason pauses bookings; no reason is never "error 200"', async () => {
+    const refusal = (data: unknown) => happy({ 'POST /courier/assign/awb': () => json({ awb_assign_status: 0, response: { data } }) });
+    const book = (n: string) => new ShiprocketAdapter(`api-z${n}@example.com`, 'pw', `https://sr-z${n}.test`).book(request({ details: details({ pickupHubId: 'NX-hub' }) })).catch((e) => e);
+    fakeShiprocket(refusal({ awb_assign_error: 'Courier is temporarily disabled' }));
+    expect(await book('1')).toMatchObject({ statusCode: 422, message: expect.stringContaining('Courier is temporarily disabled') });
+    fakeShiprocket(refusal({ awb_assign_error: 'Insufficient wallet balance' }));
+    expect(await book('2')).toMatchObject({ statusCode: 503, message: BOOKING_PAUSED });
+    fakeShiprocket(refusal({}));
+    const none = await book('3'); expect(none.statusCode).toBe(422); expect(none.message).toMatch(/gave no reason/); expect(none.message).not.toMatch(/200/);
   });
 
   it('bad customer data is refused before any call', async () => {
@@ -189,11 +227,20 @@ describe('Shiprocket adapter: cancel, balance, services, tracking', () => {
     expect(await new ShiprocketAdapter('api-t@example.com', 'pw', 'https://sr-t.test').balance()).toBeNull();
   });
 
-  it('lists courier services from the serviceability call on several lanes, without duplicates', async () => {
-    fakeShiprocket(happy({ 'GET /courier/serviceability/': () => json({ data: { available_courier_companies: [{ courier_company_id: 10, courier_name: 'Delhivery Surface' }, { courier_company_id: 11, courier_name: 'Xpressbees' }] } }) }));
+  it('lists active domestic couriers from ONE courier-list call (no price-check sweep)', async () => {
+    const calls = fakeShiprocket(happy({ 'GET /courier/courierListWithCounts': () => json({ courier_data: [
+      { id: 43, name: 'Delhivery Surface', status: 0, mode: 0, service_type: 1, is_hyperlocal: 0 },
+      { id: 10, name: 'Delhivery Air', status: 0, mode: 1, service_type: 1, is_hyperlocal: 0 },
+      { id: 10, name: 'Delhivery Air', status: 0, mode: 1, service_type: 1, is_hyperlocal: 0 },
+      { id: 1, name: 'Blue Dart Air', status: 1, mode: 1, service_type: 1, is_hyperlocal: 0 },
+      { id: 14, name: 'Ecom Express Surface', status: 0, mode: 0, service_type: 1, is_hyperlocal: 0 },
+      { id: 381, name: 'SRX Premium', status: 0, mode: 1, service_type: 0, is_hyperlocal: 0 },
+      { id: 8, name: 'Delhivery Reverse Surface', status: 0, mode: 0, service_type: 2, is_hyperlocal: 0 },
+      { id: 900, name: 'Quick Bike', status: 0, mode: 0, service_type: 3, is_hyperlocal: 1 },
+    ] }) }));
     const list = await new ShiprocketAdapter('api-u@example.com', 'pw', 'https://sr-u.test').listServices();
-    expect(list.map((s) => s.id).sort()).toEqual(['10', '11']);
-    expect(list.find((s) => s.id === '10')!.name).toBe('Delhivery Surface');
+    expect(list).toEqual([{ id: '10', name: 'Delhivery Air', type: 'air' }, { id: '43', name: 'Delhivery Surface', type: 'surface' }]);
+    expect(calls.filter((c) => c.path.startsWith('/courier/')).map((c) => c.path)).toEqual(['/courier/courierListWithCounts']);
   });
 
   it('asks for tracking per AWB', async () => {

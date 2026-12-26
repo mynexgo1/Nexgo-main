@@ -3,6 +3,14 @@ import assert from 'node:assert/strict';
 import { STALLED_POLLS, askAgain, assignSentence, nextStep, notQueuedResults } from '../lib/batchSteps.js';
 import { applyAssignmentResults, summarizeBulk } from '../lib/bulkOutcome.js';
 
+test('pending and delayed assignments never claim a confirmed booking', () => {
+  const pending = { assigned: 0, failed: 0, waiting: 1 };
+  assert.match(assignSentence({ ...pending, confirming: true }).text, /confirmation/);
+  assert.match(assignSentence({ ...pending, stalled: true }).text, /delayed/);
+  assert.match(assignSentence(pending).text, /1 saved and waiting/);
+  assert.match(assignSentence({ ...pending, failed: 1, firstError: 'Invalid pincode', stalled: true }).text, /Invalid pincode/);
+});
+
 const b = (x) => ({ finished_at: null, paused: 0, running: 0, queued: 0, stalled: false, ...x });
 test('a finished batch is done, whatever else it says', () => assert.equal(nextStep(b({ finished_at: 'x', stalled: true, paused: 3 }), 99), 'done'));
 test('everything left is paused: stop waiting', () => assert.equal(nextStep(b({ paused: 3, queued: 3 })), 'paused'));

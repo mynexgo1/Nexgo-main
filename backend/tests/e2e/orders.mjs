@@ -38,6 +38,18 @@ T('1. A repeat buyer\'s new order keeps its OWN name and address (not the old on
 T('1. ...and the first order still has its own', c1.full_name === 'Asha Rao' && c1.address_line_1 === '12 Old Street');
 const o3 = (await call('POST', '/v1/orders', body('3'))).j.id;
 T('1. The very same details reuse the same customer record (no duplicates)', (await consignee(o3)).id === c1.id);
+const whAlt = (await call('POST', '/v1/warehouses', { name: 'Alternate', warehouseType: 'secondary', contactName: 'Owner', phone: '9876543210', addressLine1: '7 Side Lane', city: 'Mumbai', state: 'Maharashtra', pincode: '400001' })).j.id;
+let warehouseChange = await call('PATCH', `/v1/orders/${o3}/warehouse`, { warehouseId: whAlt });
+T('1. An unshipped order can switch its pickup warehouse', warehouseChange.s === 200 && warehouseChange.j?.warehouseId === whAlt && (await one('SELECT warehouse_id FROM orders WHERE id=$1', [o3])).warehouse_id === whAlt, `${warehouseChange.s} ${JSON.stringify(warehouseChange.j)}`);
+warehouseChange = await call('PATCH', `/v1/orders/${o3}/warehouse`, { warehouseId: '00000000-0000-4000-8000-000000000001' });
+T('1. A warehouse not owned by the seller cannot be selected', warehouseChange.s === 422 && warehouseChange.j?.code === 'WAREHOUSE_NOT_AVAILABLE', `${warehouseChange.s} ${warehouseChange.j?.code}`);
+const trackOrders = await call('GET', '/v1/shipments/list?tab=ready');
+T('1. Track returns the order warehouse id for the courier chooser', trackOrders.j?.items?.find((x) => x.id === o3)?.warehouse_id === whAlt);
+const rejectedBulkWarehouseChange = await call('PATCH', '/v1/orders/warehouse/bulk', { orderIds: [o1, o3], warehouseId: '00000000-0000-4000-8000-000000000001' });
+T('1. A bulk warehouse change refuses an unavailable warehouse without changing any selected order', rejectedBulkWarehouseChange.s === 422 && (await one('SELECT warehouse_id FROM orders WHERE id=$1', [o1])).warehouse_id === wh && (await one('SELECT warehouse_id FROM orders WHERE id=$1', [o3])).warehouse_id === whAlt);
+const bulkWarehouseChange = await call('PATCH', '/v1/orders/warehouse/bulk', { orderIds: [o1, o2, o3], warehouseId: whAlt });
+const bulkWarehouseRows = await db.query('SELECT warehouse_id FROM orders WHERE id=ANY($1::uuid[])', [[o1, o2, o3]]);
+T('1. Bulk chooser warehouse change saves one active warehouse to every selected unshipped order', bulkWarehouseChange.s === 200 && bulkWarehouseChange.j?.updated === 2 && bulkWarehouseRows.rows.length === 3 && bulkWarehouseRows.rows.every((row) => row.warehouse_id === whAlt), `${bulkWarehouseChange.s} ${JSON.stringify(bulkWarehouseChange.j)}`);
 // 2. bulk: the same, inside one request and against an existing customer
 let r = await call('POST', '/v1/orders/bulk', { orders: [body('4', { phone: '9822200002', addressLine1: 'A Wing 1' }), body('5', { phone: '9822200002', addressLine1: 'B Wing 2', fullName: 'Second Person' }), body('6', NEW), body('7', { phone: '9822200001', addressLine1: 'Third Place 3' })] });
 const b = r.j.results.map((x) => x.id); const cs = []; for (const id of b) cs.push(await consignee(id));
@@ -45,6 +57,10 @@ T('2. Bulk: two buyers behind one phone each keep their own address; a changed a
 // 3. what the courier and the label get
 const key = () => ({ 'Idempotency-Key': `ord-${Date.now()}-${Math.random().toString(36).slice(2, 12)}` });
 for (const id of [o1, o2]) { await call('PATCH', `/v1/orders/${id}/state`, { state: 'ready_to_ship' }); await call('POST', '/v1/shipments/book', { orderId: id, providerCode: svc.pcode, serviceCode: svc.code }, key()); }
+warehouseChange = await call('PATCH', `/v1/orders/${o1}/warehouse`, { warehouseId: whAlt });
+T('3. Pickup warehouse cannot be changed after a shipment is booked', warehouseChange.s === 409, `${warehouseChange.s} ${warehouseChange.j?.error}`);
+const bookedBulkWarehouseChange = await call('PATCH', '/v1/orders/warehouse/bulk', { orderIds: [o1, o3], warehouseId: wh });
+T('3. A bulk warehouse change refuses the whole selection if any order is already booked', bookedBulkWarehouseChange.s === 409 && (await one('SELECT warehouse_id FROM orders WHERE id=$1', [o1])).warehouse_id === whAlt && (await one('SELECT warehouse_id FROM orders WHERE id=$1', [o3])).warehouse_id === whAlt);
 const sh2 = await one('SELECT id, awb FROM shipments WHERE order_id = $1', [o2]); const sh1 = await one('SELECT id, awb FROM shipments WHERE order_id = $1', [o1]);
 r = await call('GET', `/v1/shipments/documents?ids=${sh2?.id}`);
 T('3. The label of the second order carries the second address', JSON.stringify(r.j).includes('99 New Tower') && !JSON.stringify(r.j).includes('12 Old Street'), `${r.s}`);
@@ -153,6 +169,108 @@ await db.query("UPDATE sellers SET state = 'suspended' WHERE id = $1", [sellerId
 r = await call('POST', '/v1/shipments/book', { orderId: qIds[0], providerCode: svc.pcode, serviceCode: svc.code }, key());
 const booked25 = await one('SELECT count(*)::int n FROM shipments WHERE order_id = ANY($1::uuid[])', [qIds]); await db.query("UPDATE sellers SET state = 'active' WHERE id = $1", [sellerId]);
 T('10d. Suspended account: nothing is booked (refused, or no session at all)', [401, 403].includes(r.s) && booked25.n === 0, `${r.s} ${r.j?.code}`);
+
+// 11. Track's Clone order / Edit order buttons: clone = a new unshipped copy with a numbered order number, edit = details change until a courier exists
+const src = await call('POST', '/v1/orders', body('90', { phone: '9822200090' })); const srcId = src.j.id;
+r = await call('POST', `/v1/orders/${srcId}/clone`, {});
+T('11a. Clone makes a new order numbered -C1 with the same customer', r.s === 201 && r.j.orderNumber === `OD${stamp}90-C1` && r.j.id !== srcId, `${r.s} ${JSON.stringify(r.j)}`);
+const r2 = await call('POST', `/v1/orders/${srcId}/clone`, {}); const r3 = await call('POST', `/v1/orders/${r.j.id}/clone`, {});
+T('11b. A second clone is -C2, and cloning a clone does not stack suffixes', r2.j.orderNumber === `OD${stamp}90-C2` && r3.j.orderNumber === `OD${stamp}90-C3`, `${r2.j.orderNumber} ${r3.j.orderNumber}`);
+const copy = await one('SELECT o.state::text s, o.payment_mode::text pm, c.phone, (SELECT count(*)::int FROM shipments WHERE order_id=o.id) sh FROM orders o JOIN customers c ON c.id=o.customer_id WHERE o.id=$1', [r.j.id]);
+T('11c. The copy is unshipped and keeps the customer and payment mode', copy.sh === 0 && copy.phone === '9822200090' && copy.pm === 'prepaid', JSON.stringify(copy));
+r = await call('PATCH', `/v1/orders/${srcId}/details`, { customer: { fullName: 'Asha Edited', phone: '9822200090', addressLine1: '99 New Road', city: 'Mumbai', state: 'Maharashtra', pincode: '400002' }, paymentMode: 'cod', codAmountPaise: 25000, package: { weightG: 450, lengthMm: 120, widthMm: 100, heightMm: 80 } });
+const edited = await one('SELECT o.payment_mode::text pm, o.cod_amount_paise::int cod, o.total_weight_g w, c.full_name n, c.address_line_1 a FROM orders o JOIN customers c ON c.id=o.customer_id WHERE o.id=$1', [srcId]);
+T('11d. Edit changes address, parcel and payment of an order with no courier', r.s === 200 && edited.n === 'Asha Edited' && edited.a === '99 New Road' && edited.pm === 'cod' && edited.cod === 25000 && edited.w === 450, `${r.s} ${JSON.stringify(edited)}`);
+// The box-size fix the chooser asks for: a 30x25x5 cm box bills 750 g, editing it to 10x10x5 cm brings the billed weight back to the real 450 g.
+await call('PATCH', `/v1/orders/${srcId}/details`, { customer: { fullName: 'Asha Edited', phone: '9822200090', addressLine1: '99 New Road', city: 'Mumbai', state: 'Maharashtra', pincode: '400002' }, paymentMode: 'cod', codAmountPaise: 25000, package: { weightG: 150, lengthMm: 300, widthMm: 250, heightMm: 50 } });
+const big = await one('SELECT volumetric_weight_g v FROM orders WHERE id=$1', [srcId]);
+const qBig = (await call('POST', '/v1/shipping/quotes', { orderId: srcId })).j;
+await call('PATCH', `/v1/orders/${srcId}/details`, { customer: { fullName: 'Asha Edited', phone: '9822200090', addressLine1: '99 New Road', city: 'Mumbai', state: 'Maharashtra', pincode: '400002' }, paymentMode: 'cod', codAmountPaise: 25000, package: { weightG: 150, lengthMm: 100, widthMm: 100, heightMm: 50 } });
+const small = await one('SELECT volumetric_weight_g v, package_length_mm l FROM orders WHERE id=$1', [srcId]);
+const qSmall = (await call('POST', '/v1/shipping/quotes', { orderId: srcId })).j;
+T('11f. Editing the box size updates the billed weight and the quote by order id', big.v === 750 && qBig.chargeableWeightG === 750 && small.v === 100 && small.l === 100 && qSmall.chargeableWeightG === 150, JSON.stringify([big, small, qBig.chargeableWeightG, qSmall.chargeableWeightG]));
+const other = await one('SELECT c.full_name n FROM orders o JOIN customers c ON c.id=o.customer_id WHERE o.id=$1', [r2.j.id]);
+T('11e. Editing one order does not change its clone', other.n === 'Asha Rao', other.n);
+
+// 12. Bulk "Request reattempt" on a mixed selection (as on the NDR board): new cases, one already answered, one at its second attempt
+const ndrShips = [];
+for (const n of ['31', '32', '33', '34']) { const id = (await call('POST', '/v1/orders', body(n, { phone: `98222000${n}` }))).j.id; await call('PATCH', `/v1/orders/${id}/state`, { state: 'ready_to_ship' }); await call('POST', '/v1/shipments/book', { orderId: id, providerCode: svc.pcode, serviceCode: svc.code }, key()); const s = await one('SELECT id, awb FROM shipments WHERE order_id = $1', [id]); await hook(s.awb, 'PICKED_UP', t(90)); await hook(s.awb, 'NDR', t(50), 'Customer not available'); ndrShips.push(s); }
+await call('POST', `/v1/ndr/cases/${(await caseOf(ndrShips[0].id)).id}/resolve`, { resolutionAction: 'reattempt' });
+await call('POST', `/v1/ndr/cases/${(await caseOf(ndrShips[1].id)).id}/resolve`, { resolutionAction: 'reattempt' }); await hook(ndrShips[1].awb, 'NDR', t(10), 'Customer refused');
+const mixedIds = (await db.query('SELECT id FROM ndr_cases WHERE shipment_id = ANY($1::uuid[])', [ndrShips.map((s) => s.id)])).rows.map((x) => x.id);
+r = await call('POST', '/v1/ndr/cases/bulk-resolve', { caseIds: mixedIds, resolutionAction: 'reattempt' });
+T('12. Bulk reattempt on a mixed selection answers 200 with a per-case result (no internal error)', r.s === 200 && r.j?.summary?.total === mixedIds.length && r.j.summary.succeeded >= 3, `${r.s} ${JSON.stringify(r.j)}`);
+
+// 13. A courier switched on for the seller but not priced on the current rate card is not offered (the admin removed it from the card)
+const svc2 = await one("SELECT cs.id, cs.code FROM courier_services cs JOIN courier_providers cp ON cp.id = cs.provider_id WHERE cp.aggregator = 'lorrigo' AND cs.is_active AND cs.id <> $1 ORDER BY cs.code LIMIT 1", [svc.id]);
+await db.query(`INSERT INTO seller_courier_access (seller_id, service_id, account_mode, state, cod_enabled, auto_assign_eligible) VALUES ($1,$2,'platform','enabled',true,true) ON CONFLICT (seller_id, service_id) DO UPDATE SET state='enabled'`, [sellerId, svc2.id]);
+const q13 = await call('POST', '/v1/shipping/quotes', { destinationPincode: '400002', pickupPincode: '400001', weightG: 300 });
+const opts13 = await call('GET', '/v1/shipping/courier-options');
+const listed = JSON.stringify([q13.j, opts13.j]);
+T('13. An unpriced courier is neither quoted, listed as unavailable, nor in the courier dropdowns; the priced one still is', q13.s === 200 && !listed.includes(`"${svc2.code}"`) && opts13.j.items.some((x) => x.service_code === svc.code), listed.slice(0, 400));
+
+// 14. Migration 0096 puts orders the old code split back together, and never when something of them can still ship
+{ const split = async (n, { booked = 0, cancelled = 0, clone = false, at = 'now()' } = {}) => {
+    const mk = async (suffix, more) => (await call('POST', '/v1/orders', body(`${n}${suffix}`, { phone: `98444000${n}` }, more))).j.id;
+    const src = await mk('', { paymentMode: 'cod', codAmountPaise: 35000 }); const num = `OD${stamp}${n}`; const parts = [];
+    for (const i of [1, 2]) { const id = await mk(`-S${i}`, {}); parts.push(id);
+      if (i <= booked + cancelled) { await call('PATCH', `/v1/orders/${id}/state`, { state: 'ready_to_ship' }); await call('POST', '/v1/shipments/book', { orderId: id, providerCode: svc.pcode, serviceCode: svc.code }, key()); }
+      if (i <= cancelled) await call('POST', `/v1/shipments/${(await one('SELECT id FROM shipments WHERE order_id = $1', [id])).id}/cancel`, {});
+      await db.query(`UPDATE orders SET notes = 'Part ${i} of 2 of order ${num}' WHERE id = $1`, [id]); }
+    await db.query(`UPDATE orders SET state = 'cancelled', cancelled_at = now(), notes = 'Gift wrap | Split into ${num}-S1, ${num}-S2' WHERE id = $1`, [src]);
+    await db.query(`INSERT INTO audit_events (seller_id, action, target_type, target_id, request_id, metadata, created_at) VALUES ($1, 'order.split', 'order', $2, 'test', $3, ${at})`, [sellerId, src, JSON.stringify({ parts: [`${num}-S1`, `${num}-S2`] })]);
+    if (clone) await call('POST', `/v1/orders/${src}/clone`, {});
+    return { src, parts };
+  };
+  const all = { unbooked: await split('41'), cancelled: await split('42', { cancelled: 2 }), live: await split('43', { cancelled: 1, booked: 1 }), cloned: await split('44', { clone: true }), old: await split('45', { at: "timestamptz '2026-12-10'" }) };
+  const look = async () => Object.fromEntries(await Promise.all(Object.entries(all).map(async ([k, v]) => [k, { src: await one('SELECT state::text st, cod_amount_paise::int cod, notes, cancelled_at FROM orders WHERE id = $1', [v.src]), parts: (await db.query('SELECT state::text st FROM orders WHERE id = ANY($1::uuid[]) ORDER BY order_number', [v.parts])).rows.map((x) => x.st).join() }])));
+  const before = await look(); const sql = (await import('node:fs')).readFileSync(new URL('../../src/db/migrations/0096_restore_split_orders.sql', import.meta.url), 'utf8');
+  await db.query(sql); const after = await look(); await db.query(sql); const again = await look();
+  for (const k of ['unbooked', 'cancelled']) T(`14. Split order with ${k} parts: the original is back in Ready to ship with its full COD and note, and no part is left`, after[k].src.st === 'ready_to_ship' && after[k].src.cod === 35000 && after[k].src.notes === 'Gift wrap' && !after[k].src.cancelled_at && after[k].parts === 'cancelled,cancelled', JSON.stringify(after[k]));
+  for (const k of ['live', 'cloned', 'old']) T(`14. Split order (${k}) is left exactly as it was`, JSON.stringify(after[k]) === JSON.stringify(before[k]), JSON.stringify([before[k], after[k]]));
+  T('14. ...the live one really had a live parcel', before.live.parts === 'cancelled,booked', before.live.parts);
+  T('14. Running the repair twice changes nothing more', JSON.stringify(again) === JSON.stringify(after));
+  r = await call('POST', '/v1/shipments/book', { orderId: all.cancelled.src, providerCode: svc.pcode, serviceCode: svc.code }, key());
+  T('14. A restored order books as one parcel', r.s === 201 && !!r.j.shipment?.awb, `${r.s} ${JSON.stringify(r.j)}`); }
+
+// Replay an older uploader sending fractional grams, independent of browser normalization.
+{
+  const long = '12 Market Road ' + 'Garden Colony '.repeat(15) + 'Gate A';
+  const batch = Array.from({ length: 140 }, (_, i) => {
+    const o = body('DEC' + i, i === 139 ? { addressLine1: long, addressLine2: 'Unit 72' } : {});
+    o.channel = 'bulk_upload';
+    o.package.weightG = i === 139 ? 300 : i % 2 ? 1.005 * 1000 : 333.75;
+    return o;
+  });
+  const send = async () => {
+    const results = [];
+    for (let i = 0; i < batch.length; i += 50) {
+      const res = await call('POST', '/v1/orders/bulk', { orders: batch.slice(i, i + 50) });
+      results.push(...(res.j.results || []));
+    }
+    return results;
+  };
+  const saved = await send();
+  T('15. All 140 rows save in batches', saved.length === 140 && saved.every(x => x.ok && !x.existing), JSON.stringify(saved.find(x => !x.ok)));
+  const rows = (await db.query('SELECT id, total_weight_g FROM orders WHERE seller_id=$1 AND id=ANY($2::uuid[])', [sellerId, saved.map(x => x.id)])).rows;
+  const weights = new Map(rows.map(x => [x.id, x.total_weight_g]));
+  T('15. Stored weights are whole grams with no duplicate rows', rows.length === 140 && saved.every((x, i) => weights.get(x.id) === Math.round(batch[i].package.weightG)));
+  const address = await consignee(saved[139]?.id);
+  T('15. No address text lost', address && address.address_line_1 + ' ' + address.address_line_2 === long + ' Unit 72');
+  const replay = await send();
+  T('15. Re-upload returns identical IDs', replay.length === 140 && replay.every((x, i) => x.existing && x.id === saved[i].id));
+  const test = body('FRACTION');
+  delete test.package.weightG;
+  test.items[0].quantity = 3; test.items[0].weightG = 166.6;
+  const mixed = (await call('POST', '/v1/orders/bulk', { orders: [
+    test, body('LONG', { addressLine1: 'word '.repeat(90) }),
+    body('HEAVY', {}, { package: { ...test.package, weightG: 500000.1 } }),
+    body('QTY', {}, { items: [{ ...test.items[0], quantity: 1.2 }] }),
+  ] })).j;
+  T('15. Bad rows isolated, limits visible, unit weights totaled before rounding', mixed.created === 1 && mixed.failed === 3 && mixed.results[1].error.includes('200') && (await one('SELECT total_weight_g FROM orders WHERE id=$1', [mixed.results[0].id]))?.total_weight_g === 500);
+  const assigned = await call('POST', '/v1/shipments/auto-assign', { orderIds: [saved[0]?.id, saved[139]?.id], providerCode: svc.pcode, serviceCode: svc.code });
+  T('15. Both decimal and long address orders get AWBs from the simulated courier', assigned.j.results?.length === 2 && assigned.j.results.every(x => x.ok && x.awb), JSON.stringify(assigned.j));
+}
 
 console.log(out.join('\n')); console.log(`\n${out.filter((x) => x.startsWith('PASS')).length}/${out.length} passed`);
 await db.end(); fake.close(); process.exit(0);

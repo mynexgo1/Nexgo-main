@@ -1,4 +1,5 @@
 'use client';
+import FitTable from './FitTable';
 
 import { useEffect, useMemo, useState } from 'react';
 import { apiFetch, ApiError } from '@/lib/api';
@@ -75,10 +76,10 @@ export default function LiveBillingDocs({ kind, mobile, embedded = false }) {
                 <span style={{ display: 'flex', gap: 8 }}>{[['xlsx', 'Export Excel'], ['csv', 'Export CSV']].map(([fmt, text]) => <button key={fmt} onClick={() => exportFile(fmt)} style={{ height: 32, padding: '0 11px', borderRadius: 8, border: `1px solid ${T.INPUT_BORDER}`, background: T.SURFACE, color: T.TEXT, fontWeight: 720, fontSize: 12, cursor: 'pointer' }}>{text}</button>)}</span>
               </div>
               <div style={{ overflowX: 'auto' }}>
-                <table style={{ width: '100%', minWidth: 680, borderCollapse: 'collapse' }}>
+                <FitTable style={{ width: '100%', minWidth: 680, borderCollapse: 'collapse' }}>
                   <thead><tr>{cfg.columns.map((h) => <th key={h} style={{ padding: '10px 14px', textAlign: 'left', fontSize: 10.5, letterSpacing: '.07em', color: T.TEXT_MUTED, background: T.TABLE_HEAD_BG, textTransform: 'uppercase' }}>{h}</th>)}</tr></thead>
                   <tbody>{pageItems.map((r) => <tr key={r.id}>{cfg.cells(r).map((cell, i) => <td key={i} style={{ padding: '12px 14px', borderTop: `1px solid ${T.DIVIDER}`, color: T.TEXT_LABEL, fontSize: 13 }}>{cell}</td>)}</tr>)}</tbody>
-                </table>
+                </FitTable>
               </div>
               <Pagination {...pager} noun={cfg.noun} />
             </section>

@@ -5,6 +5,7 @@
 .env.*
 !.env.example
 **/dist
-backend
+backend/**
+!backend/src/shared/orderValues.ts
 docs
 tests

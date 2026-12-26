@@ -5,7 +5,7 @@ import { db, withTransaction } from '../db/client.js';
 import { audit } from '../lib/audit.js';
 import { requireAccountAdmin, requirePlatformAdmin } from '../lib/adminAuth.js';
 import { notify } from '../lib/notify.js';
-import { debitOnce, syncWeightDisputes } from '../lib/weightDisputeSync.js';
+import { applyCourierDispute, debitOnce, syncWeightDisputes } from '../lib/weightDisputeSync.js';
 
 // Admin side of weight management: the platform sees every seller's discrepancy and records the courier's decision.
 //   won  -> the courier withdrew the extra charge; nothing is debited (the seller was never charged).
@@ -53,6 +53,27 @@ export async function adminDisputeRoutes(app: FastifyInstance) {
   // Pull the couriers' weight disputes now (the worker also does it every WEIGHT_DISPUTE_SYNC_MINUTES).
   app.post('/v1/admin/weight-disputes/sync', { preHandler: [requirePlatformAdmin, requireAccountAdmin] }, async (request) => {
     const r = await syncWeightDisputes({ error: (o, m) => request.log.error(o, m), info: (m) => request.log.info(m) });
+    return { ...r, unmatched: r.unmatched.length, unmatchedAwbs: r.unmatched.slice(0, 50), courierOnlyCount: r.courierOnly.count, courierOnlyPaise: r.courierOnly.paise };
+  });
+
+  // The courier's weight report, uploaded by the admin (for couriers without a disputes API, e.g. Shadowfax and Shiprocket): one row per AWB with the
+  // weight the courier charged. Each row goes through the same rules as a synced dispute (seller's rate card, notification, one row per shipment).
+  app.post('/v1/admin/weight-disputes/import', { preHandler: [requirePlatformAdmin, requireAccountAdmin] }, async (request) => {
+    const input = z.object({ rows: z.array(z.object({
+      awb: z.string().trim().min(4).max(64), chargedWeightG: z.number().int().min(1).max(1_000_000), courierExtraPaise: z.number().int().min(0).max(100_000_000).default(0), note: z.string().trim().max(300).optional(),
+    })).min(1).max(2000) }).parse(request.body);
+    const r = { created: 0, unchanged: 0, skipped: 0, unmatched: [] as string[], failed: 0 };
+    for (const row of input.rows) {
+      const aggregator = (await db.query<{ aggregator: string | null }>('SELECT cp.aggregator FROM shipments s JOIN courier_providers cp ON cp.id = s.provider_id WHERE s.awb = $1 LIMIT 1', [row.awb])).rows[0]?.aggregator;
+      if (!aggregator) { r.unmatched.push(row.awb); continue; }
+      try {
+        const o = await applyCourierDispute(aggregator, { externalId: `upload:${row.awb}`, awb: row.awb, state: 'pending', courierStatus: 'Courier weight report', declaredWeightG: 0, chargedWeightG: row.chargedWeightG,
+          courierExtraForwardPaise: row.courierExtraPaise, courierExtraRtoPaise: 0, raisedAt: null, deadlineAt: null, courierNote: row.note ?? null });
+        if (o.kind === 'unmatched') r.unmatched.push(row.awb); else if (o.kind === 'created') r.created += 1; else if (o.kind === 'skipped') r.skipped += 1; else r.unchanged += 1;
+        if (o.note) { const { sellerId, ...note } = o.note; await notify(sellerId, note); }
+      } catch (e) { r.failed += 1; request.log.error(e, `Weight report row for AWB ${row.awb} could not be applied`); }
+    }
+    await withTransaction((c) => audit(c, { actorUserId: request.adminPrincipal!.userId, action: 'admin.weight_report_imported', targetType: 'weight_dispute', targetId: 'import', requestId: request.id, metadata: { rows: input.rows.length, created: r.created } })).catch(() => {});
     return { ...r, unmatched: r.unmatched.length, unmatchedAwbs: r.unmatched.slice(0, 50) };
   });
 

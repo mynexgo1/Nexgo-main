@@ -1,6 +1,7 @@
+import { ADDRESS_ERROR, MAX_WEIGHT_G, WEIGHT_ERROR, addressLines, grams, itemTotalG } from '../shared/orderValues.js';
 import { pageOf, pageWithTotal } from '../lib/paging.js';
 import { consigneeKey, customerIdFor, customerIdsFor } from '../lib/customers.js';
-import { assertNoOpenBooking } from '../lib/bookingAttempts.js';
+import { assertNoOpenBooking, OPEN_SQL } from '../lib/bookingAttempts.js';
 import { queueCodConfirmation } from '../lib/codConfirmation.js';
 import { normalizeState, sameState } from '../lib/indiaStates.js';
 import { maskCustomerRows } from '../lib/permissions.js';
@@ -36,16 +37,27 @@ const warehouseChecks = (v: { opensAt?: string; closesAt?: string; latitude?: nu
 };
 const warehouseInput = warehouseBase.superRefine(warehouseChecks);
 const warehousePatch = warehouseBase.partial().superRefine(warehouseChecks);
-const productInput = z.object({ sku: z.string().trim().min(1).max(80), name: z.string().trim().min(2).max(200), description: z.string().trim().max(2000).optional(), hsnCode: z.string().trim().max(20).optional(), unitPricePaise: z.number().int().min(0).default(0), weightG: z.number().int().positive().optional(), lengthMm: z.number().int().positive().optional(), widthMm: z.number().int().positive().optional(), heightMm: z.number().int().positive().optional() });
-const consignee = address.extend({ phone: mobile, companyName: z.string().trim().max(120).optional(), alternatePhone: mobile.optional(), landmark: z.string().trim().max(200).optional() });
+const parcelWeight = z.number().positive(WEIGHT_ERROR).max(MAX_WEIGHT_G, WEIGHT_ERROR).transform((v) => grams(v));
+const productInput = z.object({ sku: z.string().trim().min(1).max(80), name: z.string().trim().min(2).max(200), description: z.string().trim().max(2000).optional(), hsnCode: z.string().trim().max(20).optional(), unitPricePaise: z.number().int().min(0).default(0), weightG: parcelWeight.optional(), lengthMm: z.number().int().positive().optional(), widthMm: z.number().int().positive().optional(), heightMm: z.number().int().positive().optional() });
+const consignee = address.extend({
+  phone: mobile, companyName: z.string().trim().max(120).optional(), alternatePhone: mobile.optional(), landmark: z.string().trim().max(200).optional(),
+  addressLine1: z.string().trim().min(3), addressLine2: z.string().trim().optional(),
+}).transform((customer, ctx) => {
+  const lines = addressLines(customer.addressLine1, customer.addressLine2);
+  if (!lines) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['addressLine1'], message: ADDRESS_ERROR });
+    return z.NEVER;
+  }
+  return { ...customer, ...lines };
+});
 const paise = z.number().int().min(0).max(1_000_000_000);
 const orderInput = z.object({
   warehouseId: uuid, orderNumber: z.string().trim().min(1).max(100), externalReference: z.string().trim().min(1).max(150).optional(),
   orderFlow: z.enum(['forward','reverse','dropship','ship_now']).default('forward'), channel: z.enum(['single', 'bulk_upload', 'shopify', 'amazon', 'woocommerce', 'opencart', 'magento']).default('single'), paymentMode: z.enum(['prepaid', 'cod']).default('prepaid'),
   codAmountPaise: paise.default(0), notes: z.string().trim().max(2000).optional(), customer: consignee,
-  items: z.array(z.object({ productId: uuid.optional(), sku: z.string().trim().min(1).max(80), name: z.string().trim().min(2).max(200), hsnCode: z.string().trim().regex(/^\d{4,8}$/).optional(), quantity: z.number().int().min(1).max(10_000), unitPricePaise: paise, weightG: z.number().int().min(0).default(0) })).min(1, 'Add at least one product').max(5, 'An order can contain at most 5 products'),
+  items: z.array(z.object({ productId: uuid.optional(), sku: z.string().trim().min(1).max(80), name: z.string().trim().min(2).max(200), hsnCode: z.string().trim().regex(/^\d{4,8}$/).optional(), quantity: z.number().int().min(1).max(10_000), unitPricePaise: paise, weightG: z.number().min(0).max(MAX_WEIGHT_G).default(0) })).min(1, 'Add at least one product').max(5, 'An order can contain at most 5 products'),
   // Physical parcel. weightG overrides the item-weight sum (it includes packaging); dimensions drive volumetric weight.
-  package: z.object({ weightG: z.number().int().min(1).max(500_000).optional(), lengthMm: z.number().int().min(10).max(5_000).optional(), widthMm: z.number().int().min(10).max(5_000).optional(), heightMm: z.number().int().min(10).max(5_000).optional() }).default({}),
+  package: z.object({ weightG: parcelWeight.optional(), lengthMm: z.number().int().min(10).max(5_000).optional(), widthMm: z.number().int().min(10).max(5_000).optional(), heightMm: z.number().int().min(10).max(5_000).optional() }).default({}),
   charges: z.object({ shippingPaise: paise.default(0), giftWrapPaise: paise.default(0), transactionPaise: paise.default(0), otherPaise: paise.default(0), discountPaise: paise.default(0), taxRateBps: z.number().int().min(0).max(10_000).default(0) }).default({}),
 }).superRefine((value, ctx) => {
   if (value.paymentMode === 'cod' && value.codAmountPaise <= 0) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'COD orders require a positive COD amount', path: ['codAmountPaise'] });
@@ -55,6 +67,17 @@ const orderInput = z.object({
   const manual = value.channel === 'single' || value.channel === 'bulk_upload';
   if (manual && dims !== 3) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Length, breadth and height are required', path: ['package'] });
   else if (dims !== 0 && dims !== 3) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Provide length, width and height together', path: ['package'] });
+}).transform((value, ctx) => {
+  // Old clients may send fractional grams even when the spreadsheet used whole kg.
+  const weightG = value.package.weightG ?? itemTotalG(value.items);
+  if (!Number.isFinite(weightG) || (!weightG && ['single', 'bulk_upload'].includes(value.channel))) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['package', 'weightG'], message: WEIGHT_ERROR });
+    return z.NEVER;
+  }
+  return {
+    ...value, package: { ...value.package, weightG },
+    items: value.items.map((item) => ({ ...item, weightG: grams(item.weightG) })),
+  };
 });
 
 // Server-side money for an order: clients send line inputs, never totals.
@@ -65,10 +88,9 @@ function orderTotals(input: z.infer<typeof orderInput>) {
   if (c.discountPaise > gross) throw Object.assign(new Error('Discount cannot exceed the order value'), { statusCode: 422 });
   const total = gross - c.discountPaise;
   if (input.paymentMode === 'cod' && input.codAmountPaise > total) throw Object.assign(new Error('COD amount cannot exceed the order total'), { statusCode: 422 });
-  const itemWeight = input.items.reduce((sum, item) => sum + item.quantity * item.weightG, 0);
   const { lengthMm, widthMm, heightMm } = input.package;
   const volumetric = lengthMm && widthMm && heightMm ? volumetricWeightG(lengthMm, widthMm, heightMm) : 0;
-  return { subtotal, tax, total, deadWeight: input.package.weightG ?? itemWeight, volumetric };
+  return { subtotal, tax, total, deadWeight: input.package.weightG, volumetric };
 }
 // The states a SELLER may set by hand. The others (booked, returned) are set by the system as a courier acts.
 const SELLER_SETTABLE = new Set(['draft', 'new', 'ready_to_ship', 'cancelled']);
@@ -76,9 +98,125 @@ const transitions: Record<string, readonly string[]> = { draft: ['new', 'cancell
 
 function getPrincipal(request: FastifyRequest) { if (!request.principal) throw Object.assign(new Error('Authentication required'), { statusCode: 401 }); return request.principal; }
 
+// Is the order being sent the one that already has this number? Same reference, buyer's phone, payment mode and amount. Anything else under the same number is a
+// conflict the seller must see: it used to be discarded silently as "already in NEXGO" (ORD-002).
+type Existing = { id: string; order_number: string; external_reference: string | null; payment_mode: string; total_paise: string; phone: string };
+const sameOrder = (i: z.infer<typeof orderInput>, e: Existing) => e.order_number === i.orderNumber && (i.externalReference ?? i.orderNumber) === (e.external_reference ?? e.order_number)
+  && e.phone.replace(/\D/g, '').slice(-10) === i.customer.phone.replace(/\D/g, '').slice(-10) && e.payment_mode === i.paymentMode && Number(e.total_paise) === orderTotals(i).total;
+// Set-based creation of many orders in ONE transaction: about a dozen statements for 50 orders instead of ~10 round trips per order (hosted Postgres
+// is ~150 ms away, so one order at a time made big sheets trickle in). Returns one entry per input, in order. Anything unusual (a rejected row, a
+// duplicate inside the batch, an order-number clash that is not a plain repeat) throws, and the caller falls back to the one-by-one path, which
+// reports each order's own error: the fast path can never change what a seller gets, only how quickly.
+const FALLBACK = Object.assign(new Error('batch fallback'), { fallback: true });
+export const createOrdersBatch = (p: ReturnType<typeof getPrincipal>, requestId: string, inputs: z.infer<typeof orderInput>[]) => withSellerTransaction(p.sellerId, async (client) => {
+  const numbers = inputs.map((i) => i.orderNumber); const refs = inputs.map((i) => i.externalReference ?? i.orderNumber);
+  if (new Set(numbers).size !== numbers.length || new Set(refs).size !== refs.length) throw FALLBACK;
+  const whIds = [...new Set(inputs.map((i) => i.warehouseId))];
+  const wh = await client.query('SELECT id FROM warehouses WHERE seller_id=$1 AND is_active AND id = ANY($2::uuid[])', [p.sellerId, whIds]);
+  if (wh.rowCount !== whIds.length) throw FALLBACK;
+  const clash = await client.query<Existing & { state: string }>('SELECT o.id, o.order_number, o.external_reference, o.state, o.payment_mode::text AS payment_mode, o.total_paise::text AS total_paise, c.phone FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.seller_id=$1 AND (o.order_number = ANY($2::text[]) OR o.external_reference = ANY($3::text[]))', [p.sellerId, numbers, refs]);
+  const existingByNumber = new Map<string, string>(); const cancelled: string[] = [];
+  for (const r of clash.rows) {
+    if (r.state === 'cancelled') cancelled.push(r.id);
+    else if (numbers.includes(r.order_number) && sameOrder(inputs[numbers.indexOf(r.order_number)], r)) existingByNumber.set(r.order_number, r.id);
+    else throw FALLBACK;
+  }
+  if (cancelled.length) await client.query(`UPDATE orders SET order_number = order_number || '-CXL-' || left(id::text, 6), external_reference = CASE WHEN external_reference IS NULL THEN NULL ELSE external_reference || '-CXL-' || left(id::text, 6) END, updated_at = now() WHERE id = ANY($1::uuid[])`, [cancelled]);
+  const fresh = inputs.filter((i) => !existingByNumber.has(i.orderNumber));
+  // A pincode that belongs to another state than the one typed is rejected per order: replay one by one so only that order fails.
+  const knownPins = await client.query<{ pincode: string; state: string }>('SELECT pincode, state FROM pincodes WHERE pincode = ANY($1::text[])', [[...new Set(fresh.map((i) => i.customer.pincode))]]);
+  const stateOf = new Map(knownPins.rows.map((r) => [r.pincode, r.state.toLowerCase()]));
+  if (fresh.some((i) => { const known = stateOf.get(i.customer.pincode); return !!known && !sameState(known, i.customer.state); })) throw FALLBACK;
+  const out = new Map<string, { id: string; existing: boolean }>();
+  for (const [n, id] of existingByNumber) out.set(n, { id, existing: true });
+  if (fresh.length) {
+    const customerIds = await customerIdsFor(client, p.sellerId, fresh.map((i) => i.customer));
+    const rows = fresh.map((i) => {
+      const t = orderTotals(i); const ch = i.charges; const pk = i.package;
+      return { warehouse_id: i.warehouseId, customer_id: customerIds.get(consigneeKey(i.customer)), order_number: i.orderNumber, external_reference: i.externalReference ?? i.orderNumber, order_flow: i.orderFlow, payment_mode: i.paymentMode, cod_amount_paise: i.codAmountPaise, subtotal_paise: t.subtotal, total_weight_g: t.deadWeight, notes: i.notes ?? null, channel: i.channel, pl: pk.lengthMm ?? null, pw: pk.widthMm ?? null, ph: pk.heightMm ?? null, vol: t.volumetric, ship: ch.shippingPaise, gift: ch.giftWrapPaise, txn: ch.transactionPaise, other: ch.otherPaise, disc: ch.discountPaise, tax_bps: ch.taxRateBps, tax: t.tax, total: t.total };
+    });
+    const created = await client.query<{ id: string; order_number: string }>(`INSERT INTO orders (seller_id,warehouse_id,customer_id,order_number,external_reference,order_flow,payment_mode,cod_amount_paise,subtotal_paise,total_weight_g,notes,state,channel,package_length_mm,package_width_mm,package_height_mm,volumetric_weight_g,shipping_charges_paise,gift_wrap_paise,transaction_charges_paise,other_charges_paise,discount_paise,tax_rate_bps,tax_paise,total_paise)
+      SELECT $1, x.warehouse_id, x.customer_id, x.order_number, x.external_reference, x.order_flow, x.payment_mode::payment_mode, x.cod_amount_paise, x.subtotal_paise, x.total_weight_g, x.notes, 'new'::order_state, x.channel, x.pl, x.pw, x.ph, x.vol, x.ship, x.gift, x.txn, x.other, x.disc, x.tax_bps, x.tax, x.total
+      FROM jsonb_to_recordset($2::jsonb) AS x(warehouse_id uuid, customer_id uuid, order_number text, external_reference text, order_flow text, payment_mode text, cod_amount_paise int, subtotal_paise int, total_weight_g int, notes text, channel text, pl int, pw int, ph int, vol int, ship int, gift int, txn int, other int, disc int, tax_bps int, tax int, total int) RETURNING id, order_number`, [p.sellerId, JSON.stringify(rows)]);
+    if (created.rowCount !== fresh.length) throw FALLBACK;
+    const idOf = new Map(created.rows.map((r) => [r.order_number, r.id]));
+    const items = fresh.flatMap((i) => i.items.map((it) => ({ order_id: idOf.get(i.orderNumber), product_id: it.productId ?? null, sku: it.sku, name: it.name, quantity: it.quantity, unit_price_paise: it.unitPricePaise, weight_g: it.weightG, hsn_code: it.hsnCode ?? null })));
+    await client.query(`INSERT INTO order_items (order_id,product_id,sku,name,quantity,unit_price_paise,weight_g,hsn_code)
+      SELECT x.order_id, x.product_id, x.sku, x.name, x.quantity, x.unit_price_paise, x.weight_g, x.hsn_code FROM jsonb_to_recordset($1::jsonb) AS x(order_id uuid, product_id uuid, sku text, name text, quantity int, unit_price_paise int, weight_g int, hsn_code text)`, [JSON.stringify(items)]);
+    if (fresh.some((i) => i.paymentMode === 'cod')) for (const i of fresh) await queueCodConfirmation(client, { sellerId: p.sellerId, orderId: idOf.get(i.orderNumber)!, paymentMode: i.paymentMode, channel: i.channel, customerName: i.customer.fullName, orderNumber: i.orderNumber });
+    await client.query(`INSERT INTO audit_events (seller_id, actor_user_id, action, target_type, target_id, request_id, metadata)
+      SELECT $1, $2, 'order.created', 'order', x.id, $3, jsonb_build_object('orderNumber', x.order_number, 'itemCount', x.item_count) FROM jsonb_to_recordset($4::jsonb) AS x(id text, order_number text, item_count int)`,
+      [p.sellerId, p.userId, requestId, JSON.stringify(fresh.map((i) => ({ id: idOf.get(i.orderNumber), order_number: i.orderNumber, item_count: i.items.length })))]);
+    for (const i of fresh) out.set(i.orderNumber, { id: idOf.get(i.orderNumber)!, existing: false });
+  }
+  return inputs.map((i) => out.get(i.orderNumber)!);
+});
+
 export async function operationsRoutes(app: FastifyInstance) {
   app.get('/v1/warehouses', { preHandler: requireSeller }, async (request) => {
     const p = getPrincipal(request); return withSellerTransaction(p.sellerId, async (client) => ({ items: (await client.query('SELECT * FROM warehouses WHERE seller_id = $1 ORDER BY is_active DESC, is_default DESC, name', [p.sellerId])).rows }));
+  });
+  app.patch('/v1/orders/:orderId/warehouse', { preHandler: requireSeller }, async (request) => {
+    const p = getPrincipal(request); const orderId = uuid.parse((request.params as { orderId: string }).orderId);
+    const { warehouseId } = z.object({ warehouseId: uuid }).parse(request.body);
+    return withSellerTransaction(p.sellerId, async (client) => {
+      const order = (await client.query<{ state: string; warehouse_id: string; shipment_count: number }>(
+        `SELECT o.state::text, o.warehouse_id, (SELECT count(*)::int FROM shipments s WHERE s.order_id=o.id) AS shipment_count
+         FROM orders o WHERE o.id=$1 AND o.seller_id=$2 FOR UPDATE`, [orderId, p.sellerId])).rows[0];
+      if (!order) throw Object.assign(new Error('Order not found'), { statusCode: 404 });
+      if (order.shipment_count > 0 || !['new', 'ready_to_ship'].includes(order.state)) {
+        throw Object.assign(new Error('Only orders without a courier can change pickup warehouse'), { statusCode: 409 });
+      }
+      await assertNoOpenBooking(client, orderId);
+      const assignment = await client.query(
+        "SELECT 1 FROM assign_batch_items WHERE seller_id=$1 AND order_id=$2 AND state IN ('queued','running') LIMIT 1", [p.sellerId, orderId]);
+      if (assignment.rows[0]) throw Object.assign(new Error('A courier assignment is already in progress. Check Track for the result.'), { statusCode: 409, code: 'ASSIGNMENT_IN_PROGRESS' });
+      const warehouse = (await client.query<{ id: string }>(
+        'SELECT id FROM warehouses WHERE id=$1 AND seller_id=$2 AND is_active', [warehouseId, p.sellerId])).rows[0];
+      if (!warehouse) throw Object.assign(new Error('Choose an active pickup warehouse from your account'), { statusCode: 422, code: 'WAREHOUSE_NOT_AVAILABLE' });
+      await client.query('UPDATE orders SET warehouse_id=$3, updated_at=now() WHERE id=$1 AND seller_id=$2', [orderId, p.sellerId, warehouseId]);
+      await audit(client, { sellerId: p.sellerId, actorUserId: p.userId, action: 'order.pickup_warehouse_changed', targetType: 'order', targetId: orderId, requestId: request.id, metadata: { fromWarehouseId: order.warehouse_id, warehouseId } });
+      return { warehouseId };
+    });
+  });
+  app.patch('/v1/orders/warehouse/bulk', { preHandler: requireSeller }, async (request) => {
+    const p = getPrincipal(request);
+    const { orderIds: requestedIds, warehouseId } = z.object({
+      orderIds: z.array(uuid).min(1).max(5000),
+      warehouseId: uuid,
+    }).parse(request.body);
+    const orderIds = [...new Set(requestedIds)];
+    return withSellerTransaction(p.sellerId, async (client) => {
+      const warehouse = (await client.query<{ id: string }>(
+        'SELECT id FROM warehouses WHERE id=$1 AND seller_id=$2 AND is_active', [warehouseId, p.sellerId])).rows[0];
+      if (!warehouse) throw Object.assign(new Error('Choose an active pickup warehouse from your account'), { statusCode: 422, code: 'WAREHOUSE_NOT_AVAILABLE' });
+      const orders = await client.query<{ id: string; state: string; warehouse_id: string; has_shipment: boolean }>(
+        `SELECT o.id, o.state::text, o.warehouse_id,
+                EXISTS (SELECT 1 FROM shipments s WHERE s.order_id=o.id) AS has_shipment
+         FROM orders o WHERE o.seller_id=$1 AND o.id=ANY($2::uuid[]) ORDER BY o.id FOR UPDATE OF o`, [p.sellerId, orderIds]);
+      if (orders.rows.length !== orderIds.length) throw Object.assign(new Error('One or more selected orders were not found'), { statusCode: 404 });
+      if (orders.rows.some((order) => order.has_shipment || !['new', 'ready_to_ship'].includes(order.state))) {
+        throw Object.assign(new Error('Only orders without a courier can change pickup warehouse'), { statusCode: 409 });
+      }
+      const openBooking = await client.query<{ order_id: string }>(
+        `SELECT order_id FROM booking_attempts WHERE seller_id=$1 AND order_id=ANY($2::uuid[]) AND ${OPEN_SQL} LIMIT 1`, [p.sellerId, orderIds]);
+      if (openBooking.rows[0]) await assertNoOpenBooking(client, openBooking.rows[0].order_id);
+      const assignment = await client.query(
+        "SELECT 1 FROM assign_batch_items WHERE seller_id=$1 AND order_id=ANY($2::uuid[]) AND state IN ('queued','running') LIMIT 1", [p.sellerId, orderIds]);
+      if (assignment.rows[0]) throw Object.assign(new Error('A courier assignment is already in progress. Check Track for the result.'), { statusCode: 409, code: 'ASSIGNMENT_IN_PROGRESS' });
+      const changed = orders.rows.filter((order) => order.warehouse_id !== warehouseId);
+      if (changed.length) {
+        const changes = changed.map((order) => ({ id: order.id, from_warehouse_id: order.warehouse_id }));
+        await client.query('UPDATE orders SET warehouse_id=$2, updated_at=now() WHERE seller_id=$1 AND id=ANY($3::uuid[])', [p.sellerId, warehouseId, changed.map((order) => order.id)]);
+        await client.query(
+          `INSERT INTO audit_events (seller_id, actor_user_id, action, target_type, target_id, request_id, metadata)
+           SELECT $1, $2, 'order.pickup_warehouse_changed', 'order', x.id, $3,
+                  jsonb_build_object('fromWarehouseId', x.from_warehouse_id, 'warehouseId', $4::uuid)
+           FROM jsonb_to_recordset($5::jsonb) AS x(id uuid, from_warehouse_id uuid)`,
+          [p.sellerId, p.userId, request.id, warehouseId, JSON.stringify(changes)]);
+      }
+      return { warehouseId, updated: changed.length };
+    });
   });
   // A known pincode must match the city/state typed, so a mistyped pincode cannot silently misroute pickups.
   const checkLocation = async (client: PoolClient, pin: string, state?: string) => {
@@ -168,11 +306,6 @@ export async function operationsRoutes(app: FastifyInstance) {
     const p = getPrincipal(request); const orderId = uuid.parse((request.params as { orderId: string }).orderId);
     return withSellerTransaction(p.sellerId, async (client) => { const order = await client.query('SELECT * FROM orders WHERE id=$1 AND seller_id=$2', [orderId, p.sellerId]); if (!order.rows[0]) throw Object.assign(new Error('Order not found'), { statusCode: 404 }); const items = await client.query('SELECT * FROM order_items WHERE order_id=$1 ORDER BY created_at', [orderId]); return { ...order.rows[0], items: items.rows }; });
   });
-  // Is the order being sent the one that already has this number? Same reference, buyer's phone, payment mode and amount. Anything else under the same number is a
-  // conflict the seller must see: it used to be discarded silently as "already in NEXGO" (ORD-002).
-  type Existing = { id: string; order_number: string; external_reference: string | null; payment_mode: string; total_paise: string; phone: string };
-  const sameOrder = (i: z.infer<typeof orderInput>, e: Existing) => e.order_number === i.orderNumber && (i.externalReference ?? i.orderNumber) === (e.external_reference ?? e.order_number)
-    && e.phone.replace(/\D/g, '').slice(-10) === i.customer.phone.replace(/\D/g, '').slice(-10) && e.payment_mode === i.paymentMode && Number(e.total_paise) === orderTotals(i).total;
   // One order in its own transaction. Shared by POST /v1/orders and POST /v1/orders/bulk, so both create orders exactly the same way.
   const createOrder = (p: ReturnType<typeof getPrincipal>, requestId: string, input: z.infer<typeof orderInput>) => withSellerTransaction(p.sellerId, async (client) => {
       const warehouse = await client.query('SELECT id FROM warehouses WHERE id=$1 AND seller_id=$2 AND is_active', [input.warehouseId, p.sellerId]); if (!warehouse.rows[0]) throw Object.assign(new Error('Active warehouse not found'), { statusCode: 422 });
@@ -188,54 +321,6 @@ export async function operationsRoutes(app: FastifyInstance) {
       await queueCodConfirmation(client, { sellerId: p.sellerId, orderId: result.rows[0].id, paymentMode: input.paymentMode, channel: input.channel, customerName: c.fullName, orderNumber: input.orderNumber });
       for (const item of input.items) await client.query('INSERT INTO order_items (order_id,product_id,sku,name,quantity,unit_price_paise,weight_g,hsn_code) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [result.rows[0].id, item.productId ?? null, item.sku, item.name, item.quantity, item.unitPricePaise, item.weightG, item.hsnCode ?? null]);
       await audit(client, { sellerId: p.sellerId, actorUserId: p.userId, action: 'order.created', targetType: 'order', targetId: result.rows[0].id, requestId: requestId, metadata: { orderNumber: input.orderNumber, itemCount: input.items.length } }); return result.rows[0];
-  });
-  // Set-based creation of many orders in ONE transaction: about a dozen statements for 50 orders instead of ~10 round trips per order (hosted Postgres
-  // is ~150 ms away, so one order at a time made big sheets trickle in). Returns one entry per input, in order. Anything unusual (a rejected row, a
-  // duplicate inside the batch, an order-number clash that is not a plain repeat) throws, and the caller falls back to the one-by-one path, which
-  // reports each order's own error: the fast path can never change what a seller gets, only how quickly.
-  const FALLBACK = Object.assign(new Error('batch fallback'), { fallback: true });
-  const createOrdersBatch = (p: ReturnType<typeof getPrincipal>, requestId: string, inputs: z.infer<typeof orderInput>[]) => withSellerTransaction(p.sellerId, async (client) => {
-    const numbers = inputs.map((i) => i.orderNumber); const refs = inputs.map((i) => i.externalReference ?? i.orderNumber);
-    if (new Set(numbers).size !== numbers.length || new Set(refs).size !== refs.length) throw FALLBACK;
-    const whIds = [...new Set(inputs.map((i) => i.warehouseId))];
-    const wh = await client.query('SELECT id FROM warehouses WHERE seller_id=$1 AND is_active AND id = ANY($2::uuid[])', [p.sellerId, whIds]);
-    if (wh.rowCount !== whIds.length) throw FALLBACK;
-    const clash = await client.query<Existing & { state: string }>('SELECT o.id, o.order_number, o.external_reference, o.state, o.payment_mode::text AS payment_mode, o.total_paise::text AS total_paise, c.phone FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.seller_id=$1 AND (o.order_number = ANY($2::text[]) OR o.external_reference = ANY($3::text[]))', [p.sellerId, numbers, refs]);
-    const existingByNumber = new Map<string, string>(); const cancelled: string[] = [];
-    for (const r of clash.rows) {
-      if (r.state === 'cancelled') cancelled.push(r.id);
-      else if (numbers.includes(r.order_number) && sameOrder(inputs[numbers.indexOf(r.order_number)], r)) existingByNumber.set(r.order_number, r.id);
-      else throw FALLBACK;
-    }
-    if (cancelled.length) await client.query(`UPDATE orders SET order_number = order_number || '-CXL-' || left(id::text, 6), external_reference = CASE WHEN external_reference IS NULL THEN NULL ELSE external_reference || '-CXL-' || left(id::text, 6) END, updated_at = now() WHERE id = ANY($1::uuid[])`, [cancelled]);
-    const fresh = inputs.filter((i) => !existingByNumber.has(i.orderNumber));
-    // A pincode that belongs to another state than the one typed is rejected per order: replay one by one so only that order fails.
-    const knownPins = await client.query<{ pincode: string; state: string }>('SELECT pincode, state FROM pincodes WHERE pincode = ANY($1::text[])', [[...new Set(fresh.map((i) => i.customer.pincode))]]);
-    const stateOf = new Map(knownPins.rows.map((r) => [r.pincode, r.state.toLowerCase()]));
-    if (fresh.some((i) => { const known = stateOf.get(i.customer.pincode); return !!known && !sameState(known, i.customer.state); })) throw FALLBACK;
-    const out = new Map<string, { id: string; existing: boolean }>();
-    for (const [n, id] of existingByNumber) out.set(n, { id, existing: true });
-    if (fresh.length) {
-      const customerIds = await customerIdsFor(client, p.sellerId, fresh.map((i) => i.customer));
-      const rows = fresh.map((i) => {
-        const t = orderTotals(i); const ch = i.charges; const pk = i.package;
-        return { warehouse_id: i.warehouseId, customer_id: customerIds.get(consigneeKey(i.customer)), order_number: i.orderNumber, external_reference: i.externalReference ?? i.orderNumber, order_flow: i.orderFlow, payment_mode: i.paymentMode, cod_amount_paise: i.codAmountPaise, subtotal_paise: t.subtotal, total_weight_g: t.deadWeight, notes: i.notes ?? null, channel: i.channel, pl: pk.lengthMm ?? null, pw: pk.widthMm ?? null, ph: pk.heightMm ?? null, vol: t.volumetric, ship: ch.shippingPaise, gift: ch.giftWrapPaise, txn: ch.transactionPaise, other: ch.otherPaise, disc: ch.discountPaise, tax_bps: ch.taxRateBps, tax: t.tax, total: t.total };
-      });
-      const created = await client.query<{ id: string; order_number: string }>(`INSERT INTO orders (seller_id,warehouse_id,customer_id,order_number,external_reference,order_flow,payment_mode,cod_amount_paise,subtotal_paise,total_weight_g,notes,state,channel,package_length_mm,package_width_mm,package_height_mm,volumetric_weight_g,shipping_charges_paise,gift_wrap_paise,transaction_charges_paise,other_charges_paise,discount_paise,tax_rate_bps,tax_paise,total_paise)
-        SELECT $1, x.warehouse_id, x.customer_id, x.order_number, x.external_reference, x.order_flow, x.payment_mode::payment_mode, x.cod_amount_paise, x.subtotal_paise, x.total_weight_g, x.notes, 'new'::order_state, x.channel, x.pl, x.pw, x.ph, x.vol, x.ship, x.gift, x.txn, x.other, x.disc, x.tax_bps, x.tax, x.total
-        FROM jsonb_to_recordset($2::jsonb) AS x(warehouse_id uuid, customer_id uuid, order_number text, external_reference text, order_flow text, payment_mode text, cod_amount_paise int, subtotal_paise int, total_weight_g int, notes text, channel text, pl int, pw int, ph int, vol int, ship int, gift int, txn int, other int, disc int, tax_bps int, tax int, total int) RETURNING id, order_number`, [p.sellerId, JSON.stringify(rows)]);
-      if (created.rowCount !== fresh.length) throw FALLBACK;
-      const idOf = new Map(created.rows.map((r) => [r.order_number, r.id]));
-      const items = fresh.flatMap((i) => i.items.map((it) => ({ order_id: idOf.get(i.orderNumber), product_id: it.productId ?? null, sku: it.sku, name: it.name, quantity: it.quantity, unit_price_paise: it.unitPricePaise, weight_g: it.weightG, hsn_code: it.hsnCode ?? null })));
-      await client.query(`INSERT INTO order_items (order_id,product_id,sku,name,quantity,unit_price_paise,weight_g,hsn_code)
-        SELECT x.order_id, x.product_id, x.sku, x.name, x.quantity, x.unit_price_paise, x.weight_g, x.hsn_code FROM jsonb_to_recordset($1::jsonb) AS x(order_id uuid, product_id uuid, sku text, name text, quantity int, unit_price_paise int, weight_g int, hsn_code text)`, [JSON.stringify(items)]);
-      if (fresh.some((i) => i.paymentMode === 'cod')) for (const i of fresh) await queueCodConfirmation(client, { sellerId: p.sellerId, orderId: idOf.get(i.orderNumber)!, paymentMode: i.paymentMode, channel: i.channel, customerName: i.customer.fullName, orderNumber: i.orderNumber });
-      await client.query(`INSERT INTO audit_events (seller_id, actor_user_id, action, target_type, target_id, request_id, metadata)
-        SELECT $1, $2, 'order.created', 'order', x.id, $3, jsonb_build_object('orderNumber', x.order_number, 'itemCount', x.item_count) FROM jsonb_to_recordset($4::jsonb) AS x(id text, order_number text, item_count int)`,
-        [p.sellerId, p.userId, requestId, JSON.stringify(fresh.map((i) => ({ id: idOf.get(i.orderNumber), order_number: i.orderNumber, item_count: i.items.length })))]);
-      for (const i of fresh) out.set(i.orderNumber, { id: idOf.get(i.orderNumber)!, existing: false });
-    }
-    return inputs.map((i) => out.get(i.orderNumber)!);
   });
   app.post('/v1/orders', { preHandler: [requireSeller, requireOnboarded('order')] }, async (request, reply) => {
     const input = orderInput.parse(request.body);
@@ -257,8 +342,7 @@ export async function operationsRoutes(app: FastifyInstance) {
         return { results: fast, created: made.filter((m) => !m.existing).length, existing: made.filter((m) => m.existing).length, failed: 0 };
       } catch (error) { if (!(error as { fallback?: boolean }).fallback) request.log.warn({ err: error }, 'bulk batch refused, creating one by one'); }
     }
-    for (const [index, raw] of orders.entries()) {
-      const parsed = orderInput.safeParse(raw);
+    for (const [index, parsed] of parsedAll.entries()) {
       if (!parsed.success) { const issue = parsed.error.issues[0]; results.push({ index, ok: false, error: `${issue.path.join('.') || 'order'}: ${issue.message}` }); continue; }
       try { results.push({ index, ok: true, id: (await createOrder(p, request.id, parsed.data)).id as string }); }
       catch (error) {
@@ -279,12 +363,13 @@ export async function operationsRoutes(app: FastifyInstance) {
     }
     return { results, created: results.filter((r) => r.ok && !r.existing).length, existing: results.filter((r) => r.existing).length, failed: results.filter((r) => !r.ok).length };
   });
-  // Rectify an order that never got a courier (Track > Needs fixing): consignee, payment and parcel can change until a shipment exists.
+  // Rectify an order that never got a courier (Track > Channel orders): consignee, payment and parcel can change until a shipment exists.
   app.patch('/v1/orders/:orderId/details', { preHandler: requireSeller }, async (request) => {
     const p = getPrincipal(request); const orderId = uuid.parse((request.params as { orderId: string }).orderId);
     const input = z.object({
       customer: consignee, paymentMode: z.enum(['prepaid', 'cod']), codAmountPaise: paise.default(0),
-      package: z.object({ weightG: z.number().int().min(1).max(500_000), lengthMm: z.number().int().min(10).max(5_000), widthMm: z.number().int().min(10).max(5_000), heightMm: z.number().int().min(10).max(5_000) }),
+      ewayBillNumber: z.union([z.string().trim().regex(/^\d{12}$/, 'E-way bill number must be 12 digits'), z.literal('')]).optional(), // left out = unchanged, '' = remove
+      package: z.object({ weightG: parcelWeight, lengthMm: z.number().int().min(10).max(5_000), widthMm: z.number().int().min(10).max(5_000), heightMm: z.number().int().min(10).max(5_000) }),
     }).superRefine((v, ctx) => {
       if (v.paymentMode === 'cod' && v.codAmountPaise <= 0) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'COD orders require a positive COD amount', path: ['codAmountPaise'] });
       if (v.paymentMode === 'prepaid' && v.codAmountPaise !== 0) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Prepaid orders cannot have a COD amount', path: ['codAmountPaise'] });
@@ -299,8 +384,8 @@ export async function operationsRoutes(app: FastifyInstance) {
       await checkLocation(client, c.pincode, c.state);
       const customerId = await customerIdFor(client, p.sellerId, c);
       const pk = input.package;
-      const updated = await client.query('UPDATE orders SET customer_id=$3, payment_mode=$4, cod_amount_paise=$5, total_weight_g=$6, package_length_mm=$7, package_width_mm=$8, package_height_mm=$9, volumetric_weight_g=$10, updated_at=now() WHERE id=$1 AND seller_id=$2 RETURNING *',
-        [orderId, p.sellerId, customerId, input.paymentMode, input.codAmountPaise, pk.weightG, pk.lengthMm, pk.widthMm, pk.heightMm, volumetricWeightG(pk.lengthMm, pk.widthMm, pk.heightMm)]);
+      const updated = await client.query('UPDATE orders SET customer_id=$3, payment_mode=$4, cod_amount_paise=$5, total_weight_g=$6, package_length_mm=$7, package_width_mm=$8, package_height_mm=$9, volumetric_weight_g=$10, eway_bill_number=CASE WHEN $11::boolean THEN $12::text ELSE eway_bill_number END, updated_at=now() WHERE id=$1 AND seller_id=$2 RETURNING *',
+        [orderId, p.sellerId, customerId, input.paymentMode, input.codAmountPaise, pk.weightG, pk.lengthMm, pk.widthMm, pk.heightMm, volumetricWeightG(pk.lengthMm, pk.widthMm, pk.heightMm), input.ewayBillNumber !== undefined, input.ewayBillNumber || null]);
       await audit(client, { sellerId: p.sellerId, actorUserId: p.userId, action: 'order.corrected', targetType: 'order', targetId: orderId, requestId: request.id });
       return updated.rows[0];
     });
@@ -336,7 +421,7 @@ export async function operationsRoutes(app: FastifyInstance) {
       // `booked` and `returned` belong to the system: an order is booked only when a courier has booked it (a shipment with an AWB exists) and returned only from
       // tracking. A seller used to be able to set them directly: the order then had no courier, no AWB and no debit, and vanished from every list.
       if (!SELLER_SETTABLE.has(state)) throw Object.assign(new Error('An order becomes "booked" only when a courier books it. Use Book now or Assign courier instead.'), { statusCode: 409, code: 'ORDER_STATE_SYSTEM_ONLY' });
-      if (!transitions[current.rows[0].state].includes(state)) throw Object.assign(new Error(`Cannot transition order from ${current.rows[0].state} to ${state}`), { statusCode: 409, code: 'ORDER_TRANSITION_NOT_ALLOWED' });
+      if (!(state === 'ready_to_ship' && current.rows[0].state === state) && !transitions[current.rows[0].state].includes(state)) throw Object.assign(new Error(`Cannot transition order from ${current.rows[0].state} to ${state}`), { statusCode: 409, code: 'ORDER_TRANSITION_NOT_ALLOWED' });
       if (state === 'ready_to_ship') await assertOrderReady(client, p.sellerId, orderId); // an incomplete order must not be marked ready (ORD-004)
       if (state === 'cancelled' && (await client.query('SELECT 1 FROM shipments WHERE order_id=$1 LIMIT 1', [orderId])).rows[0]) throw Object.assign(new Error('This order has a shipment. Cancel the shipment instead; the order follows it.'), { statusCode: 409, code: 'ORDER_HAS_SHIPMENT' });
       if (state === 'cancelled') await assertNoOpenBooking(client, orderId);

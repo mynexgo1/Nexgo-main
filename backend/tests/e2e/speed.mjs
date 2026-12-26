@@ -63,7 +63,7 @@ let orders = await makeOrders(40);
 let r = await runBatch('/v1/shipments/assign-batch', { orderIds: orders }, '/v1/shipments/assign-batch');
 T('Assign 40 orders: all 40 booked, none failed', r.batch && r.batch.assigned === 40 && r.batch.failed === 0, JSON.stringify(r.batch && { assigned: r.batch.assigned, failed: r.batch.failed }));
 T('Assign 40 orders is fast with a 300 ms aggregator (under 12 s; one at a time would take 48 s+)', r.ms < 12000, `${r.ms} ms`);
-let rows = (await db.query(`SELECT count(*)::int AS n, count(DISTINCT awb)::int AS awbs, COALESCE(sum(shipping_charge_paise),0)::bigint AS charged FROM shipments WHERE seller_id = $1 AND state <> 'cancelled'`, [sellerId])).rows[0];
+let rows = (await db.query(`SELECT count(*)::int AS n, count(DISTINCT awb)::int AS awbs, COALESCE(sum(shipping_charge_paise + round(shipping_charge_paise * 0.18)),0)::bigint AS charged FROM shipments WHERE seller_id = $1 AND state <> 'cancelled'`, [sellerId])).rows[0];
 const debits = Number((await db.query(`SELECT COALESCE(sum(amount_paise),0)::bigint AS d FROM wallet_entries WHERE seller_id = $1 AND entry_type = 'debit' AND reference_type = 'shipment'`, [sellerId])).rows[0].d);
 T('Exactly 40 shipments with 40 different AWBs', rows.n === 40 && rows.awbs === 40, JSON.stringify(rows));
 T('Wallet = start - the 40 charges, and the debits equal the charges (nothing charged twice)', (await wallet()) === START - Number(rows.charged) && debits === Number(rows.charged) && Number(rows.charged) > 0, JSON.stringify([await wallet(), debits, rows.charged]));
@@ -97,7 +97,7 @@ let pb = await until(pausedBatch, (b) => b.paused === 20, 15000);
 const refused = (fake.stats.calls['POST /shipments'] || 0) - shipsBefore;
 T('Empty aggregator balance: all 20 orders are PAUSED (kept in the queue), none failed, none booked, the batch is not finished', pb && pb.paused === 20 && pb.failed === 0 && pb.assigned === 0 && !pb.finished_at, JSON.stringify(pb && { paused: pb.paused, failed: pb.failed, assigned: pb.assigned, finished: !!pb.finished_at }));
 T('...at most one refused booking per order (no retry storm)', refused <= 20, `${refused} booking attempts for 20 orders`);
-T('The seller was charged nothing', (await wallet()) === START - Number((await db.query(`SELECT COALESCE(sum(shipping_charge_paise),0)::bigint AS c FROM shipments WHERE seller_id = $1 AND state <> 'cancelled'`, [sellerId])).rows[0].c));
+T('The seller was charged nothing', (await wallet()) === START - Number((await db.query(`SELECT COALESCE(sum(shipping_charge_paise + round(shipping_charge_paise * 0.18)),0)::bigint AS c FROM shipments WHERE seller_id = $1 AND state <> 'cancelled'`, [sellerId])).rows[0].c));
 T('The seller is told once that the orders are saved and will be booked automatically', (await db.query(`SELECT count(*)::int AS n FROM seller_notifications WHERE seller_id = $1 AND title LIKE 'Courier booking is paused%'`, [sellerId])).rows[0].n === 1);
 
 // ---------------- 5. the balance comes back: the paused orders book BY THEMSELVES (nobody clicks anything). Also "Order Id already exists": the earlier attempt left

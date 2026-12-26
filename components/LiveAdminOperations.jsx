@@ -1,4 +1,5 @@
 'use client';
+import FitTable from './FitTable';
 /* eslint-disable react/jsx-key -- cell arrays are positional; each cell is keyed by its <td> when rendered */
 
 import { askText } from '@/lib/dialog';
@@ -8,7 +9,7 @@ import { useAppState } from '@/lib/AppStateContext';
 import * as T from '@/lib/theme';
 import { maskedIdProof } from '@/lib/idProof';
 import { usePagedNav } from '@/lib/usePageNav';
-import { Pagination } from './Kit';
+import { Pagination, isoDay } from './Kit';
 
 const CARD = { background: 'var(--nx-surface)', border: '1px solid var(--nx-border)', borderRadius: 10, boxShadow: '0 1px 2px rgba(20,44,66,.04), 0 8px 24px rgba(20,44,66,.045)' };
 const title = (v = '') => v.replaceAll('_', ' ').replace(/\b\w/g, c => c.toUpperCase());
@@ -33,11 +34,24 @@ function PayoutDays() {
 }
 
 // Admin: cut a COD cycle for one seller from its delivered COD shipments in a date range (they show up as Pending, then Approve and Mark remitted).
+// Monthly invoices are created by the worker on the 1st (India date); this runs the same thing by hand for any month.
+function GenerateMonthlyInvoices({ onDone }) {
+  const { showToast } = useAppState();
+  const [month, setMonth] = useState(() => { const d = new Date(Date.now() + 330 * 60_000); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() - 1); return d.toISOString().slice(0, 7); });
+  const [busy, setBusy] = useState(false);
+  const run = async () => {
+    setBusy(true);
+    try { const r = await apiFetch('/v1/admin/invoices/generate-month', { method: 'POST', body: { month } }); showToast(r.failed?.length ? `${r.created} invoices created, ${r.failed.length} failed: ${r.failed[0].error}` : r.created ? `${r.created} invoice${r.created === 1 ? '' : 's'} created for ${month}` : `Nothing new for ${month}: every seller that shipped already has its invoice`, r.failed?.length ? 'error' : undefined); onDone(); }
+    catch (e) { showToast(e.message || 'Could not create the invoices', 'error'); } finally { setBusy(false); }
+  };
+  return <div style={{ ...CARD, padding: 14, marginBottom: 14, display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}><b style={{ fontSize: 13, color: T.TEXT }}>Monthly invoices</b><span style={{ fontSize: 12.5, color: T.TEXT_SECONDARY }}>Created automatically on the 1st for every seller that shipped (cancelled parcels and orders not yet shipped are not billed).</span><input type="month" aria-label="Invoice month" value={month} onChange={(e) => setMonth(e.target.value)} style={{ height: 33, borderRadius: 8, border: `1px solid ${T.INPUT_BORDER}`, padding: '0 8px', background: T.SURFACE, color: T.TEXT }} /><Button onClick={run} disabled={busy || !month}>{busy ? 'Creating…' : 'Create invoices for this month'}</Button></div>;
+}
+
 function GenerateCycle({ onDone }) {
   const { showToast } = useAppState();
   const [sellers, setSellers] = useState([]); const [id, setId] = useState(''); const [busy, setBusy] = useState(false);
 
-  const [from, setFrom] = useState(() => new Date(Date.now() - 6 * 864e5).toISOString().slice(0, 10)); const [to, setTo] = useState(() => new Date().toISOString().slice(0, 10));
+  const [from, setFrom] = useState(() => isoDay(-6)); const [to, setTo] = useState(() => isoDay());
   useEffect(() => { adminApi.sellerOptions().then((x) => setSellers(x.items || [])).catch(() => {}); }, []);
   const generate = async () => {
     if (!id) return showToast('Choose a seller first.', 'error');
@@ -70,5 +84,5 @@ export default function LiveAdminOperations({ activeId, mobile }) {
     'a-audit': { title: 'Audit trail', intro: 'Immutable administrative activity across sellers, couriers, finance, and access.', columns: ['When', 'Actor', 'Action', 'Target', 'Workspace'], cells: r => [new Date(r.created_at).toLocaleString('en-IN'), r.actor_name || 'System', <b>{title(r.action)}</b>, `${r.target_type || '—'} ${r.target_id ? String(r.target_id).slice(0, 8) : ''}`, r.seller_name || 'Platform'] },
   }[activeId];
   if (!config) return null;
-  return <div style={{ padding: mobile ? '14px 12px 42px' : '18px 28px 48px', maxWidth: '100%' }}><div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'end', gap: 12, marginBottom: 15 }}><div><div style={{ color: T.TEXT, fontWeight: 760, fontSize: 19 }}>{config.title}</div><div style={{ color: T.TEXT_SECONDARY, marginTop: 4, fontSize: 13 }}>{config.intro}</div></div><div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>{activeId === 'a-wallets' && <input aria-label="Search seller" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search seller name or Nexgo code" style={{ height: 33, width: 250, borderRadius: 8, border: `1px solid ${T.INPUT_BORDER}`, padding: '0 10px', background: T.SURFACE, color: T.TEXT, fontSize: 12.5 }} />}<Button onClick={load}>Refresh</Button></div></div>{activeId === 'a-cod' && <><PayoutDays /><GenerateCycle onDone={load} /></>}{items === null ? <div style={{ ...CARD, padding: 30, color: T.TEXT_SECONDARY }}>Loading operations…</div> : !items.length ? <div style={{ ...CARD, padding: 30, color: T.TEXT_SECONDARY }}>{list.error ? list.message : activeId === 'a-wallets' && searchLive ? `No seller matches "${searchLive}".` : 'No records need attention right now.'}</div> : <div style={{ ...CARD, overflow: 'hidden' }}><div style={{ overflowX: 'auto' }}><table style={{ width: '100%', minWidth: 850, borderCollapse: 'collapse' }}><thead><tr>{config.columns.map(x => <th key={x} style={{ padding: '11px 14px', textAlign: 'left', background: T.TABLE_HEAD_BG, color: T.TEXT_MUTED, fontSize: 10.5, letterSpacing: '.07em', textTransform: 'uppercase' }}>{x}</th>)}</tr></thead><tbody>{items.map(r => <tr key={r.id || r.seller_id}>{config.cells(r).map((cell, i) => <td key={i} style={{ padding: '13px 14px', borderTop: `1px solid ${T.DIVIDER}`, color: T.TEXT_LABEL, fontSize: 13 }}>{cell}</td>)}</tr>)}</tbody></table></div><Pagination page={list.page} pages={list.pages} size={list.size} total={list.total} loading={list.loading} onPage={list.setPage} onSize={list.setSize} noun="records" /></div>}</div>;
+  return <div style={{ padding: mobile ? '14px 12px 42px' : '18px 28px 48px', maxWidth: '100%' }}><div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'end', gap: 12, marginBottom: 15 }}><div><div style={{ color: T.TEXT, fontWeight: 760, fontSize: 19 }}>{config.title}</div><div style={{ color: T.TEXT_SECONDARY, marginTop: 4, fontSize: 13 }}>{config.intro}</div></div><div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>{activeId === 'a-wallets' && <input aria-label="Search seller" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search seller name or Nexgo code" style={{ height: 33, width: 250, borderRadius: 8, border: `1px solid ${T.INPUT_BORDER}`, padding: '0 10px', background: T.SURFACE, color: T.TEXT, fontSize: 12.5 }} />}<Button onClick={load}>Refresh</Button></div></div>{activeId === 'a-cod' && <><PayoutDays /><GenerateCycle onDone={load} /></>}{activeId === 'a-invoices' && <GenerateMonthlyInvoices onDone={load} />}{items === null ? <div style={{ ...CARD, padding: 30, color: T.TEXT_SECONDARY }}>Loading operations…</div> : !items.length ? <div style={{ ...CARD, padding: 30, color: T.TEXT_SECONDARY }}>{list.error ? list.message : activeId === 'a-wallets' && searchLive ? `No seller matches "${searchLive}".` : 'No records need attention right now.'}</div> : <div style={{ ...CARD, overflow: 'hidden' }}><div style={{ overflowX: 'auto' }}><FitTable style={{ width: '100%', minWidth: 850, borderCollapse: 'collapse' }}><thead><tr>{config.columns.map(x => <th key={x} style={{ padding: '11px 14px', textAlign: 'left', background: T.TABLE_HEAD_BG, color: T.TEXT_MUTED, fontSize: 10.5, letterSpacing: '.07em', textTransform: 'uppercase' }}>{x}</th>)}</tr></thead><tbody>{items.map(r => <tr key={r.id || r.seller_id}>{config.cells(r).map((cell, i) => <td key={i} style={{ padding: '13px 14px', borderTop: `1px solid ${T.DIVIDER}`, color: T.TEXT_LABEL, fontSize: 13 }}>{cell}</td>)}</tr>)}</tbody></FitTable></div><Pagination page={list.page} pages={list.pages} size={list.size} total={list.total} loading={list.loading} onPage={list.setPage} onSize={list.setSize} noun="records" /></div>}</div>;
 }

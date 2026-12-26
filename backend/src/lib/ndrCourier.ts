@@ -7,7 +7,7 @@ import { sellerSafeMessage } from './sellerSafeError.js';
 
 // What the seller chose on the NDR board, translated to what the courier is told. Choices that need no courier action
 // (customer_contact: the seller phoned the buyer) map to null and are not sent.
-const COURIER_ACTION: Record<string, NdrCourierAction | null> = { reattempt: 'reattempt', delivery_rescheduled: 'reattempt', address_update: 'reattempt', rto: 'return', cancelled: 'cancel', customer_contact: null };
+export const COURIER_ACTION: Record<string, NdrCourierAction | null> = { reattempt: 'reattempt', delivery_rescheduled: 'reattempt', address_update: 'reattempt', rto: 'return', cancelled: 'cancel', customer_contact: null };
 
 /**
  * Telling the courier about the seller's NDR answer is durable (ndr_cases.courier_sync):

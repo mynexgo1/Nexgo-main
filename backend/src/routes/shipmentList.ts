@@ -29,7 +29,7 @@ const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const filterShape = {
   q: z.string().trim().max(120).optional(),
   courier: z.string().trim().max(120).optional(),
-  pay: z.enum(['cod', 'prepaid']).optional(),
+  pay: z.enum(['cod', 'prepaid',]).optional(),
   mode: z.enum(['Air', 'Surface']).optional(),
   channel: z.string().trim().max(40).optional(),
   warehouse: z.string().trim().max(120).optional(),
@@ -57,7 +57,7 @@ const orderTabSql = (tab: Tab): string | null => ({
 } as Partial<Record<Tab, string>>)[tab] ?? null;
 
 const ORDER_BASE = `o.order_flow <> 'reverse' AND o.state IN ('new','ready_to_ship','cancelled') AND NOT EXISTS (SELECT 1 FROM shipments s2 WHERE s2.order_id = o.id)`;
-const ITEMS = `LEFT JOIN LATERAL (SELECT count(*)::int AS products, COALESCE(sum(quantity),0)::int AS quantity, string_agg(name, ', ' ORDER BY name) AS product_names FROM order_items WHERE order_id = o.id) it ON true`;
+const ITEMS = `LEFT JOIN LATERAL (SELECT count(*)::int AS products, COALESCE(sum(quantity),0)::int AS quantity, string_agg(name, ', ' ORDER BY name) AS product_names, string_agg(DISTINCT sku, ', ' ORDER BY sku) AS sku FROM order_items WHERE order_id = o.id) it ON true`;
 const EVENT = `LEFT JOIN LATERAL (SELECT description, location, occurred_at FROM shipment_events WHERE shipment_id = s.id ORDER BY occurred_at DESC LIMIT 1) ev ON true`;
 
 /** The filter conditions for one source. `params[0]` is always the seller. Filters a source cannot satisfy (an order has no courier) exclude it. */
@@ -85,13 +85,18 @@ const ORDER_FROM = `FROM orders o JOIN customers c ON c.id = o.customer_id JOIN 
 
 const SHIPMENT_COLUMNS = `s.*, o.order_number, o.nexgo_order_id, o.channel, o.payment_mode, o.cod_amount_paise, o.subtotal_paise, o.total_weight_g, o.order_flow, o.created_at AS order_created_at,
   c.full_name AS customer_name, c.phone AS customer_phone, c.city AS customer_city, c.pincode AS customer_pincode, cp.name AS courier_name, cs.display_name AS service_name, cs.service_type,
-  w.name AS warehouse_name, w.pincode AS warehouse_pincode, w.city AS warehouse_city, it.products, it.quantity, it.product_names,
+  c.address_line_1 AS customer_address1, c.address_line_2 AS customer_address2, c.landmark AS customer_landmark, c.state AS customer_state,
+  w.name AS warehouse_name, w.pincode AS warehouse_pincode, w.city AS warehouse_city, it.products, it.quantity, it.product_names, it.sku,
   ev.description AS last_description, ev.location AS last_location, ev.occurred_at AS last_event_at`;
 const ORDER_STATE = `(CASE WHEN o.state = 'cancelled' THEN 'cancelled' WHEN ${READY_SQL} THEN 'ready' ELSE 'failed' END)`;
-const ORDER_COLUMNS = `o.id, o.order_number, o.nexgo_order_id, o.channel, o.state AS order_state, ${ORDER_STATE} AS state, ${READY_SQL} AS ready, o.payment_mode, o.cod_amount_paise, o.subtotal_paise, o.total_weight_g, o.created_at,
-  o.package_length_mm, o.package_width_mm, o.package_height_mm, c.full_name AS customer_name, c.phone AS customer_phone, c.city AS customer_city, c.pincode AS customer_pincode,
+const ORDER_COLUMNS = `o.id,
+  (SELECT json_build_object('state', i.state, 'reason', i.error)
+   FROM assign_batch_items i WHERE i.seller_id = o.seller_id AND i.order_id = o.id
+     AND NOT (i.state = 'failed' AND i.finished_at < o.updated_at) -- a refusal from before the seller corrected the order no longer applies
+   ORDER BY i.finished_at DESC NULLS FIRST LIMIT 1) AS assignment, o.order_number, o.nexgo_order_id, o.channel, o.state AS order_state, ${ORDER_STATE} AS state, ${READY_SQL} AS ready, o.payment_mode, o.cod_amount_paise, o.subtotal_paise, o.total_weight_g, o.created_at,
+  o.package_length_mm, o.package_width_mm, o.package_height_mm, o.eway_bill_number, c.full_name AS customer_name, c.phone AS customer_phone, c.city AS customer_city, c.pincode AS customer_pincode,
   c.address_line_1 AS customer_address1, c.address_line_2 AS customer_address2, c.landmark AS customer_landmark, c.state AS customer_state, c.email AS customer_email,
-  w.name AS warehouse_name, w.pincode AS warehouse_pincode, w.city AS warehouse_city, it.quantity, it.product_names`;
+  o.warehouse_id, w.name AS warehouse_name, w.pincode AS warehouse_pincode, w.city AS warehouse_city, it.quantity, it.product_names, it.sku`;
 
 type Row = Record<string, unknown> & { id: string; ts: string; kind: 'shipment' | 'order' };
 
@@ -104,7 +109,7 @@ async function fetchSource(client: import('pg').PoolClient, sellerId: string, so
   where.push(keysetBefore(cursor, tsCol, idCol, params));
   params.push(take);
   const select = minimal
-    ? (source === 'shipment' ? `s.id, 'shipment' AS kind, s.state::text AS state, ${tsText(tsCol)} AS ts` : `o.id, 'order' AS kind, ${ORDER_STATE} AS state, ${tsText(tsCol)} AS ts`)
+    ? (source === 'shipment' ? `s.id, 'shipment' AS kind, s.state::text AS state, ${tsText(tsCol)} AS ts` : `o.id, 'order' AS kind, ${ORDER_STATE} AS state, o.total_weight_g, o.volumetric_weight_g, ${tsText(tsCol)} AS ts`)
     : (source === 'shipment' ? `${SHIPMENT_COLUMNS}, 'shipment' AS kind, ${tsText(tsCol)} AS ts` : `${ORDER_COLUMNS}, 'order' AS kind, ${tsText(tsCol)} AS ts`);
   const from = source === 'shipment' ? SHIPMENT_FROM(!minimal) : ORDER_FROM;
   const rows = (await client.query(`SELECT ${select} ${from} WHERE ${where.join(' AND ')} ORDER BY ${tsCol} DESC, ${idCol} DESC LIMIT $${params.length}${skip ? ` OFFSET ${Math.floor(skip)}` : ''}`, params)).rows as Row[];
@@ -206,7 +211,7 @@ export async function shipmentListRoutes(app: FastifyInstance) {
         ORDER_TABS.includes(q.tab) ? fetchSource(client, p.sellerId, 'order', q.tab, q, null, limit + 1, true) : Promise.resolve([]),
       ]);
       const merged = mergeNewestFirst([ships, orders], limit + 1);
-      return { items: merged.slice(0, limit).map((r) => ({ id: r.id, kind: r.kind, state: r.state })), truncated: merged.length > limit };
+      return { items: merged.slice(0, limit).map((r) => ({ id: r.id, kind: r.kind, state: r.state, ...(r.kind === 'order' ? { total_weight_g: r.total_weight_g, volumetric_weight_g: r.volumetric_weight_g } : {}) })) /* weights: the assign dialog flags oversized boxes */, truncated: merged.length > limit };
     });
   });
 

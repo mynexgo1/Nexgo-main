@@ -1,4 +1,5 @@
 'use client';
+import FitTable from './FitTable';
 
 import { useEffect, useState } from 'react';
 import { apiFetch, ApiError } from '@/lib/api';
@@ -25,10 +26,10 @@ function Panel({ heading, count, onViewAll, columns, rows, empty, mobile }) {
       </div>
       {!rows.length ? <div style={{ padding: '22px 18px', color: T.TEXT_MUTED, fontSize: 13 }}>{empty}</div> : (
         <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', minWidth: 640, borderCollapse: 'collapse' }}>
+          <FitTable style={{ width: '100%', minWidth: 640, borderCollapse: 'collapse' }}>
             <thead><tr>{columns.map((c) => <th key={c} style={{ padding: '9px 16px', textAlign: 'left', background: T.TABLE_HEAD_BG, color: T.TEXT_MUTED, fontSize: 10.5, letterSpacing: '.07em', textTransform: 'uppercase' }}>{c}</th>)}</tr></thead>
             <tbody>{rows.map((cells, r) => <tr key={r}>{cells.map((cell, i) => <td key={i} style={{ padding: '11px 16px', borderTop: `1px solid ${T.DIVIDER}`, color: T.TEXT_LABEL, fontSize: 13 }}>{cell}</td>)}</tr>)}</tbody>
-          </table>
+          </FitTable>
         </div>
       )}
     </section>

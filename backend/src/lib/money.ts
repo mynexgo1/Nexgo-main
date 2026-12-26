@@ -14,7 +14,9 @@ export type RateRow = {
   rto_additional_price_paise?: number | null;
 };
 
-export const GST_BPS = 1800; // 18% GST on freight and COD, invoiced after the shipment (the wallet debit is pre-GST)
+export const GST_BPS = 1800; // 18% GST on freight and COD: added to every wallet debit for shipping (shipping_charge_paise stays the pre-GST taxable value)
+/** GST on a pre-GST amount, rounded to the paisa. */
+export const gstOn = (paise: number) => Math.round((paise * GST_BPS) / 10_000);
 
 // Slab maths: the matched slab's base price covers base_weight_g, every started additional slab adds one
 // additional price. COD is the greater of the flat fee and a percentage of the order value.

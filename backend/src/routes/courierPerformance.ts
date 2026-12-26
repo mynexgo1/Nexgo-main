@@ -10,6 +10,14 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 
 /** Loose request shape: handlers validate and coerce their own params/query/body. */
 type Req = any;
+
+// Date filters cover whole Indian calendar days, including the selected end day.
+function reportRange(from?: string, to?: string) {
+    const day = /^\d{4}-\d{2}-\d{2}$/;
+    const end = to && day.test(to) ? new Date(new Date(to + 'T00:00:00+05:30').getTime() + 86400000) : new Date(to || Date.now());
+    const start = from ? new Date(day.test(from) ? from + 'T00:00:00+05:30' : from) : new Date(end.getTime() - 30 * 86400000);
+    return { fromDate: start, toDate: end };
+}
 import { db } from '../db/client.js';
 import { createPerformanceService } from '../services/PerformanceService.js';
 import { requirePlatformAdmin } from '../lib/adminAuth.js';
@@ -32,8 +40,7 @@ export default async function courierPerformanceRoutes(app: FastifyInstance) {
         const { courierId } = request.params;
         const { from, to } = request.query;
         try {
-            const toDate = to ? new Date(to) : new Date();
-            const fromDate = from ? new Date(from) : new Date(toDate.getTime() - 30 * 24 * 60 * 60 * 1000);
+            const { fromDate, toDate } = reportRange(from, to);
             const metrics = await performanceService.getCourierMetrics(courierId, fromDate, toDate);
             return reply.send({
                 courierId,
@@ -67,14 +74,13 @@ export default async function courierPerformanceRoutes(app: FastifyInstance) {
                 ? courierIds.split(',').map((id: string) => id.trim())
                 : [];
             if (ids.length === 0) {
-                // Get all couriers with pagination
-                const allMetrics = await performanceService.getAllCourierMetrics(new Date(from || new Date().getTime() - 30 * 24 * 60 * 60 * 1000), new Date(to || new Date()));
+                const { fromDate, toDate } = reportRange(from, to);
+                const allMetrics = await performanceService.getAllCourierMetrics(fromDate, toDate);
                 const total = allMetrics.length;
                 const paginatedMetrics = allMetrics.slice((page - 1) * pageSize, page * pageSize);
-                return reply.send(PaginationService.paginate(paginatedMetrics.map(m => ({ couriers: [m], dateRange: { from: new Date(from || new Date().getTime() - 30 * 24 * 60 * 60 * 1000).toISOString(), to: new Date(to || new Date()).toISOString() } })), page, pageSize, total));
+                return reply.send(PaginationService.paginate(paginatedMetrics.map(m => ({ couriers: [m], dateRange: { from: fromDate.toISOString(), to: toDate.toISOString() } })), page, pageSize, total));
             }
-            const toDate = to ? new Date(to) : new Date();
-            const fromDate = from ? new Date(from) : new Date(toDate.getTime() - 30 * 24 * 60 * 60 * 1000);
+            const { fromDate, toDate } = reportRange(from, to);
             const comparison = await performanceService.comparePerformance(ids, fromDate, toDate);
             return reply.send(PaginationService.paginate([comparison], 1, pageSize, 1));
         }
@@ -95,8 +101,7 @@ export default async function courierPerformanceRoutes(app: FastifyInstance) {
         const { courierId } = request.params;
         const { from, to } = request.query;
         try {
-            const toDate = to ? new Date(to) : new Date();
-            const fromDate = from ? new Date(from) : new Date(toDate.getTime() - 30 * 24 * 60 * 60 * 1000);
+            const { fromDate, toDate } = reportRange(from, to);
             const zonePerformance = await performanceService.getZonePerformance(courierId, fromDate, toDate);
             return reply.send({
                 courierId,
@@ -126,8 +131,7 @@ export default async function courierPerformanceRoutes(app: FastifyInstance) {
         const { courierId } = request.params;
         const { from, to, interval } = request.query;
         try {
-            const toDate = to ? new Date(to) : new Date();
-            const fromDate = from ? new Date(from) : new Date(toDate.getTime() - 30 * 24 * 60 * 60 * 1000);
+            const { fromDate, toDate } = reportRange(from, to);
             const validInterval: 'day' | 'week' | 'month' = ['day', 'week', 'month'].includes(interval) ? interval : 'day';
             const timeseries = await performanceService.getTimeSeriesMetrics(courierId, fromDate, toDate, validInterval);
             return reply.send({
@@ -153,8 +157,7 @@ export default async function courierPerformanceRoutes(app: FastifyInstance) {
     app.get('/v1/admin/couriers/performance/all', { preHandler: requirePlatformAdmin }, async (request: Req, reply: FastifyReply) => {
         const { from, to } = request.query;
         try {
-            const toDate = to ? new Date(to) : new Date();
-            const fromDate = from ? new Date(from) : new Date(toDate.getTime() - 30 * 24 * 60 * 60 * 1000);
+            const { fromDate, toDate } = reportRange(from, to);
             const metrics = await performanceService.getAllCourierMetrics(fromDate, toDate);
             return reply.send({
                 dateRange: { from: fromDate.toISOString(), to: toDate.toISOString() },

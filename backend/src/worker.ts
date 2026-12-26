@@ -5,6 +5,7 @@ import { config } from './config.js';
 import { loadChannel, syncChannel } from './lib/shopify.js';
 import { startAssignProcessor } from './lib/assignQueue.js';
 import { startCancelProcessor } from './lib/cancelQueue.js';
+import { generateMonthlyInvoices } from './lib/monthlyInvoices.js';
 import { startCredentialRefresh } from './couriers/credentials.js';
 import { startTrackingPoll } from './lib/trackingPoll.js';
 import { startShopifyAutoSync } from './lib/shopifyAutoSync.js';
@@ -55,9 +56,7 @@ async function execute(job: Job) {
     case 'channel.sync': {
       const channelId = String(job.payload.channelId ?? '');
       if (channelId && await loadChannel(channelId)) { await complete(job, { provider: 'shopify', ...(await syncChannel(channelId)) }); return; }
-      // The real provider adapter replaces this deterministic local result.
-      await complete(job, { provider: 'mock', synced: 0, message: 'Connection registered; provider credentials are required to sync real orders.' });
-      return;
+      throw new Error('Store sync unavailable. Check the provider and connection before retrying.');
     }
     case 'shipment.label.generate': {
       const documentId = String(job.payload.documentId ?? '');
@@ -139,8 +138,11 @@ const pickupTimer = setInterval(() => { void scanPickupMissed(); void logLowBala
 const stopCancel = startCancelProcessor({ error: (o, m) => console.error(m ?? 'cancel queue', o), info: (m) => console.log(m) });
 const stopReconciler = startBookingReconciler({ error: (o, m) => console.error(m ?? 'booking reconciler', o) });
 const stopHeartbeat = startHeartbeat();
+// Monthly invoices: from the 1st (India date) every seller that shipped last month gets its invoice; hourly and idempotent, so a missed hour is caught up.
+const runInvoices = () => generateMonthlyInvoices().then((r) => { if (r.created || r.failed.length) console.log(JSON.stringify({ evt: 'invoices.monthly', ...r })); }).catch((e) => console.error('monthly invoices failed', e));
+const invoiceTimer = setInterval(() => { void runInvoices(); }, 60 * 60 * 1000); setTimeout(() => { void runInvoices(); }, 60_000);
 const ndrTimer = setInterval(() => { void retryDueNdrSyncs().catch((e) => console.error('ndr sync retry failed', e)); }, 60_000);
 console.log('NEXGO worker started');
 
-const shutdown = async () => { clearInterval(interval); stopAssign(); stopCancel(); stopReconciler(); stopHeartbeat(); clearInterval(ndrTimer); clearInterval(pickupTimer); clearInterval(codTimer); stopCredentials(); stopPoll(); stopShopify(); stopDisputes(); await db.end(); process.exit(0); };
+const shutdown = async () => { clearInterval(interval); stopAssign(); stopCancel(); stopReconciler(); stopHeartbeat(); clearInterval(ndrTimer); clearInterval(invoiceTimer); clearInterval(pickupTimer); clearInterval(codTimer); stopCredentials(); stopPoll(); stopShopify(); stopDisputes(); await db.end(); process.exit(0); };
 process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);

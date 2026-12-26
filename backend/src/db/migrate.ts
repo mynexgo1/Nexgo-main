@@ -14,6 +14,8 @@ async function main() {
     if (applied.has(file)) continue;
     const sql = await readFile(join(migrationDirectory, file), 'utf8');
     const client = await db.connect();
+    const say = (n: { message?: string }) => console.log(n.message); // what a data repair did or left alone: docker compose logs migrate
+    client.on('notice', say);
     try {
       await client.query('BEGIN');
       await client.query(sql);
@@ -24,6 +26,7 @@ async function main() {
       await client.query('ROLLBACK');
       throw error;
     } finally {
+      client.off('notice', say);
       client.release();
     }
   }
