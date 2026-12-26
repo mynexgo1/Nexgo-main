@@ -134,11 +134,25 @@ test('wiring: bulk modal has a visible Save & Create button and a definite heigh
   const src = readFileSync(new URL('../components/LiveBulkOrderImport.jsx', import.meta.url), 'utf8');
   assert.ok(src.includes("'Save & Create Order'"));
   assert.ok(src.includes("height: 'min(90vh, 640px)'"), 'modal must have a definite height so the footer stays on screen');
+  assert.ok(!src.includes('aria-label="Pickup warehouse for bulk upload"'), 'bulk upload has no page-level warehouse selector');
+  assert.ok(src.includes('warehouseId: warehouse.id'), 'every imported order uses the default active warehouse');
+  assert.ok(!src.includes('pickWarehouse('), 'warehouse IDs from the sheet are ignored');
   assert.ok(!src.includes("'var(--nx-accent)'"), 'the undefined accent variable must not come back');
   assert.ok(src.includes('var(--nx-brand-grad)'));
   assert.ok(src.includes('await createOrders([fixed], updated)'), 'corrected orders use the full creation and assignment path');
   assert.ok(src.includes('await assignInBatches('));
   assert.equal(src.match(/apiFetchPatient\('\/v1\/orders\/bulk'/g)?.length, 1, 'only one submission path');
+});
+
+test('Track multi-order assignment chooses a warehouse before courier mode and applies it before queuing', () => {
+  const src = readFileSync(new URL('../components/CourierChooser.jsx', import.meta.url), 'utf8');
+  const many = src.slice(src.indexOf('function ManyOrders'), src.indexOf('// `orders` ='));
+  const warehouseAt = many.indexOf('aria-label="Pickup warehouse for selected orders"');
+  const modeAt = many.indexOf("row('auto'");
+  const changeAt = many.indexOf("apiFetch('/v1/orders/warehouse/bulk'");
+  const assignAt = many.indexOf('await assignCouriers(orderIds');
+  assert.ok(warehouseAt >= 0 && warehouseAt < modeAt, 'warehouse selection appears above courier-assignment choices');
+  assert.ok(changeAt >= 0 && changeAt < assignAt, 'the selected warehouse is saved before assignment starts');
 });
 
 test('wiring: Track Channel orders rows have Edit, save assigns a courier, no dead Fix order button', () => {
