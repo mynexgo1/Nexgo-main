@@ -459,7 +459,7 @@ export default function LiveBulkOrderImport({ mobile, embedded = false }) {
                   {(warehouses || []).map((w) => <option key={w.id} value={w.id}>{w.warehouse_code} · {w.name}</option>)}
                 </select>
               </label>
-              <div style={{ fontSize: 12.5, color: T.TEXT_SECONDARY }}>{assignMode === 'none' ? 'Save to Track > Ready to ship.' : assignMode === 'auto' ? 'Saving will request courier assignment using your priority list.' : 'Saving will request booking with the selected courier.'}</div>
+              <div style={{ fontSize: 12.5, color: T.TEXT_SECONDARY }}>{assignMode === 'none' ? 'Save to Track > Ready to ship.' : assignMode === 'auto' ? 'Saving will request courier assignment using your courier rules.' : 'Saving will request booking with the selected courier.'}</div>
               <div><label style={{ fontSize: 12, color: 'var(--nx-text-muted)' }}>Customer Name *</label>
                 <input style={{ width: '100%', padding: '8px', border: '1px solid var(--nx-border)', borderRadius: 6 }} value={editForm.customerName} onChange={(e) => setEditForm({...editForm, customerName: e.target.value})} /></div>
               <div><label style={{ fontSize: 12, color: 'var(--nx-text-muted)' }}>Phone *</label>

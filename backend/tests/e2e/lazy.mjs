@@ -151,6 +151,18 @@ T('Hostile search text is harmless', inj.s === 200 && inj.j.items.length === 0 &
 const fl = (await call('GET', '/v1/shipments/filters')).j;
 T('Filter options list the seller\'s couriers, warehouses and channels', fl.warehouses.includes('Main') && fl.warehouses.includes('Second') && fl.couriers.length >= 1 && fl.channels.length >= 1, JSON.stringify(fl));
 
+// ---- Product Details column: every product with its own SKU and quantity, for a booked parcel and for an order not booked yet
+for (const [name, sql] of [
+  ['a booked parcel', 'SELECT o.id, o.order_number FROM orders o JOIN shipments s ON s.order_id = o.id WHERE o.seller_id = $1 LIMIT 1'],
+  ['an order not booked yet', "SELECT o.id, o.order_number FROM orders o WHERE o.seller_id = $1 AND o.state = 'new' AND NOT EXISTS (SELECT 1 FROM shipments s WHERE s.order_id = o.id) LIMIT 1"],
+]) {
+  const order = (await db.query(sql, [sellerId])).rows[0];
+  await db.query('DELETE FROM order_items WHERE order_id = $1', [order.id]);
+  await db.query("INSERT INTO order_items (order_id, sku, name, quantity, unit_price_paise) VALUES ($1, 'ZZ-1', 'Cotton Cap', 2, 10000), ($1, 'AA-9', 'Hooded Shirt', 1, 50000)", [order.id]);
+  const row = (await call('GET', `/v1/shipments/list?tab=all&q=${order.order_number}`)).j.items.find((x) => x.order_number === order.order_number);
+  T(`Product Details of ${name}: 2 products, 3 pieces, each name with its own SKU`, row?.products === 2 && row.quantity === 3 && JSON.stringify(row.item_list) === JSON.stringify([{ name: 'Cotton Cap', sku: 'ZZ-1', quantity: 2 }, { name: 'Hooded Shirt', sku: 'AA-9', quantity: 1 }]), JSON.stringify(row?.item_list));
+}
+
 console.log(out.join('\n'));
 console.log(`\n${out.filter((x) => x.startsWith('PASS')).length}/${out.length} passed`);
 await db.end();

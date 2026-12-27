@@ -2,6 +2,7 @@
 import FitTable from './FitTable';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { apiFetch } from '@/lib/api';
 import { useAppState } from '@/lib/AppStateContext';
 import { FORMATS, saveRows } from '@/lib/exportFile';
@@ -215,5 +216,53 @@ export function ListTab({ path, filters = [], columns, exportColumns, exportName
         <Pagination page={list.page} pages={list.pages} size={list.size} total={list.total} loading={list.loading && !rows.length} onPage={list.setPage} onSize={list.setSize} />
       </section>
     </div>
+  );
+}
+
+const EYE = <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z" /><circle cx="12" cy="12" r="3" /></svg>;
+
+// Eye icon that shows the full text on hover or keyboard focus, so the table stays narrow. Drawn in a portal so the table's scroll box cannot clip it.
+export function Peek({ label, title, text, color = T.TEXT_MUTED }) {
+  const [at, setAt] = useState(null);
+  const show = (e) => { const b = e.currentTarget.getBoundingClientRect(); setAt({ top: b.bottom + 6, left: Math.max(8, Math.min(b.left - 8, window.innerWidth - 280)) }); };
+  const hide = () => setAt(null);
+  return (
+    <span style={{ display: 'inline-block', flex: 'none', marginLeft: 6, verticalAlign: 'middle' }} onClick={(e) => e.stopPropagation()}>
+      <button type="button" className="nx-peek" aria-label={label} onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide} style={{ border: 0, background: 'transparent', padding: 0, cursor: 'help', color, lineHeight: 0 }}>{EYE}</button>
+      {at && createPortal(<span role="tooltip" style={{ position: 'fixed', top: at.top, left: at.left, zIndex: 130, width: 260, padding: '10px 12px', borderRadius: 8, background: T.SURFACE, border: `1px solid ${T.BORDER}`, boxShadow: '0 8px 24px rgba(8,16,30,.14)', color: T.TEXT, fontSize: 12.5, fontWeight: 500, lineHeight: 1.45, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+        {title && <b style={{ display: 'block', marginBottom: 2 }}>{title}</b>}{text}
+      </span>, document.body)}
+    </span>
+  );
+}
+
+// Product Details column (Track, Admin > All shipments): names and SKUs stay on one line each; the eye lists every product with its own SKU and quantity.
+const ONE_LINE = { display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 1, overflow: 'hidden', wordBreak: 'break-all' };
+const PEEK_ITEMS = 10; // the pop-up cannot be scrolled
+export function ProductCell({ r }) {
+  const list = r.item_list || [];
+  if (!list.length) return <span style={{ color: T.TEXT_MUTED }}>—</span>;
+  const line = { display: 'block', marginTop: 3, color: T.TEXT_SECONDARY, fontSize: 12.5 };
+  return (
+    <>
+      <div style={{ display: 'flex', flexWrap: 'nowrap', alignItems: 'center' }}>
+        <b style={ONE_LINE}>{r.product_names}</b>
+        <Peek
+          label={`Products in ${r.order_number}: ${list.map((i) => `${i.name}, SKU ${i.sku}, quantity ${i.quantity}`).join('; ')}`}
+          title={`Products in ${r.order_number}`}
+          color={T.ACCENT}
+          text={<>
+            {list.slice(0, PEEK_ITEMS).map((i, n) => (
+              <span key={n} style={{ display: 'block', marginTop: 6, paddingTop: 6, borderTop: `1px solid ${T.DIVIDER}` }}>
+                {i.name}<span style={{ display: 'block', color: T.TEXT_SECONDARY, fontSize: 12 }}>QTY: {i.quantity} · SKU: {i.sku || '—'}</span>
+              </span>
+            ))}
+            {list.length > PEEK_ITEMS && <span style={{ display: 'block', marginTop: 6 }}>+ {list.length - PEEK_ITEMS} more</span>}
+          </>}
+        />
+      </div>
+      <small style={line}>Product: {r.products}</small>
+      <small style={{ ...line, ...ONE_LINE }}>SKU: {r.sku || '—'}</small>
+    </>
   );
 }

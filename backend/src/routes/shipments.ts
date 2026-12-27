@@ -9,6 +9,7 @@ import { loadBookingDetails } from '../lib/bookingDetails.js';
 import { audit } from '../lib/audit.js';
 import { calculateRate, paiseToAmount } from '../lib/money.js';
 import { orderLane } from '../lib/orderLane.js';
+import { planByRules, rulesInUse } from '../lib/courierRulePlan.js';
 import { requireSeller } from './seller.js';
 import { requireOnboarded } from '../lib/onboarding.js';
 import { laneRefusalOf, rememberLaneRefusals, type LaneRefusal } from '../lib/laneRefusals.js';
@@ -240,7 +241,7 @@ async function alreadyBooked(sellerId: string, orderId: string) {
 // READY_SQL and assertOrderReady live in lib/orderReadiness.ts (the order routes need them too); re-exported here for the modules that import them from this file.
 export { READY_SQL, assertOrderReady, assertNoOpenBooking };
 
-/** The seller's courier priority list (Settings > Courier rules) as a ranking function: lower = tried first; unlisted couriers last. */
+/** The seller's courier priority list saved before courier rules existed, as a ranking function: lower = tried first; unlisted couriers last. */
 export type CourierRank = (name: string, code: string) => number;
 /** bookDetachedInner plus: a booking refused for lack of money (empty wallet or debit limit used up) tells the seller once an hour in their notifications. */
 export async function bookDetached(p: ReturnType<typeof principal>, requestId: string, input: z.infer<typeof bookingInput>, key: string, manual = false) {
@@ -262,6 +263,15 @@ export async function loadCourierRank(sellerId: string): Promise<CourierRank> {
 }
 
 export type AssignOutcome = { ok: boolean; awb?: string; courier?: string; error?: string; ms: number; pending?: boolean; already?: boolean };
+
+/** The courier rule that fits this order (Settings > Courier rules), read fresh for every order so a changed rule applies at once. */
+async function planForOrder(client: PoolClient, sellerId: string, orderId: string) {
+  if (!(await rulesInUse(client, sellerId))) return null;
+  const lane = await orderLane(client, sellerId, orderId);
+  if (!lane) return null;
+  const value = Number((await client.query<{ v: string }>('SELECT COALESCE(NULLIF(total_paise, 0), subtotal_paise) AS v FROM orders WHERE id = $1 AND seller_id = $2', [orderId, sellerId])).rows[0].v);
+  return planByRules(client, sellerId, { ...lane, laneZone: lane.zone, orderValuePaise: value });
+}
 
 /**
  * Books ONE order: tries the seller's couriers in priority order (or only the chosen one) and stops at the first that books.
@@ -290,7 +300,12 @@ export async function assignOneOrder(p: { userId: string; sellerId: string; role
          ORDER BY cp.name, cs.display_name`, [p.sellerId, !!providerCode]);
       const ordered = services.rows.filter((c) => !providerCode || (c.pcode === providerCode && (!serviceCode || c.scode === serviceCode))).sort((a, b) => rank(a.pname, a.pcode) - rank(b.pname, b.pcode));
       if (!ordered.length) return { ok: false as const, error: providerCode ? 'The courier you chose is not enabled for this account' : 'No courier is enabled for this account' };
-      return { ok: true as const, ordered };
+      // The seller's courier rules come first; the couriers they leave out stay behind them in the usual order, so an order no rule can ship is still booked.
+      const plan = providerCode ? null : await planForOrder(client, p.sellerId, orderId);
+      if (!plan) return { ok: true as const, ordered };
+      const at = new Map(plan.couriers.map((c, i) => [`${c.providerCode}:${c.serviceCode}`, i]));
+      const place = (c: { pcode: string; scode: string }) => at.get(`${c.pcode}:${c.scode}`) ?? at.size;
+      return { ok: true as const, ordered: [...ordered].sort((a, b) => place(a) - place(b)), rule: plan.rule.name };
     });
     if (!planned.ok && 'already' in planned && planned.already) return { ok: true, already: true, awb: planned.already.awb, courier: planned.already.courier, ms: Date.now() - started }; // booked before (a retry, another tab, the reconciler): fine, nothing charged again
     if (!planned.ok) return { ok: false, error: (planned as { error: string }).error, ms: Date.now() - started };
@@ -312,7 +327,7 @@ export async function assignOneOrder(p: { userId: string; sellerId: string; role
         const booked = await bookDetached(p, requestId, { orderId, providerCode: c.pcode, serviceCode: c.scode }, `auto-assign:${orderId}:${c.pcode}:${c.scode}`);
         const awb = booked.shipment.awb as string;
         void pushTrackingForShipment(p.sellerId, orderId, awb).catch((e) => console.error('Storefront tracking push failed', (e as Error).message)); // best effort: never holds the booking
-        console.log(JSON.stringify({ evt: 'assign.done', ms: Date.now() - started, courier: c.pcode }));
+        console.log(JSON.stringify({ evt: 'assign.done', ms: Date.now() - started, courier: c.pcode, rule: 'rule' in planned ? planned.rule : undefined }));
         return { ok: true, awb, courier: c.pname, ms: Date.now() - started };
       } catch (e) {
         const status = (e as { statusCode?: number }).statusCode;
@@ -325,7 +340,7 @@ export async function assignOneOrder(p: { userId: string; sellerId: string; role
         // The outcome with this courier is not known yet (lost answer, or an earlier attempt still being checked): never try another courier for this order now.
         if (['BOOKING_OUTCOME_UNKNOWN', 'BOOKING_UNCONFIRMED', 'BOOKING_IN_PROGRESS', 'BOOKING_IN_REVIEW'].includes(String((e as { code?: string }).code))) return { ok: false, pending: true, error: lastError, ms: Date.now() - started };
         if (lastError === BOOKING_PAUSED) { if (c.agg) pausedAggs.add(c.agg); skippedForBalance = true; continue; } // this aggregator is out of balance: try a courier on another one
-        if (status !== 422) throw e;
+        if (status !== 422 && status !== 503) throw e; // 503 = this courier's account is not set up here, so it was never called: try the next one
         if (!said.has(lastError.replace(c.pname, ''))) said.set(lastError.replace(c.pname, ''), lastError.startsWith(c.pname) ? lastError : `${c.pname}: ${lastError}`);
       }
     }
@@ -508,10 +523,10 @@ export async function shipmentRoutes(app: FastifyInstance) {
       .catch((e) => console.error('Storefront tracking push failed', (e as Error).message));
     return reply.code(result.replay ? 200 : 201).send({ ...result, shipment: publicShipment(result.shipment) });
   });
-  // Courier allocation by the seller's priority list (Settings > Courier rules: priority 1, 2, 3 ...). For each order the first courier
+  // Courier allocation by the seller's courier rules (Settings > Courier rules), then the usual courier order. For each order the first courier
   // service that is serviceable and bookable wins; unlisted couriers are tried last. Orders nobody can take come back with the reason.
   app.post('/v1/shipments/auto-assign', { preHandler: [requireSeller, requireOnboarded('ship')] }, async (request) => {
-    // providerCode (+ optional serviceCode): the seller picked one courier for all these orders; nothing else is tried. Without it, the priority list decides.
+    // providerCode (+ optional serviceCode): the seller picked one courier for all these orders; nothing else is tried. Without it, the seller's rules decide.
     const { orderIds, providerCode, serviceCode } = z.object({ orderIds: z.array(uuid).min(1).max(100), providerCode: z.string().regex(/^[a-z0-9-]{2,64}$/).optional(), serviceCode: z.string().regex(/^[a-z0-9-]{2,64}$/).optional() }).parse(request.body);
     const p = principal(request);
     const rank = await loadCourierRank(p.sellerId);

@@ -213,7 +213,7 @@ export async function adminOperationsRoutes(app: FastifyInstance) {
       `SELECT sh.id, sh.awb, sh.state, o.payment_mode, o.cod_amount_paise, sh.chargeable_weight_g, sh.shipping_charge_paise, sh.booked_at, sh.delivered_at, sh.provider_id,
               sh.courier_status, sh.courier_status_note,
               cp.name AS courier_name, cp.aggregator, cs.display_name AS service_name,
-              oi.product_names, oi.skus,
+              oi.product_names, oi.skus, oi.products, oi.quantity, oi.item_list,
               s.id AS seller_id, s.legal_name AS seller_name, s.nexgo_code AS seller_code, o.order_number, o.nexgo_order_id,
               c.full_name AS customer_name, c.phone AS customer_phone,
               concat_ws(', ', NULLIF(c.address_line_1, ''), NULLIF(c.address_line_2, '')) AS customer_address,
@@ -225,7 +225,9 @@ export async function adminOperationsRoutes(app: FastifyInstance) {
        JOIN customers c ON c.id = o.customer_id LEFT JOIN warehouses w ON w.id = o.warehouse_id
        JOIN courier_providers cp ON cp.id = sh.provider_id JOIN courier_services cs ON cs.id = sh.service_id
        LEFT JOIN LATERAL (
-         SELECT string_agg(name, ', ' ORDER BY name) AS product_names,
+         SELECT count(*)::int AS products, COALESCE(sum(quantity), 0)::int AS quantity,
+                json_agg(json_build_object('name', name, 'sku', sku, 'quantity', quantity) ORDER BY name) AS item_list,
+                string_agg(name, ', ' ORDER BY name) AS product_names,
                 string_agg(DISTINCT sku, ', ' ORDER BY sku) AS skus
          FROM order_items WHERE order_id = o.id
        ) oi ON true

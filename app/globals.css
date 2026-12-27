@@ -317,6 +317,10 @@ a:hover {
 .nx-fit:not(.nx-stacked) th { width: auto !important; }
 .nx-fit:not(.nx-stacked) th:has(input[type="checkbox"]) { width: 36px !important; }
 .nx-fit.nx-track:not(.nx-stacked) th:nth-child(7) { width: 12% !important; }
+.nx-fit.nx-track:not(.nx-stacked) th:nth-child(8) { width: 11% !important; }
+.nx-fit.nx-track:not(.nx-stacked) th:nth-child(9) { width: 16% !important; } /* Product Details: names and SKUs are cut to one line */
+.nx-fit.nx-track:not(.nx-stacked) th:is(:nth-child(2), :nth-child(10)) { width: 7.5% !important; }
+.nx-fit.nx-admin-shipments:not(.nx-stacked) th:nth-child(6) { width: 16% !important; }
 .nx-fit.nx-track:not(.nx-stacked) th:last-child { width: 52px !important; } /* only the ⋮ menu */
 .nx-fit.nx-stacked, .nx-stacked tbody, .nx-stacked tfoot { display: block; }
 .nx-stacked thead th:not(:has(input,button,select)) {

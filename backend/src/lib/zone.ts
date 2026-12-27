@@ -15,6 +15,7 @@ const NE_JK = new Set(['assam', 'arunachal pradesh', 'manipur', 'meghalaya', 'mi
 
 const norm = (s: string) => s.trim().toLowerCase().replace(/&/g, 'and').replace(/\s+/g, ' ');
 const isMetro = (city: string) => METROS.some((m) => city.includes(m));
+export const isMetroCity = (city: string) => isMetro(norm(city));
 
 type Place = { city: string; state: string };
 

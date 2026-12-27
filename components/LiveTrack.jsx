@@ -12,7 +12,7 @@ import { useAppState } from '@/lib/AppStateContext';
 import * as T from '@/lib/theme';
 import { FORMATS, saveRows } from '@/lib/exportFile';
 import { diagnose, failedSheet, readCorrections, toPatch } from '@/lib/failedOrders';
-import { Pagination, Spinner, TableSkeleton } from './Kit';
+import { Pagination, Peek, ProductCell, Spinner, TableSkeleton } from './Kit';
 import { openDocuments, openDocumentsMessage } from '@/lib/openDocs';
 import { usePageNav } from '@/lib/usePageNav';
 import { cancelInBackground } from '@/lib/cancelBatches';
@@ -234,23 +234,6 @@ const boxOf = (r) => {
 };
 
 const addressOf = (r) => [r.customer_address1, r.customer_address2, r.customer_landmark].filter(Boolean).join(', ');
-
-const EYE = <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z" /><circle cx="12" cy="12" r="3" /></svg>;
-
-// Eye icon that shows the full text on hover or keyboard focus, so the table stays narrow. Drawn in a portal so the table's scroll box cannot clip it.
-function Peek({ label, title, text }) {
-  const [at, setAt] = useState(null);
-  const show = (e) => { const b = e.currentTarget.getBoundingClientRect(); setAt({ top: b.bottom + 6, left: Math.max(8, Math.min(b.left - 8, window.innerWidth - 280)) }); };
-  const hide = () => setAt(null);
-  return (
-    <span style={{ display: 'inline-block', flex: 'none', marginLeft: 6, verticalAlign: 'middle' }} onClick={(e) => e.stopPropagation()}>
-      <button type="button" className="nx-peek" aria-label={label} onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide} style={{ border: 0, background: 'transparent', padding: 0, cursor: 'help', color: T.TEXT_MUTED, lineHeight: 0 }}>{EYE}</button>
-      {at && createPortal(<span role="tooltip" style={{ position: 'fixed', top: at.top, left: at.left, zIndex: 130, width: 260, padding: '10px 12px', borderRadius: 8, background: T.SURFACE, border: `1px solid ${T.BORDER}`, boxShadow: '0 8px 24px rgba(8,16,30,.14)', color: T.TEXT, fontSize: 12.5, fontWeight: 500, lineHeight: 1.45, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
-        {title && <b style={{ display: 'block', marginBottom: 2 }}>{title}</b>}{text}
-      </span>, document.body)}
-    </span>
-  );
-}
 
 function AddressPeek({ r }) {
   const street = addressOf(r);
@@ -682,7 +665,7 @@ export default function LiveTrack({ mobile }) {
                   <FitTable className="nx-track" style={{ width: '100%', borderCollapse: 'collapse' }}>
                     <thead><tr>
                       <th style={{ ...HEAD, width: 34 }}><input type="checkbox" aria-label="Select all loaded rows" checked={allOnPage} onChange={togglePage} /></th>
-                      {['Channel', 'Order ID', 'NEXGO order ID', 'Date', 'Payment / Method', 'Customer', 'Carrier / AWB', 'Product / SKU', 'WhatsApp status', 'Status', ''].map((h) => <th key={h || 'act'} style={HEAD}>{h}</th>)}
+                      {['Channel', 'Order ID', 'NEXGO order ID', 'Date', 'Payment / Method', 'Customer', 'Carrier / AWB', 'Product Details', 'WhatsApp status', 'Status', ''].map((h) => <th key={h || 'act'} style={HEAD}>{h}</th>)}
                     </tr></thead>
                     {list.loading && !items.length ? <TableSkeleton cols={12} rows={8} /> : <tbody>
                       {items.map((r) => {
@@ -712,8 +695,7 @@ export default function LiveTrack({ mobile }) {
                               ) : <span style={{ display: 'block', marginTop: 4, color: T.TEXT_MUTED }}>—</span>}
                             </td>
                             <td style={CELL}>
-                              <b>{r.product_names || '—'}</b>
-                              <small style={SUB}>SKU: {r.sku || '—'}</small>
+                              <ProductCell r={r} />
                             </td>
                             <td style={CELL}><span style={{ color: waTone(r.whatsapp_status), fontWeight: 650 }}>{WHATSAPP[r.whatsapp_status] || 'Not sent'}</span></td>
                             <td style={CELL}><Pill state={r.state} />{(() => { const b = boxOf(r); return b ? <Reason tone="#8A5A00" label="Check box size" text={b} /> : null; })()}{r.state === 'ready' && r.assignment?.reason && <Reason tone={assigning(r) ? T.TEXT_SECONDARY : T.RED} label={assigning(r) ? 'Waiting' : 'Not booked'} text={r.assignment.reason} />}{late && <small style={{ ...SUB, color: T.RED }}>Delayed · due {day(r.promised_delivery_at)}</small>}{(() => { const n = courierNote(r); return n ? <Reason tone={n.tone} label={n.label} text={n.note} /> : null; })()}</td>
