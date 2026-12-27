@@ -291,10 +291,10 @@ function ManyOrders({ orders, onClose, onDone, busy, setBusy }) {
         return big ? <div role="note" style={{ marginTop: 18, padding: '14px 16px', borderRadius: 12, background: '#FFF7E0', border: '1px solid #E0B24A', color: '#6B4A00', fontSize: 13, lineHeight: 1.5 }}>{big} of these order{big === 1 ? ' is' : 's are'} billed by a box more than 3 times heavier than the parcel, so the courier charge is for the box. Close this and check those orders (Track shows &quot;Check box size&quot;) if the size is wrong.</div> : null;
       })()}
       <div style={{ display: 'grid', gap: 12, marginTop: 20 }}>
-        {row('auto', 'Automatic: use my courier priority', 'Each order gets the first courier in your priority list (Settings > Courier rules) that can ship it.')}
+        {row('auto', 'Automatic: use my courier priority', 'Each order follows your courier rules (Settings > Courier rules). If a courier cannot ship it, the next one is tried.')}
         {row('one', 'One courier for all selected orders', 'You pick the courier. Nothing else is tried for these orders.')}
       </div>
-      {mode === 'auto' && <button disabled={busy} type="button" onClick={() => nav('courier-rules')} style={{ marginTop: 8, border: 0, background: 'transparent', color: T.ACCENT, fontSize: 12.5, cursor: 'pointer', padding: 0 }}>Review my courier priority</button>}
+      {mode === 'auto' && <button disabled={busy} type="button" onClick={() => nav('courier-rules')} style={{ marginTop: 8, border: 0, background: 'transparent', color: T.ACCENT, fontSize: 12.5, cursor: 'pointer', padding: 0 }}>Review my courier rules</button>}
       {mode === 'one' && (
         <div style={{ marginTop: 12 }}>
           {options === false && <div role="alert">Could not load couriers. <Btn small onClick={() => { setOptions(null); setRetry((n) => n + 1); }}>Retry</Btn></div>}

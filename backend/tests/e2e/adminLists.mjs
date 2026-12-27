@@ -85,6 +85,11 @@ const datedExpect = await cnt(`SELECT count(*) AS n FROM shipments WHERE (booked
 T('shipments: booked-date filter uses India dates', dated.rows.length === datedExpect, `${dated.rows.length} of ${datedExpect}`);
 const ndrRow = (await db.query(`SELECT sh.awb, n.reason_detail, n.reason_code FROM ndr_cases n JOIN shipments sh ON sh.id = n.shipment_id LIMIT 1`)).rows[0];
 if (ndrRow) { const x = (await call('GET', `/v1/admin/shipments?q=${ndrRow.awb}`)).j.items.find((r) => r.awb === ndrRow.awb); T('shipments: NDR reason and attempts shown for an NDR parcel', x && x.ndr_reason_code === ndrRow.reason_code && x.attempts >= 1, JSON.stringify({ code: x?.ndr_reason_code, attempts: x?.attempts })); }
+const two = (await db.query('SELECT sh.awb, sh.order_id FROM shipments sh LIMIT 1')).rows[0];
+await db.query('DELETE FROM order_items WHERE order_id = $1', [two.order_id]);
+await db.query("INSERT INTO order_items (order_id, sku, name, quantity, unit_price_paise) VALUES ($1, 'ZZ-1', 'Cotton Cap', 2, 10000), ($1, 'AA-9', 'Hooded Shirt', 1, 50000)", [two.order_id]);
+const twoRow = (await call('GET', `/v1/admin/shipments?q=${two.awb}`)).j.items.find((r) => r.awb === two.awb);
+T('shipments: Product Details lists each product with its own SKU and quantity', twoRow?.products === 2 && twoRow.quantity === 3 && JSON.stringify(twoRow.item_list) === JSON.stringify([{ name: 'Cotton Cap', sku: 'ZZ-1', quantity: 2 }, { name: 'Hooded Shirt', sku: 'AA-9', quantity: 1 }]), JSON.stringify(twoRow?.item_list));
 T('shipments: bad status rejected', (await call('GET', '/v1/admin/shipments?state=nope')).s === 400);
 T('bad offset is rejected', (await call('GET', '/v1/admin/orders?offset=-1')).s === 400);
 await db.end();

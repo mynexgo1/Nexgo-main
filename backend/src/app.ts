@@ -35,6 +35,7 @@ import { teamRoutes } from './routes/team.js';
 import { passwordResetRoutes } from './routes/passwordReset.js';
 import { sessionRoutes } from './routes/sessions.js';
 import { shippingRoutes } from './routes/shipping.js';
+import { courierRuleRoutes } from './routes/courierRules.js';
 import { operationsRoutes } from './routes/operations.js';
 import { shipmentRoutes } from './routes/shipments.js';
 import { shipmentListRoutes } from './routes/shipmentList.js';
@@ -125,6 +126,7 @@ for (const path of ['/health/worker', '/v1/health/worker']) app.get(path, async 
 await app.register(authRoutes);
 await app.register(sellerRoutes);
 await app.register(shippingRoutes);
+await app.register(courierRuleRoutes);
 await app.register(operationsRoutes);
 await app.register(shipmentListRoutes); // before shipmentRoutes so /v1/shipments/list is never read as a shipment id
 await app.register(shipmentRoutes);

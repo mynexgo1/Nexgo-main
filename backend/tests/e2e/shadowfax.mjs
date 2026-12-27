@@ -16,8 +16,9 @@ const gross = (p) => p + Math.round((p * 1800) / 10000);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const fake = startFakeShadowfax({ port: 4777 });
 
-const svc = (await db.query(`SELECT cs.id, cs.code, p.code AS provider FROM courier_services cs JOIN courier_providers p ON p.id = cs.provider_id WHERE p.aggregator = 'shadowfax-surface'`)).rows[0];
-T('Migration 0100 seeds a bookable Shadowfax Surface courier (and a Brand one)', svc && (await db.query(`SELECT count(*)::int n FROM courier_services cs JOIN courier_providers p ON p.id = cs.provider_id WHERE p.aggregator LIKE 'shadowfax-%' AND cs.external_service_id IN ('Surface', 'Regular') AND cs.is_active`)).rows[0].n === 2);
+const svc = (await db.query(`SELECT cs.id, cs.code, p.code AS provider FROM courier_services cs JOIN courier_providers p ON p.id = cs.provider_id WHERE p.aggregator = 'shadowfax-surface' AND cs.code = 'shadowfax-surface-0-5-kg'`)).rows[0];
+const options = (await db.query(`SELECT cs.display_name || '|' || cs.external_service_id AS o FROM courier_services cs JOIN courier_providers p ON p.id = cs.provider_id WHERE p.aggregator LIKE 'shadowfax-%' AND cs.is_active ORDER BY 1`)).rows.map((r) => r.o);
+T('Exactly eight Shadowfax weight options are active: 0.25, 0.5, 2 and 5 Kg for Surface and for Brand', !!svc && JSON.stringify(options) === JSON.stringify([['Brand', 'Surface'], ['Surface', 'Surface']].flatMap(([a, s]) => ['0.25', '0.5', '2', '5'].map((w) => `Shadowfax ${a} - ${w} Kg|${s}`))), JSON.stringify(options));
 
 let jar = ''; let csrf = '';
 const call = async (m, p, b) => {
@@ -122,6 +123,40 @@ fake.mode.tracking[a4] = [{ created: '2026-12-24 10:00:00', status_id: 'picked',
 const env = { ...process.env, DATABASE_URL: DB, SHADOWFAX_SURFACE_TOKEN: 'sfx-test-token', SHADOWFAX_BASE_URL: 'http://127.0.0.1:4777', SHADOWFAX_SURFACE_WEBHOOK_TOKEN: HOOK, NODE_ENV: 'development' };
 const polled = (await run(`npx tsx -e "import('./src/lib/trackingPoll.ts').then((m) => m.pollOnce({ error: console.error, warn: () => {}, info: () => {} })).then((n) => { console.log('POLLED ' + n); process.exit(0); })"`, { cwd: new URL('../..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'), encoding: 'utf8', env })).stdout;
 T('The tracking poll reads bulk_track and delivers the parcel', !!a4 && (await ship(a4)).state === 'delivered' && fake.stats.calls['POST /v4/clients/bulk_track/'] >= 1, (polled.match(/POLLED \d+/) || [''])[0]);
+
+// 6. the Brand account: its own token, service, price and callback URL
+const brand = (await db.query(`SELECT cs.id FROM courier_services cs JOIN courier_providers p ON p.id = cs.provider_id WHERE p.aggregator = 'shadowfax-brand' AND cs.code = 'shadowfax-brand-0-5-kg'`)).rows[0];
+await db.query(`UPDATE seller_courier_access SET state = 'disabled' WHERE seller_id = $1 AND service_id = $2`, [sellerId, svc.id]);
+await db.query(`INSERT INTO seller_courier_access (seller_id, service_id, account_mode, state, cod_enabled, auto_assign_eligible) VALUES ($1,$2,'platform','enabled',true,true)`, [sellerId, brand.id]);
+await db.query(`INSERT INTO rate_card_rates (rate_card_id, service_id, zone_code, min_weight_g, base_weight_g, base_price_paise, additional_weight_g, additional_price_paise) VALUES ($1,$2,'national',0,500,6000,500,0)`, [card, brand.id]);
+const wb = await wallet(); const [bo] = await makeOrders(1);
+b = await batchDone([bo]);
+const bs = (await db.query('SELECT id, awb, state::text AS state, shipping_charge_paise FROM shipments WHERE order_id = $1', [bo])).rows[0];
+T('A Brand order is booked with the Brand token as service Surface', b?.assigned === 1 && fake.stats.orderTokens.at(-1) === 'sfx-brand-token' && fake.stats.bodies.at(-1).order_details.order_service === 'Surface', JSON.stringify([b?.results, fake.stats.orderTokens.at(-1)]));
+T('A Brand order is charged from the Brand rate card', Number(bs?.shipping_charge_paise) === 6000 && (await wallet()) === wb - gross(6000));
+const brandHook = (token) => fetch(API + '/v1/webhooks/aggregators/shadowfax-brand', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Token ${token}` }, body: JSON.stringify({ awb_number: bs?.awb, event: 'picked', status: 'Picked', event_timestamp: '2026-12-24 10:00:00' }) }).then((r) => r.status);
+T('The Brand callback refuses the Surface token', (await brandHook(HOOK)) === 401);
+T('The Brand callback accepts its own token and moves the parcel', (await brandHook('sfxhook-brand-sfxhook-1234')) === 200 && (await ship(bs?.awb)).state === 'in_transit');
+
+// 7. every weight option books on its own account and is charged its own price
+const all = (await db.query(`SELECT cs.id, cs.code AS service, cs.external_service_id AS sfx, p.code AS provider, p.aggregator AS agg FROM courier_services cs JOIN courier_providers p ON p.id = cs.provider_id WHERE p.aggregator LIKE 'shadowfax-%' AND cs.is_active ORDER BY cs.code`)).rows;
+const wrong = [];
+for (const [i, o] of all.entries()) {
+  const base = /0-25/.test(o.service) ? 250 : /0-5-/.test(o.service) ? 500 : /-2-/.test(o.service) ? 2000 : 5000; const price = 7000 + i * 100; // the parcel is 300 g: only the 0.25 Kg option adds a step
+  await db.query(`INSERT INTO seller_courier_access (seller_id, service_id, account_mode, state, cod_enabled, auto_assign_eligible) VALUES ($1,$2,'platform','enabled',true,true) ON CONFLICT (seller_id, service_id) DO UPDATE SET state = 'enabled'`, [sellerId, o.id]);
+  await db.query('DELETE FROM rate_card_rates WHERE rate_card_id = $1 AND service_id = $2', [card, o.id]);
+  await db.query(`INSERT INTO rate_card_rates (rate_card_id, service_id, zone_code, min_weight_g, base_weight_g, base_price_paise, additional_weight_g, additional_price_paise) VALUES ($1,$2,'national',0,$3,$4,$3,900)`, [card, o.id, base, price]);
+  const [oid] = await makeOrders(1);
+  const r = await call('POST', '/v1/shipments/auto-assign', { orderIds: [oid], providerCode: o.provider, serviceCode: o.service });
+  const sh = (await db.query('SELECT service_id, shipping_charge_paise FROM shipments WHERE order_id = $1', [oid])).rows[0];
+  const sent = fake.stats.bodies.at(-1).order_details; const token = o.agg === 'shadowfax-brand' ? 'sfx-brand-token' : 'sfx-test-token';
+  if (sh?.service_id !== o.id || Number(sh.shipping_charge_paise) !== price + (base === 250 ? 900 : 0) || sent.order_service !== o.sfx || sent.actual_weight !== 0.3 || fake.stats.orderTokens.at(-1) !== token) wrong.push([o.service, r.s, r.j, sh]);
+}
+T('Each of the eight options books on its account, at its own rate card price', all.length === 8 && !wrong.length, JSON.stringify(wrong));
+
+// 8. an admin can correct the Shadowfax order service although the weight options share it
+const patch = await acall('PATCH', `/v1/admin/courier-services/${brand.id}`, { externalServiceId: 'Surface' });
+T('A courier id shared by the weight options can be saved', patch.s === 200, JSON.stringify(patch));
 
 console.log(out.join('\n'));
 const failed = out.filter((l) => l.startsWith('FAIL')).length;

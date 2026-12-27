@@ -68,7 +68,7 @@ const schema = z.object({
   RAZORPAY_WEBHOOK_SECRET: z.string().min(16),
 
   // --- Couriers / channels ---
-  COURIER_WEBHOOK_SECRET: z.string().min(32).optional(),
+  COURIER_WEBHOOK_SECRET: z.string().min(32).optional().or(z.literal('')),
   SHOPIFY_CLIENT_ID: z.string().optional(),
   SHOPIFY_CLIENT_SECRET: z.string().optional(),
   // Switching apps (e.g. the custom app -> the public app): put the OLD app's keys here. Stores connected through it keep working
@@ -81,16 +81,16 @@ const schema = z.object({
   SHOPIFY_PUBLIC_URL: z.string().url().optional(),
   SHIPROCKET_EMAIL: z.string().optional(),
   SHIPROCKET_PASSWORD: z.string().optional(),
-  SHIPROCKET_WEBHOOK_TOKEN: z.string().min(24).optional(),
+  SHIPROCKET_WEBHOOK_TOKEN: z.string().min(24).optional().or(z.literal('')),
   SHIPROCKET_BASE_URL: z.string().url().default('https://apiv2.shiprocket.in'),
   LORRIGO_API_KEY: z.string().optional(),
   LORRIGO_BASE_URL: z.string().url().default('https://app.lorrigo.com/api/v2'),
-  LORRIGO_WEBHOOK_TOKEN: z.string().min(24).optional(),
+  LORRIGO_WEBHOOK_TOKEN: z.string().min(24).optional().or(z.literal('')),
   // Shadowfax, booked directly (two accounts, each its own token and prices): "NEXGO Surface" (zone-wise) and "NEXGO Brand" (flat rate).
   SHADOWFAX_SURFACE_TOKEN: z.string().optional(),
-  SHADOWFAX_SURFACE_WEBHOOK_TOKEN: z.string().min(24).optional(),
+  SHADOWFAX_SURFACE_WEBHOOK_TOKEN: z.string().min(24).optional().or(z.literal('')),
   SHADOWFAX_BRAND_TOKEN: z.string().optional(),
-  SHADOWFAX_BRAND_WEBHOOK_TOKEN: z.string().min(24).optional(),
+  SHADOWFAX_BRAND_WEBHOOK_TOKEN: z.string().min(24).optional().or(z.literal('')),
   SHADOWFAX_BASE_URL: z.string().url().default('https://dale.shadowfax.in/api'),
   ADMIN_OTP_MINUTES: z.coerce.number().int().min(1).max(60).default(10), // how long an e-mailed admin sign-in code stays valid
   // TEST ONLY. A fixed 6-digit code that is accepted as the e-mailed admin code for ONE account (the e-mail below), for a test mailbox that cannot receive mail.

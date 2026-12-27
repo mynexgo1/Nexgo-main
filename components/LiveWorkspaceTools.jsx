@@ -10,10 +10,12 @@ import * as T from '@/lib/theme';
 import LiveReports from './LiveReports';
 import { ProfileStatus, ProfileDocuments } from './ProfilePanels';
 import { saveRows } from '@/lib/exportFile';
-const CARD={background:'var(--nx-surface)',border:'1px solid var(--nx-glass-border)',borderRadius:12,boxShadow:'0 2px 8px rgba(15,31,61,.05)'};
-const field={width:'100%',height:40,boxSizing:'border-box',borderRadius:8,border:`1px solid ${T.INPUT_BORDER}`,background:T.SURFACE,color:T.TEXT,padding:'0 11px',fontSize:13};
-const title=v=>(v||'').replaceAll('-',' ').replace(/\b\w/g,c=>c.toUpperCase());
-function Button({children,onClick,primary=false,disabled=false}){return <button disabled={disabled} onClick={onClick} style={{height:34,padding:'0 11px',borderRadius:8,border:`1px solid ${primary?T.NAVY:T.INPUT_BORDER}`,background:primary?T.NAVY:T.SURFACE,color:primary?'#fff':T.TEXT,fontWeight:720,fontSize:12,cursor:disabled?'wait':'pointer',opacity:disabled?.6:1}}>{children}</button>}
+import CourierRules from './CourierRules';
+
+const CARD = { background: 'var(--nx-surface)', border: '1px solid var(--nx-glass-border)', borderRadius: 12, boxShadow: '0 2px 8px rgba(15,31,61,.05)' };
+const field = { width: '100%', height: 40, boxSizing: 'border-box', borderRadius: 8, border: `1px solid ${T.INPUT_BORDER}`, background: T.SURFACE, color: T.TEXT, padding: '0 11px', fontSize: 13 };
+const title = v => (v || '').replaceAll('-', ' ').replace(/\b\w/g, c => c.toUpperCase());
+function Button({ children, onClick, primary = false, disabled = false }) { return <button disabled={disabled} onClick={onClick} style={{ height: 34, padding: '0 11px', borderRadius: 8, border: `1px solid ${primary ? T.NAVY : T.INPUT_BORDER}`, background: primary ? T.NAVY : T.SURFACE, color: primary ? '#fff' : T.TEXT, fontWeight: 720, fontSize: 12, cursor: disabled ? 'wait' : 'pointer', opacity: disabled ? .6 : 1 }}>{children}</button> }
 const CONFIG = {
   'courier-rules': ['Courier rules', 'Orders are offered to couriers in this order. If a courier cannot serve the order, the next one is tried. Other settings follow once the admin area is complete.', [['priority1', 'Priority 1', 'select:Not set|Blue Dart|XpressBees|Ekart|Shadowfax|Delhivery|Ecom Express', 'Blue Dart'], ['priority2', 'Priority 2', 'select:Not set|Blue Dart|XpressBees|Ekart|Shadowfax|Delhivery|Ecom Express', 'XpressBees'], ['priority3', 'Priority 3', 'select:Not set|Blue Dart|XpressBees|Ekart|Shadowfax|Delhivery|Ecom Express', 'Ekart'], ['priority4', 'Priority 4', 'select:Not set|Blue Dart|XpressBees|Ekart|Shadowfax|Delhivery|Ecom Express', 'Shadowfax'], ['priority5', 'Priority 5', 'select:Not set|Blue Dart|XpressBees|Ekart|Shadowfax|Delhivery|Ecom Express', 'Delhivery'], ['priority6', 'Priority 6', 'select:Not set|Blue Dart|XpressBees|Ekart|Shadowfax|Delhivery|Ecom Express', 'Not set']]],
   label: ['Label settings', 'Design the shipping label your team prints and downloads.', [['labelSize', 'Label size', 'select:Thermal 4×6|Thermal 3×5|A4 page (4 per sheet)'], ['includeInvoice', 'Include invoice with label', 'boolean'], ['includeReturnLabel', 'Create return label by default', 'boolean'], ['hideSellerAddress', 'Hide seller address from label', 'boolean'], ['hideProductDetails', 'Hide product details from label', 'boolean'], ['hideSellerMobile', 'Hide seller mobile number from label', 'boolean'], ['hideGst', 'Hide GST number from label', 'boolean'], ['hideCompanyName', 'Hide company name from label', 'boolean']], 'label'],
@@ -31,7 +33,7 @@ function Settings({ activeId, mobile }) {
     let live = true;
     setLoaded(false); // eslint-disable-line react-hooks/set-state-in-effect -- reset while the next screen's settings load
     apiFetch(`/v1/settings/${activeId}`).then((x) => live && setValues({ ...defaultsOf(activeId), ...(x.values || {}) })).catch(() => live && setValues(defaultsOf(activeId))).finally(() => live && setLoaded(true));
-    if (activeId === 'profile') apiFetch('/v1/seller/me').then((x) => live && setIdentity(x)).catch(() => {});
+    if (activeId === 'profile') apiFetch('/v1/seller/me').then((x) => live && setIdentity(x)).catch(() => { });
     return () => { live = false; };
   }, [activeId]);
   const save = async () => { setBusy(true); try { await apiFetch(`/v1/settings/${activeId}`, { method: 'PUT', body: values }); showToast('Settings saved to your workspace'); } catch (e) { showToast(e.message || 'Settings could not be saved', 'error'); } finally { setBusy(false); } };
@@ -53,7 +55,7 @@ function Settings({ activeId, mobile }) {
             <span>{label}</span>
             {kind === 'boolean' ? <input aria-label={label} type="checkbox" checked={Boolean(values[key])} onChange={(e) => set(key, e.target.checked)} style={{ width: 18, height: 18, accentColor: T.ACCENT }} />
               : kind.startsWith('select:') ? <select aria-label={label} value={values[key] || dflt || kind.split(':')[1].split('|')[0]} onChange={(e) => set(key, e.target.value)} style={{ ...field, width: 190 }}>{kind.split(':')[1].split('|').map((x) => <option key={x}>{x}</option>)}</select>
-              : <input aria-label={label} type={kind} value={values[key] ?? ''} onChange={(e) => set(key, kind === 'number' ? (e.target.value === '' ? '' : Number(e.target.value)) : e.target.value)} style={{ ...field, width: 240 }} />}
+                : <input aria-label={label} type={kind} value={values[key] ?? ''} onChange={(e) => set(key, kind === 'number' ? (e.target.value === '' ? '' : Number(e.target.value)) : e.target.value)} style={{ ...field, width: 240 }} />}
           </label>
         ))}
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}><Button primary disabled={busy} onClick={save}>{busy ? 'Saving…' : 'Save changes'}</Button>{c[3] && <Button onClick={preview}>{c[3] === 'label' ? 'Preview / download label' : 'Preview / download invoice'}</Button>}{(LINKS[activeId] || []).map(([label, dest]) => <Button key={dest} onClick={() => nav(dest)}>{label}</Button>)}</div>
@@ -87,8 +89,8 @@ function Reports({ activeId, mobile }) {
         <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr' : 'repeat(3,1fr)', gap: 12, marginBottom: 13 }}><Stat label="Shipments flagged" value={rows ? rows.length : '…'} /><Stat label="Extra weight billed" value={rows ? fmtG(extra) : '…'} /><Stat label="Charges on flagged shipments" value={rows ? inr(rows.reduce((s, r) => s + r.shipping_charge_paise, 0)) : '…'} /></div>
         {!rows ? <section style={{ ...CARD, padding: 22, color: T.TEXT_MUTED, fontSize: 13 }}>Loading discrepancies…</section>
           : failed ? <section style={{ ...CARD, padding: 22, color: T.TEXT_SECONDARY, fontSize: 13 }}>Weight discrepancies could not be loaded. Check that you are signed in.</section>
-          : !rows.length ? <section style={{ ...CARD, padding: 22, color: T.TEXT_SECONDARY, fontSize: 13 }}>No discrepancies. Every booked shipment was billed at or below its declared weight.</section>
-          : <section style={{ ...CARD, overflow: 'hidden' }}><div style={{ padding: '12px 16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: `1px solid ${T.DIVIDER}` }}><b style={{ color: T.TEXT, fontSize: 14 }}>Billed above declared weight</b><div style={{ display: 'flex', gap: 8 }}><Button onClick={() => exportRows('csv')}>Export CSV</Button><Button onClick={() => exportRows('xlsx')}>Export Excel</Button></div></div><div style={{ overflowX: 'auto' }}><FitTable style={{ width: '100%', minWidth: 720, borderCollapse: 'collapse' }}><thead><tr>{['AWB', 'Order', 'Courier', 'Declared', 'Billed', 'Difference', 'Charge'].map((h) => <th key={h} style={{ padding: '10px 14px', textAlign: 'left', fontSize: 10.5, letterSpacing: '.07em', color: T.TEXT_MUTED, background: T.TABLE_HEAD_BG, textTransform: 'uppercase' }}>{h}</th>)}</tr></thead><tbody>{rows.map((r) => <tr key={r.id}>{[<b key="a" style={{ fontFamily: T.MONO }}>{r.awb}</b>, r.order_number, r.courier_name, fmtG(r.declared_weight_g), fmtG(r.billed_weight_g), <b key="d" style={{ color: T.AMBER }}>+{fmtG(r.difference_g)}</b>, inr(r.shipping_charge_paise)].map((cell, i) => <td key={i} style={{ padding: '12px 14px', borderTop: `1px solid ${T.DIVIDER}`, color: T.TEXT_LABEL, fontSize: 13 }}>{cell}</td>)}</tr>)}</tbody></FitTable></div></section>}
+            : !rows.length ? <section style={{ ...CARD, padding: 22, color: T.TEXT_SECONDARY, fontSize: 13 }}>No discrepancies. Every booked shipment was billed at or below its declared weight.</section>
+              : <section style={{ ...CARD, overflow: 'hidden' }}><div style={{ padding: '12px 16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: `1px solid ${T.DIVIDER}` }}><b style={{ color: T.TEXT, fontSize: 14 }}>Billed above declared weight</b><div style={{ display: 'flex', gap: 8 }}><Button onClick={() => exportRows('csv')}>Export CSV</Button><Button onClick={() => exportRows('xlsx')}>Export Excel</Button></div></div><div style={{ overflowX: 'auto' }}><FitTable style={{ width: '100%', minWidth: 720, borderCollapse: 'collapse' }}><thead><tr>{['AWB', 'Order', 'Courier', 'Declared', 'Billed', 'Difference', 'Charge'].map((h) => <th key={h} style={{ padding: '10px 14px', textAlign: 'left', fontSize: 10.5, letterSpacing: '.07em', color: T.TEXT_MUTED, background: T.TABLE_HEAD_BG, textTransform: 'uppercase' }}>{h}</th>)}</tr></thead><tbody>{rows.map((r) => <tr key={r.id}>{[<b key="a" style={{ fontFamily: T.MONO }}>{r.awb}</b>, r.order_number, r.courier_name, fmtG(r.declared_weight_g), fmtG(r.billed_weight_g), <b key="d" style={{ color: T.AMBER }}>+{fmtG(r.difference_g)}</b>, inr(r.shipping_charge_paise)].map((cell, i) => <td key={i} style={{ padding: '12px 14px', borderTop: `1px solid ${T.DIVIDER}`, color: T.TEXT_LABEL, fontSize: 13 }}>{cell}</td>)}</tr>)}</tbody></FitTable></div></section>}
       </main>
     );
   }
@@ -139,4 +141,16 @@ function Tickets({ admin, mobile }) {
   );
 }
 
-export default function LiveWorkspaceTools({activeId,mobile}){if(CONFIG[activeId])return <Settings activeId={activeId} mobile={mobile}/>;if(activeId==='mis')return <LiveReports mobile={mobile}/>;if(activeId==='weight')return <Reports activeId={activeId} mobile={mobile}/>;if(activeId==='a-tickets')return <Tickets admin mobile={mobile}/>;return <Tickets mobile={mobile}/>}
+// export default function LiveWorkspaceTools({ activeId, mobile }) { if (CONFIG[activeId]) return <Settings activeId={activeId} mobile={mobile} />; if (activeId === 'mis') return <LiveReports mobile={mobile} />; if (activeId === 'weight') return <Reports activeId={activeId} mobile={mobile} />; if (activeId === 'a-tickets') return <Tickets admin mobile={mobile} />; return <Tickets mobile={mobile} /> }
+export default function LiveWorkspaceTools({ activeId, mobile }) {
+  if (activeId === 'courier-rules') {
+    return <CourierRules mobile={mobile} />;
+  }
+
+  if (CONFIG[activeId]) return <Settings activeId={activeId} mobile={mobile} />;
+  if (activeId === 'mis') return <LiveReports mobile={mobile} />;
+  if (activeId === 'weight') return <Reports activeId={activeId} mobile={mobile} />;
+  if (activeId === 'a-tickets') return <Tickets admin mobile={mobile} />;
+
+  return <Tickets mobile={mobile} />;
+}

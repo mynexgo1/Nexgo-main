@@ -11,7 +11,7 @@ import * as T from '@/lib/theme';
 import { usePagedNav } from '@/lib/usePageNav';
 import { saveRows } from '@/lib/exportFile';
 import { askText } from '@/lib/dialog';
-import { Pagination } from './Kit';
+import { Pagination, Peek, ProductCell } from './Kit';
 
 const CARD = { background: 'var(--ops-surface)', border: '1px solid var(--ops-border)', borderRadius: 10, boxShadow: 'var(--ops-shadow)' };
 const FIELD = { height: 33, padding: '0 10px', border: '1px solid var(--ops-border)', borderRadius: 8, background: 'var(--ops-surface)', color: 'var(--ops-text)', fontSize: 12.5 };
@@ -27,9 +27,12 @@ const stamp = (v) => (v ? new Date(v).toLocaleString('en-IN', { day: '2-digit', 
 // The NDR reason the operator needs: the courier's own words when we have them, else our reason code.
 const ndrReasonOf = (r) => r.ndr_reason || (r.ndr_reason_code ? title(r.ndr_reason_code) : '') || (r.state === 'ndr' ? r.courier_status_note || '' : '');
 const SHIPMENT_STATES = ['booked', 'pickup_pending', 'pickup_scheduled', 'in_transit', 'out_for_delivery', 'ndr', 'delivered', 'rto_in_transit', 'rto', 'lost', 'cancelled'];
-const SHIPMENT_EXPORT_HEAD = ['AWB', 'Order number', 'NEXGO order ID', 'Seller', 'Seller ID (NEXGO code)', 'Courier', 'Service', 'Aggregator', 'Payment', 'COD amount (Rs)', 'Charge (Rs)', 'Weight (kg)', 'Booked on', 'Pickup date', 'Pickup warehouse', 'Pickup pincode', 'Customer', 'Customer phone', 'Customer address', 'City', 'State', 'Delivery pincode', 'Attempts', 'NDR reason', 'Courier status', 'Status', 'Delivered on'];
-const shipmentExportRow = (r) => [r.awb, r.order_number, r.nexgo_order_id, r.seller_name, r.seller_code, r.courier_name, r.service_name, r.aggregator ? title(r.aggregator) : '', r.payment_mode === 'cod' ? 'COD' : 'Prepaid', r.payment_mode === 'cod' ? Number(r.cod_amount_paise || 0) / 100 : '', Number(r.shipping_charge_paise || 0) / 100, r.chargeable_weight_g ? Number(r.chargeable_weight_g) / 1000 : '', stamp(r.booked_at), stamp(r.picked_up_at), r.warehouse_name, r.pickup_pincode, r.customer_name, r.customer_phone, r.customer_address, r.customer_city, r.customer_state, r.delivery_pincode, r.attempts ?? 0, ndrReasonOf(r), r.courier_status_note || r.courier_status || '', title(r.state), stamp(r.delivered_at)];
+const SHIPMENT_EXPORT_HEAD = ['AWB', 'Order number', 'NEXGO order ID', 'Seller', 'Seller ID (NEXGO code)', 'Courier', 'Service', 'Aggregator', 'Payment', 'COD amount (Rs)', 'Charge (Rs)', 'Weight (kg)', 'Booked on', 'Pickup date', 'Pickup warehouse', 'Pickup pincode', 'Customer', 'Customer phone', 'Customer address', 'City', 'State', 'Delivery pincode', 'Product names', 'SKU', 'Quantity of each', 'Number of products', 'Total quantity', 'Attempts', 'NDR reason', 'Courier status', 'Status', 'Delivered on'];
+// Several products in one order: names, SKUs and quantities are listed in the same order, so the first SKU belongs to the first name.
+const eachItem = (r, key) => { const list = r.item_list || []; return list.length === 1 ? list[0][key] : list.map((i) => i[key]).join('; '); };
+const shipmentExportRow = (r) => [r.awb, r.order_number, r.nexgo_order_id, r.seller_name, r.seller_code, r.courier_name, r.service_name, r.aggregator ? title(r.aggregator) : '', r.payment_mode === 'cod' ? 'COD' : 'Prepaid', r.payment_mode === 'cod' ? Number(r.cod_amount_paise || 0) / 100 : '', Number(r.shipping_charge_paise || 0) / 100, r.chargeable_weight_g ? Number(r.chargeable_weight_g) / 1000 : '', stamp(r.booked_at), stamp(r.picked_up_at), r.warehouse_name, r.pickup_pincode, r.customer_name, r.customer_phone, r.customer_address, r.customer_city, r.customer_state, r.delivery_pincode, eachItem(r, 'name'), eachItem(r, 'sku'), eachItem(r, 'quantity'), r.products ?? 0, r.quantity ?? 0, r.attempts ?? 0, ndrReasonOf(r), r.courier_status_note || r.courier_status || '', title(r.state), stamp(r.delivered_at)];
 const EXPORT_CAP = 50_000;
+const addressOf = (r) => [r.customer_address, r.customer_city, r.customer_state, r.delivery_pincode].filter(Boolean).join(', ');
 
 const slug = (v = '') => v.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
@@ -205,18 +208,20 @@ export default function LiveAdminQueues({ activeId, mobile }) {
     return counts;
   }, [couriers]);
 
-  const columns = { sellers: ['Seller Name', 'Email ID', 'KYC Status', 'Nexgo Code', 'Created on', 'POC', 'Status', 'View Details'], orders: ['Order', 'Seller', 'Customer', 'Flow', 'Value', 'State'], shipments: ['AWB / Order', 'Product names', 'SKU', 'Seller', 'Courier', 'Pickup', 'Customer & address', 'Attempts', 'NDR reason', 'Charge', 'Status'], rto: ['AWB', 'Courier', 'Seller', 'Order', 'Charge', 'Status'], pickups: ['AWB', 'Seller', 'Warehouse', 'Courier', 'Booked on', 'Pickup', 'Status'], ndr: ['AWB', 'Seller', 'Reason', 'State'], couriers: ['Courier', 'Service Provider', 'Integration', 'Mode Type', 'COD', 'Courier ID'] }[kind];
+  const columns = { sellers: ['Seller Name', 'Email ID', 'KYC Status', 'Nexgo Code', 'Created on', 'POC', 'Status', 'View Details'], orders: ['Order', 'Seller', 'Customer', 'Flow', 'Value', 'State'], shipments: ['AWB / Order', 'Seller', 'Courier', 'Pickup', 'Customer & address', 'Product Details', 'Attempts', 'NDR reason', 'Charge', 'Status'], rto: ['AWB', 'Courier', 'Seller', 'Order', 'Charge', 'Status'], pickups: ['AWB', 'Seller', 'Warehouse', 'Courier', 'Booked on', 'Pickup', 'Status'], ndr: ['AWB', 'Seller', 'Reason', 'State'], couriers: ['Courier', 'Service Provider', 'Integration', 'Mode Type', 'COD', 'Courier ID'] }[kind];
   const cells = (r) => {
     if (kind === 'sellers') return [<b>{r.legal_name}</b>, r.email || '—', <Badge tone={r.kyc_status === 'verified' ? 'ok' : 'warn'}>{title(r.kyc_status)}</Badge>, <b style={{ fontFamily: T.MONO }}>{r.nexgo_code}</b>, new Date(r.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }), r.poc_name || '—', <Badge tone={r.state === 'active' ? 'ok' : r.state === 'suspended' ? 'bad' : 'warn'}>{title(r.state)}</Badge>, <Button onClick={() => router.push(`/admin/sellers/${r.id}`)}>View Details</Button>];
     if (kind === 'orders') { const flow = r.notes === 'Created from bulk order upload' ? 'bulk import' : r.order_flow; return [<b style={{ fontFamily: T.MONO }}>{r.order_number}</b>, r.seller_name, <><b>{r.customer_name}</b><small>{r.customer_city} · {r.customer_pincode}</small></>, <Badge tone={r.order_flow === 'reverse' ? 'warn' : r.order_flow === 'ship_now' ? 'ok' : 'neutral'}>{title(flow)}</Badge>, money(r.subtotal_paise), <Badge tone={r.state === 'booked' ? 'ok' : r.state === 'cancelled' ? 'bad' : 'neutral'}>{title(r.state)}</Badge>]; }
     if (kind === 'shipments') { const reason = ndrReasonOf(r); const sub = { display: 'block', color: 'var(--ops-muted)', fontSize: 11.5 }; return [
       <><b style={{ fontFamily: T.MONO }}>{r.awb}</b><small style={sub}>{r.order_number} · Booked {day(r.booked_at)}</small></>,
-      r.product_names || '—',
-      r.skus || '—',
       <><b>{r.seller_name}</b><small style={{ ...sub, fontFamily: T.MONO }}>{r.seller_code || '—'}</small></>,
       <><b>{r.courier_name}</b><small style={sub}>{r.service_name}{r.aggregator ? ` · via ${title(r.aggregator)}` : ''}</small></>,
       <><b>{r.picked_up_at ? day(r.picked_up_at) : 'Not picked up'}</b><small style={sub}>{r.warehouse_name || '—'} · {r.pickup_pincode || '—'}</small></>,
-      <div style={{ minWidth: 200, maxWidth: 280 }}><b>{r.customer_name}</b><small style={sub}>{[r.customer_address, r.customer_city, r.customer_state].filter(Boolean).join(', ')}</small><small style={{ ...sub, fontFamily: T.MONO }}>PIN {r.delivery_pincode}</small></div>,
+      <>
+        <div style={{ display: 'flex', flexWrap: 'nowrap', alignItems: 'center' }}><b>{r.customer_name}</b><Peek label={`Address of ${r.customer_name}: ${addressOf(r)}`} title={`${r.customer_name}${r.customer_phone ? ` · ${r.customer_phone}` : ''}`} text={addressOf(r)} color={T.ACCENT} /></div>
+        <small style={sub}>{[r.customer_city, r.delivery_pincode].filter(Boolean).join(' · ')}</small>
+      </>,
+      <ProductCell r={{ ...r, sku: r.skus }} />,
       <b>{r.attempts || 0}</b>,
       reason ? <span style={{ display: 'block', maxWidth: 200, fontSize: 12.5 }}>{reason}</span> : <span style={{ color: 'var(--ops-muted)' }}>—</span>,
       <>{money(r.shipping_charge_paise)}<small style={sub}>{r.payment_mode === 'cod' ? `COD ${money(r.cod_amount_paise)}` : 'Prepaid'}</small></>,
@@ -275,6 +280,6 @@ export default function LiveAdminQueues({ activeId, mobile }) {
         <Button onClick={load}>Refresh</Button>
       </div>
     </div>
-    {!rows && !error ? <div style={{ ...CARD, minHeight: 220, display: 'grid', placeItems: 'center', color: 'var(--ops-muted)' }}>Loading live queue</div> : error || !rows?.length ? empty : <div style={{ ...CARD, overflow: 'hidden' }}><div style={{ overflowX: 'auto' }}><FitTable style={{ width: '100%', minWidth: 680, borderCollapse: 'collapse' }}><thead><tr>{columns.map((x) => <th key={x} style={{ padding: '11px 15px', background: 'var(--ops-surface-soft)', textAlign: 'left', color: 'var(--ops-muted)', fontSize: 10.5, letterSpacing: '.075em', textTransform: 'uppercase' }}>{x}</th>)}</tr></thead><tbody>{rows.map((row) => <tr key={row.id}>{cells(row).map((cell, index) => <td key={index} style={{ padding: '13px 15px', borderTop: '1px solid var(--ops-divider)', color: 'var(--ops-text)', fontSize: 13, fontWeight: typeof cell === 'string' || typeof cell === 'number' ? 560 : 400 }}>{cell}</td>)}</tr>)}</tbody></FitTable></div>{kind !== 'couriers' && <Pagination page={list.page} pages={list.pages} size={list.size} total={list.total} loading={list.loading} onPage={list.setPage} onSize={list.setSize} noun="records" />}</div>}
+    {!rows && !error ? <div style={{ ...CARD, minHeight: 220, display: 'grid', placeItems: 'center', color: 'var(--ops-muted)' }}>Loading live queue</div> : error || !rows?.length ? empty : <div style={{ ...CARD, overflow: 'hidden' }}><div style={{ overflowX: 'auto' }}><FitTable className={kind === 'shipments' ? 'nx-admin-shipments' : ''} style={{ width: '100%', minWidth: 680, borderCollapse: 'collapse' }}><thead><tr>{columns.map((x) => <th key={x} style={{ padding: '11px 15px', background: 'var(--ops-surface-soft)', textAlign: 'left', color: 'var(--ops-muted)', fontSize: 10.5, letterSpacing: '.075em', textTransform: 'uppercase' }}>{x}</th>)}</tr></thead><tbody>{rows.map((row) => <tr key={row.id}>{cells(row).map((cell, index) => <td key={index} style={{ padding: '13px 15px', borderTop: '1px solid var(--ops-divider)', color: 'var(--ops-text)', fontSize: 13, fontWeight: typeof cell === 'string' || typeof cell === 'number' ? 560 : 400 }}>{cell}</td>)}</tr>)}</tbody></FitTable></div>{kind !== 'couriers' && <Pagination page={list.page} pages={list.pages} size={list.size} total={list.total} loading={list.loading} onPage={list.setPage} onSize={list.setSize} noun="records" />}</div>}
   </div>;
 }

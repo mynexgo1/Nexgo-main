@@ -202,7 +202,9 @@ If you did not ask for this, ignore this email.`);
     const row = before.rows[0];
     if (!row) return reply.code(404).send({ error: 'SERVICE_NOT_FOUND', message: 'This courier service was not found.' });
     if (!row.aggregator) return reply.code(422).send({ error: 'NO_AGGREGATOR', message: 'This courier does not book through an aggregator, so it has no courier id.' });
-    const clash = await db.query<{ display_name: string }>(
+    // Shadowfax's id is an order service ("Surface", "Regular") that all weight options of one account share, so there the same id is not a mistake.
+    const idIsUnique = pluginById(row.aggregator)?.capabilities.listServices !== false;
+    const clash = !idIsUnique ? { rows: [] } : await db.query<{ display_name: string }>(
       `SELECT cs.display_name FROM courier_services cs JOIN courier_providers cp ON cp.id = cs.provider_id WHERE cp.aggregator = $1 AND cs.external_service_id = $2 AND cs.id <> $3 AND cs.is_active LIMIT 1`,
       [row.aggregator, externalServiceId, serviceId]);
     if (clash.rows[0]) return reply.code(409).send({ error: 'COURIER_ID_IN_USE', message: `Courier id ${externalServiceId} is already used by ${clash.rows[0].display_name}. Check the id with the aggregator.` });
