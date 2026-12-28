@@ -31,16 +31,18 @@ export async function chargeRtoOnce(client: PoolClient, sellerId: string, shipme
   const taxCredit = Math.max(0, paidTax - gstOn(paidBase - cod));
   if (!amount && !cod) return 0;
   await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))', [`wallet:${sellerId}`]);
+  // A wrong RTO that was reversed (migration 0102: rto-charge-undo) must not block the charge of a real RTO later: that one gets its own keys.
+  const v = (await client.query('SELECT 1 FROM wallet_entries WHERE seller_id = $1 AND idempotency_key IN ($2, $3)', [sellerId, `rto-charge-undo:${shipmentId}`, `rto-cod-reversal-undo:${shipmentId}`])).rowCount ? ':2' : '';
   const inserted = amount > 0 && await client.query(
     `INSERT INTO wallet_entries (seller_id, entry_type, amount_paise, gst_paise, reference_type, reference_id, idempotency_key, description)
      VALUES ($1, 'debit', $2, $6, 'shipment_rto', $3, $4, $5) ON CONFLICT (seller_id, idempotency_key) DO NOTHING RETURNING id`,
-    [sellerId, amount, shipmentId, `rto-charge:${shipmentId}`, `RTO charge for ${row.awb}`, gst]);
+    [sellerId, amount, shipmentId, `rto-charge:${shipmentId}${v}`, `RTO charge for ${row.awb}`, gst]);
   // Client's RTO rule (2026-12-20): RTO = forward + additional weight - COD charges + RTO freight + 18%. The COD fee was debited at booking but no cash
   // was collected, so it goes back to the wallet with its GST, once, when the parcel turns RTO.
   const credited = cod > 0 && await client.query(
     `INSERT INTO wallet_entries (seller_id, entry_type, amount_paise, gst_paise, reference_type, reference_id, idempotency_key, description)
      VALUES ($1, 'credit', $2, $6, 'shipment_rto_cod', $3, $4, $5) ON CONFLICT (seller_id, idempotency_key) DO NOTHING`,
-    [sellerId, cod + taxCredit, shipmentId, `rto-cod-reversal:${shipmentId}`, `COD charges reversed (RTO) for ${row.awb}`, row.tax == null ? null : taxCredit]);
+    [sellerId, cod + taxCredit, shipmentId, `rto-cod-reversal:${shipmentId}${v}`, `COD charges reversed (RTO) for ${row.awb}`, row.tax == null ? null : taxCredit]);
   return (inserted && inserted.rowCount ? amount : 0) - (credited && credited.rowCount ? cod + taxCredit : 0);
 }
 

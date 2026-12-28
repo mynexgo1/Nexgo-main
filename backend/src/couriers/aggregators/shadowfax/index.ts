@@ -8,12 +8,13 @@ import type { AggregatorPlugin, NormalizedEvent, NormalizedUpdate } from '../typ
 // Shadowfax status ids (developer.shadowfax.in, order lifecycle) in NEXGO's vocabulary. A failed pickup keeps its state but is shown as a
 // PICKUP_EXCEPTION (Track and the notification read that label); a customer cancellation is reported as unmapped CANCELLED_BY_CUSTOMER, which
 // sets courier_cancelled_at (the refund still goes through NEXGO's own cancel, once).
+// recd_at_rev_hub is "received at the PICKUP-side hub" (first mile after pickup), NOT a return: mapping it to RTO sent every picked parcel to RTO (fixed 2026-12-28, data repaired by migration 0102).
 const MAP: Record<string, Mapped> = {
-  picked: { state: 'in_transit' }, received_from_client_warehouse: { state: 'in_transit' }, recd_at_fwd_hub: { state: 'in_transit' }, recd_at_fwd_dc: { state: 'in_transit' },
+  picked: { state: 'in_transit' }, received_from_client_warehouse: { state: 'in_transit' }, recd_at_rev_hub: { state: 'in_transit' }, recd_at_fwd_hub: { state: 'in_transit' }, recd_at_fwd_dc: { state: 'in_transit' },
   assigned_for_delivery: { state: 'in_transit' }, pincode_updated: { state: 'in_transit' }, ewb_on_hold: { state: 'in_transit' },
   ofd: { state: 'out_for_delivery' }, delivered: { state: 'delivered' }, partially_delivered: { state: 'delivered' },
   cid: { state: 'ndr' }, nc: { state: 'ndr' }, na: { state: 'ndr' }, on_hold: { state: 'ndr' },
-  rto: { state: 'rto' }, rts: { state: 'rto' }, rts_in_process: { state: 'rto', rto: 'in_transit' }, recd_at_rev_hub: { state: 'rto', rto: 'in_transit' },
+  rto: { state: 'rto' }, rts: { state: 'rto' }, rts_in_process: { state: 'rto', rto: 'in_transit' },
   rto_nd: { state: 'rto', rto: 'in_transit' }, rts_nd: { state: 'rto', rto: 'in_transit' }, rto_d: { state: 'rto', rto: 'delivered' }, rts_d: { state: 'rto', rto: 'delivered' },
   lost: { state: 'lost' },
 };

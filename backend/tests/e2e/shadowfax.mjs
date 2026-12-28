@@ -75,6 +75,8 @@ const [a1, a2, a3] = ships.map((s) => s.awb);
 T('A callback without the token is refused', (await hook({ awb_number: a1, event: 'picked' }, null)) === 401);
 T('A callback with a wrong token is refused', (await hook({ awb_number: a1, event: 'picked' }, 'wrong-wrong-wrong-wrong-1234')) === 401);
 T('A picked callback moves the parcel to in transit', (await hook({ awb_number: a1, event: 'picked', status: 'Picked', event_timestamp: '2026-12-24 10:00:00', current_location: 'Mumbai' })) === 200 && (await ship(a1)).state === 'in_transit');
+await hook({ awb_number: a1, event: 'recd_at_rev_hub', status: 'Received at pickup hub', event_timestamp: '2026-12-24 14:00:00', current_location: 'Mumbai first-mile hub' });
+T('A pickup-side hub scan (recd_at_rev_hub) keeps the parcel in transit, never RTO', (await ship(a1)).state === 'in_transit', JSON.stringify(await ship(a1)));
 await hook({ awb_number: a2, event: 'seller_not_contactable', status: 'Seller not contactable', comments: 'Seller phone switched off', event_timestamp: '2026-12-24 11:00:00' });
 T('A failed pickup is shown as a pickup exception with the reason, state unchanged', (await ship(a2)).courier_status === 'PICKUP_EXCEPTION' && ['booked', 'pickup_pending', 'pickup_scheduled'].includes((await ship(a2)).state), JSON.stringify(await ship(a2)));
 await hook({ awb_number: a1, event: 'nc', status: 'Not Contactable', comments: 'Customer not reachable', event_timestamp: '2026-12-25 09:00:00' });
@@ -116,6 +118,18 @@ if (al.s === 202 && al.j?.otpToken) await acall('POST', '/v1/admin/auth/verify-o
 const wr = await acall('POST', '/v1/admin/weight-disputes/import', { rows: [{ awb: a3, chargedWeightG: 2000, courierExtraPaise: 4000 }, { awb: 'NOSUCHAWB1', chargedWeightG: 900 }] });
 const wd = (await db.query('SELECT billed_weight_g, status::text AS status FROM weight_disputes wd JOIN shipments s ON s.id = wd.shipment_id WHERE s.awb = $1', [a3])).rows[0];
 T('An uploaded courier weight report opens a weight dispute for the seller (unknown AWBs counted)', wr.s === 200 && wr.j.created === 1 && wr.j.unmatched === 1 && wd?.billed_weight_g === 2000 && wd?.status === 'open', JSON.stringify([wr.s, wr.j, wd]));
+
+// 4c. migration 0102 repairs a parcel the old mapping had put in RTO (and billed), and leaves a real return alone
+const { readFileSync } = await import('node:fs');
+const repairSql = readFileSync(new URL('../../src/db/migrations/0102_shadowfax_wrong_rto_repair.sql', import.meta.url), 'utf8');
+const [badRtoOrder] = await makeOrders(1); await batchDone([badRtoOrder]);
+const badRto = (await db.query('SELECT s.id, s.awb FROM shipments s WHERE s.order_id = $1', [badRtoOrder])).rows[0];
+const w1 = await wallet();
+await db.query("UPDATE shipments SET state = 'rto', rto_status = 'in_transit', rto_initiated_at = now() WHERE id = $1", [badRto.id]);
+await db.query(`INSERT INTO wallet_entries (seller_id, entry_type, amount_paise, gst_paise, reference_type, reference_id, idempotency_key, description) VALUES ($1, 'debit', 5900, 900, 'shipment_rto', $2, 'rto-charge:' || $2, 'RTO charge (test)')`, [sellerId, badRto.id]);
+await db.query(repairSql); await db.query(repairSql); // running it twice changes nothing more
+const fixed = (await db.query('SELECT state::text AS state, rto_status FROM shipments WHERE id = $1', [badRto.id])).rows[0];
+T('Migration 0102 puts the wrongly-RTO parcel back in transit and refunds the RTO charge exactly once', fixed.state === 'in_transit' && fixed.rto_status === null && (await wallet()) === w1, JSON.stringify([fixed, w1, await wallet()]));
 
 // 5. tracking poll (bulk_track) delivers a parcel without a callback
 const a4 = (await db.query(`SELECT awb FROM shipments WHERE seller_id = $1 AND state::text NOT IN ('delivered','cancelled','ndr','in_transit') LIMIT 1`, [sellerId])).rows[0]?.awb;

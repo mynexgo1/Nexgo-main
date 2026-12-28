@@ -3,6 +3,12 @@ import { mapStatus, shadowfaxSurface, toUpdate } from '../../../src/couriers/agg
 import { reasonIn } from '../../../src/couriers/shadowfax.js';
 
 describe('Shadowfax plugin', () => {
+  it('a parcel at the pickup-side hub is in transit, never RTO; only rto / rts statuses are returns', () => {
+    expect(mapStatus('recd_at_rev_hub')).toEqual({ state: 'in_transit' });
+    const fwd = ['new', 'picked', 'received_from_client_warehouse', 'recd_at_rev_hub', 'recd_at_fwd_hub', 'recd_at_fwd_dc', 'assigned_for_delivery', 'ofd', 'delivered', 'cid', 'nc', 'na', 'on_hold', 'pincode_updated', 'ewb_on_hold', 'pending_inscan', 'lost'];
+    for (const s of fwd) expect(mapStatus(s)?.state, s).not.toBe('rto');
+    for (const s of ['rto', 'rts', 'rts_in_process', 'rto_nd', 'rts_nd', 'rto_d', 'rts_d']) expect(mapStatus(s)?.state, s).toBe('rto');
+  });
   it('maps the lifecycle statuses', () => {
     expect(mapStatus('picked')?.state).toBe('in_transit');
     expect(mapStatus('ofd')?.state).toBe('out_for_delivery');
