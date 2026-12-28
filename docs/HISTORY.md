@@ -2,6 +2,8 @@
 
 Dated notes, newest at the top then oldest-first below. Read the section you need with grep; do not load the whole file.
 
+**2026-12-28 · Both Shadowfax accounts book as `Regular`.** Both live accounts now offer `Large, Regular, Surface`, and the owner chose `Regular` for both. Changed in migration 0102, renamed `0102_shadowfax_weight_options_regular.sql` so a database that ran an earlier version gets the change. Replaces the `Surface` decision of 2026-12-27; tokens and rate cards stay separate.
+
 **2026-12-27 · Product Details in Track.** The Product / SKU column is now Product Details: product name, number of products and SKU, one line each (the total quantity was removed from the cell the same day). The eye lists every product with its own SKU and quantity (`item_list` in `GET /v1/shipments/list`). Admin > All shipments has the same column in place of Product names and SKU (`ProductCell` in `components/Kit.jsx`, shared), and its export (also used by RTO centre) lists product names, SKUs and quantities.
 
 **2026-12-27 · Shadowfax Brand books as `Surface`.** Both live accounts answer the pincode check with `Large, Surface`, never `Regular`, and Shadowfax's order service for Brand is confirmed as `Surface`. Changed in migration 0102, renamed `0102_shadowfax_direct_weight_options.sql` so a database that ran its first version gets the change. The Brand token and flat rates stay separate.
