@@ -15,7 +15,7 @@ export function startFakeShadowfax({ port = 4777, tokens = ['sfx-test-token', 's
     const url = new URL(req.url, 'http://x'); const path = url.pathname.replace(/^\/api/, ''); const key = `${req.method} ${path}`; count(key);
     const token = tokens.find((t) => req.headers.authorization === `Token ${t}`);
     if (!token) return send(res, 401, { message: 'Invalid token.' });
-    if (key === 'GET /v1/clients/serviceability/') return send(res, 200, (url.searchParams.get('pincodes') || '').split(',').filter((p) => p && !mode.unserved.has(p)).map((p) => ({ code: Number(p), services: ['Large', 'Surface'] })));
+    if (key === 'GET /v1/clients/serviceability/') return send(res, 200, (url.searchParams.get('pincodes') || '').split(',').filter((p) => p && !mode.unserved.has(p)).map((p) => ({ code: Number(p), services: ['Large', 'Regular', 'Surface'] })));
     if (key === 'POST /v3/clients/orders/') {
       const b = await read(req); stats.bodies.push(b); stats.orderTokens.push(token);
       if (mode.refuse) return send(res, 200, { message: 'Failure', errors: mode.refuse });

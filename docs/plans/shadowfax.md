@@ -29,7 +29,7 @@
 - Adds two providers, each with one service:
   - "Shadowfax Surface (direct)" on `shadowfax-surface`, mode surface;
   - "Shadowfax Brand (direct)" on `shadowfax-brand`.
-- `external_service_id` = 'Surface' (order_service), so both count as bookable.
+- `external_service_id` = 'Regular' (order_service, both accounts since 2026-12-28), so both count as bookable.
 - The Shadowfax services that come through Lorrigo and Shiprocket stay as they are, separate rows.
 - Sellers still see nothing until an admin assigns them and publishes a rate card.
 

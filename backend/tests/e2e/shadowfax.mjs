@@ -18,7 +18,7 @@ const fake = startFakeShadowfax({ port: 4777 });
 
 const svc = (await db.query(`SELECT cs.id, cs.code, p.code AS provider FROM courier_services cs JOIN courier_providers p ON p.id = cs.provider_id WHERE p.aggregator = 'shadowfax-surface' AND cs.code = 'shadowfax-surface-0-5-kg'`)).rows[0];
 const options = (await db.query(`SELECT cs.display_name || '|' || cs.external_service_id AS o FROM courier_services cs JOIN courier_providers p ON p.id = cs.provider_id WHERE p.aggregator LIKE 'shadowfax-%' AND cs.is_active ORDER BY 1`)).rows.map((r) => r.o);
-T('Exactly eight Shadowfax weight options are active: 0.25, 0.5, 2 and 5 Kg for Surface and for Brand', !!svc && JSON.stringify(options) === JSON.stringify([['Brand', 'Surface'], ['Surface', 'Surface']].flatMap(([a, s]) => ['0.25', '0.5', '2', '5'].map((w) => `Shadowfax ${a} - ${w} Kg|${s}`))), JSON.stringify(options));
+T('Exactly eight Shadowfax weight options are active: 0.25, 0.5, 2 and 5 Kg for Surface and for Brand', !!svc && JSON.stringify(options) === JSON.stringify([['Brand', 'Regular'], ['Surface', 'Regular']].flatMap(([a, s]) => ['0.25', '0.5', '2', '5'].map((w) => `Shadowfax ${a} - ${w} Kg|${s}`))), JSON.stringify(options));
 
 let jar = ''; let csrf = '';
 const call = async (m, p, b) => {
@@ -55,7 +55,7 @@ const ships = (await db.query(`SELECT awb, provider_shipment_id, shipping_charge
 T('Each has its own Shadowfax AWB, also kept as the id cancel uses', ships.length === 3 && ships.every((s) => /^SF\d+FAKE$/.test(s.awb) && s.provider_shipment_id === s.awb));
 T('Wallet charged once each, with GST (₹51 + 18%)', (await wallet()) === START - ships.reduce((s, x) => s + gross(Number(x.shipping_charge_paise)), 0) && Number(ships[0].shipping_charge_paise) === 5100);
 const ob = fake.stats.bodies.at(-1);
-T('The order sent has the documented fields (kg, prepaid, pickup + return address, products)', ob.order_details.actual_weight === 0.3 && ob.order_details.payment_mode === 'prepaid' && ob.order_details.cod_amount === 0 && ob.order_details.order_service === 'Surface' && ob.customer_details.pincode === 400002 && ob.pickup_details.pincode === 400001 && ob.return_details.contact === '9876543210' && ob.product_details[0].price === 500, JSON.stringify(ob.order_details));
+T('The order sent has the documented fields (kg, prepaid, pickup + return address, products)', ob.order_details.actual_weight === 0.3 && ob.order_details.payment_mode === 'prepaid' && ob.order_details.cod_amount === 0 && ob.order_details.order_service === 'Regular' && ob.customer_details.pincode === 400002 && ob.pickup_details.pincode === 400001 && ob.return_details.contact === '9876543210' && ob.product_details[0].price === 500, JSON.stringify(ob.order_details));
 T('One serviceability check and one create per parcel', fake.stats.calls['GET /v1/clients/serviceability/'] === 3 && fake.stats.calls['POST /v3/clients/orders/'] === 3, JSON.stringify(fake.stats.calls));
 
 // 2. COD, unserved pincode, refusal at HTTP 200
@@ -132,7 +132,7 @@ await db.query(`INSERT INTO rate_card_rates (rate_card_id, service_id, zone_code
 const wb = await wallet(); const [bo] = await makeOrders(1);
 b = await batchDone([bo]);
 const bs = (await db.query('SELECT id, awb, state::text AS state, shipping_charge_paise FROM shipments WHERE order_id = $1', [bo])).rows[0];
-T('A Brand order is booked with the Brand token as service Surface', b?.assigned === 1 && fake.stats.orderTokens.at(-1) === 'sfx-brand-token' && fake.stats.bodies.at(-1).order_details.order_service === 'Surface', JSON.stringify([b?.results, fake.stats.orderTokens.at(-1)]));
+T('A Brand order is booked with the Brand token as service Regular', b?.assigned === 1 && fake.stats.orderTokens.at(-1) === 'sfx-brand-token' && fake.stats.bodies.at(-1).order_details.order_service === 'Regular', JSON.stringify([b?.results, fake.stats.orderTokens.at(-1)]));
 T('A Brand order is charged from the Brand rate card', Number(bs?.shipping_charge_paise) === 6000 && (await wallet()) === wb - gross(6000));
 const brandHook = (token) => fetch(API + '/v1/webhooks/aggregators/shadowfax-brand', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Token ${token}` }, body: JSON.stringify({ awb_number: bs?.awb, event: 'picked', status: 'Picked', event_timestamp: '2026-12-24 10:00:00' }) }).then((r) => r.status);
 T('The Brand callback refuses the Surface token', (await brandHook(HOOK)) === 401);
@@ -155,7 +155,7 @@ for (const [i, o] of all.entries()) {
 T('Each of the eight options books on its account, at its own rate card price', all.length === 8 && !wrong.length, JSON.stringify(wrong));
 
 // 8. an admin can correct the Shadowfax order service although the weight options share it
-const patch = await acall('PATCH', `/v1/admin/courier-services/${brand.id}`, { externalServiceId: 'Surface' });
+const patch = await acall('PATCH', `/v1/admin/courier-services/${brand.id}`, { externalServiceId: 'Regular' });
 T('A courier id shared by the weight options can be saved', patch.s === 200, JSON.stringify(patch));
 
 console.log(out.join('\n'));
