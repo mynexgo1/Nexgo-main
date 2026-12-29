@@ -1,11 +1,11 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { apiFetch, ApiError } from '@/lib/api';
+import { apiFetch, ApiError, WALLET_CHANGED_EVENT } from '@/lib/api';
 import { useAppState } from '@/lib/AppStateContext';
-import { ONBOARDING_EVENT, kycProgress, onboardingStep } from '@/lib/onboarding';
+import { ONBOARDING_EVENT, kycProgress, onboardingStep, setupOpen, shipReady } from '@/lib/onboarding';
 import * as T from '@/lib/theme';
 import { BLUE, Btn, CARD } from './Kit';
 
@@ -40,10 +40,10 @@ function KycProgress({ me, mobile }) {
   );
 }
 
-/** "Get ready to ship": what is still missing before the first booking (warehouse, couriers, wallet money). Hidden once all three are done. */
+/** "Get ready to ship": what is still missing before the first booking (warehouse, couriers, wallet money). Gone for good once all three are done. */
 function ShipChecklist({ me, mobile }) {
-  const s = me?.setup;
-  if (!s || (s.warehouse && s.couriers && s.wallet)) return null;
+  if (shipReady(me)) return null;
+  const s = me.setup;
   const items = [
     [s.warehouse, 'Add a pickup warehouse', 'Where couriers collect parcels', '/settings/warehouse', 'Add warehouse'],
     [s.couriers, 'Couriers assigned', 'NEXGO enables couriers and rates for your account; contact support if this stays open', '/support/tickets', 'Contact support'],
@@ -104,8 +104,22 @@ export default function OnboardingGate({ children, mobile }) {
   useEffect(() => { const t = setTimeout(() => setLoaded(true), 1500); return () => clearTimeout(t); }, []);
   const pathname = usePathname();
   const { showToast } = useAppState();
-  const load = useCallback(() => apiFetch('/v1/seller/me').then(setMe).catch(() => setMe(null)).finally(() => setLoaded(true)), []);
+  const lastRead = useRef(0);
+  // A failed check keeps the last known status, so a card neither disappears nor returns because of a network error.
+  const load = useCallback(() => { lastRead.current = Date.now(); return apiFetch('/v1/seller/me').then(setMe).catch(() => {}).finally(() => setLoaded(true)); }, []);
   useEffect(() => { load(); window.addEventListener(ONBOARDING_EVENT, load); return () => window.removeEventListener(ONBOARDING_EVENT, load); }, [load]);
+
+  // While a setup card is showing, check again on every page change, when the tab is shown again, after a recharge and once a minute: a step finished by an
+  // admin (KYC, couriers, wallet money) then ticks itself and the last one removes the card without a refresh. Nothing is asked once the setup is complete.
+  const open = setupOpen(me);
+  useEffect(() => {
+    if (!open) return undefined;
+    const check = () => { if (document.visibilityState === 'visible' && Date.now() - lastRead.current > 2000) load(); };
+    check();
+    window.addEventListener(WALLET_CHANGED_EVENT, load); document.addEventListener('visibilitychange', check);
+    const interval = setInterval(check, 60000);
+    return () => { clearInterval(interval); window.removeEventListener(WALLET_CHANGED_EVENT, load); document.removeEventListener('visibilitychange', check); };
+  }, [open, pathname, load]);
 
   // The welcome card lives on the dashboard only. Elsewhere a seller who has not accepted yet gets one short toast per visit.
   const needsAgreement = onboardingStep(me) === 'agreement';

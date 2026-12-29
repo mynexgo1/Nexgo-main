@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isBlocked, kycProgress, onboardingStep } from '../lib/onboarding.js';
+import { isBlocked, kycProgress, onboardingStep, setupOpen, shipReady } from '../lib/onboarding.js';
 
 const me = (agreementAccepted, kycStatus, kycEnforced = true) => ({ onboarding: { agreementAccepted, kycStatus, kycEnforced } });
 
@@ -42,4 +42,17 @@ test('KYC progress counts completed steps and hides once verified', () => {
   assert.match(p(true, 'rejected').steps[1].hint, /Rejected/);
   assert.equal(p(true, 'verified'), null);
   assert.equal(kycProgress(null), null);
+});
+
+test('the setup cards show until every step is done, then the status is not asked again', () => {
+  const setup = (warehouse, couriers, wallet) => ({ ...me(true, 'verified'), setup: { warehouse, couriers, wallet } });
+  for (const missing of [[false, true, true], [true, false, true], [true, true, false]]) {
+    assert.equal(shipReady(setup(...missing)), false);
+    assert.equal(setupOpen(setup(...missing)), true);
+  }
+  assert.equal(shipReady(setup(true, true, true)), true);
+  assert.equal(setupOpen(setup(true, true, true)), false);
+  assert.equal(setupOpen({ ...setup(true, true, true), ...me(true, 'pending_review') }), true); // KYC card still up
+  assert.equal(setupOpen(null), false); // nothing known yet, or an older API
+  assert.equal(shipReady({}), true);
 });
