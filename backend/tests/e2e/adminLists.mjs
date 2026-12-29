@@ -92,6 +92,43 @@ const twoRow = (await call('GET', `/v1/admin/shipments?q=${two.awb}`)).j.items.f
 T('shipments: Product Details lists each product with its own SKU and quantity', twoRow?.products === 2 && twoRow.quantity === 3 && JSON.stringify(twoRow.item_list) === JSON.stringify([{ name: 'Cotton Cap', sku: 'ZZ-1', quantity: 2 }, { name: 'Hooded Shirt', sku: 'AA-9', quantity: 1 }]), JSON.stringify(twoRow?.item_list));
 T('shipments: bad status rejected', (await call('GET', '/v1/admin/shipments?state=nope')).s === 400);
 T('bad offset is rejected', (await call('GET', '/v1/admin/orders?offset=-1')).s === 400);
+// ---- the seller's first-time setup card ("Get ready to ship"): money added by Razorpay or an admin finishes the wallet step for good, the debit limit alone never does
+const newSeller = async (tag) => {
+  let sj = ''; let sc = '';
+  const c = async (m, p, b) => {
+    const r = await fetch(API + p, { method: m, headers: { 'content-type': 'application/json', ...(sj ? { cookie: sj } : {}), ...(m !== 'GET' && sc ? { 'x-csrf-token': sc } : {}) }, body: b ? JSON.stringify(b) : undefined });
+    const set = r.headers.getSetCookie?.() ?? [];
+    if (set.length) { const kv = Object.fromEntries(sj.split('; ').filter(Boolean).map((x) => x.split(/=(.*)/s).slice(0, 2))); for (const x of set) { const [k, v] = x.split(';')[0].split(/=(.*)/s); kv[k] = v; } sj = Object.entries(kv).map(([k, v]) => `${k}=${v}`).join('; '); sc = decodeURIComponent(kv.nx_csrf || ''); }
+    return { s: r.status, j: await r.json().catch(() => null) };
+  };
+  const email = `setup${tag}${Date.now()}@example.com`;
+  await c('POST', '/v1/auth/signup', { fullName: 'Setup Tester', email, password: 'Str0ng-Passw0rd!x', businessName: `Setup ${tag}`, legalName: `Setup ${tag}`, phone: '9876543210' });
+  const id = (await db.query('SELECT m.seller_id AS id FROM seller_memberships m JOIN users u ON u.id = m.user_id WHERE u.email = $1', [email])).rows[0].id;
+  return { c, id, setup: async () => (await c('GET', '/v1/seller/me')).j?.setup };
+};
+const entry = (id, type, paise, ref) => db.query("INSERT INTO wallet_entries (seller_id, entry_type, amount_paise, reference_type, reference_id, idempotency_key, description) VALUES ($1, $2::wallet_entry_type, $3, $4, 'setup', $5, 'setup test')", [id, type, paise, ref, `setup-${ref}-${Date.now()}-${Math.random()}`]);
+const note = (id, type, paise) => call('POST', `/v1/admin/sellers/${id}/wallet-notes`, { type, amountPaise: paise, reason: 'Setup test' });
+const s1 = await newSeller('a');
+T('Setup: a new seller has no step done', JSON.stringify(await s1.setup()) === JSON.stringify({ warehouse: false, couriers: false, wallet: false }), JSON.stringify(await s1.setup()));
+const limit = await call('PATCH', `/v1/admin/sellers/${s1.id}/poc`, { walletDebitLimitPaise: 2000000 });
+T('Setup: a debit limit of 20,000 alone does not finish the wallet step', limit.s === 200 && (await s1.setup()).wallet === false, String(limit.s));
+await entry(s1.id, 'debit', 2000000, 'shipment'); await entry(s1.id, 'credit', 5000, 'shipment_cancel'); await entry(s1.id, 'debit', 5000, 'shipment');
+T('Setup: shipping charges and a refund are not money added (wallet at -20,000)', (await s1.setup()).wallet === false);
+const plus = await note(s1.id, 'credit', 1000000);
+T('Setup: the admin adds 10,000 and the wallet is still at -10,000: done', plus.j?.walletBalancePaise === -1000000 && (await s1.setup()).wallet === true, JSON.stringify(plus.j));
+const zero = await note(s1.id, 'credit', 1000000);
+T('Setup: ...and still done when it reaches exactly 0', zero.j?.walletBalancePaise === 0 && (await s1.setup()).wallet === true, JSON.stringify(zero.j));
+const s2 = await newSeller('b'); await note(s2.id, 'debit', 50000);
+T('Setup: a minus entry by the admin finishes the wallet step too', (await s2.setup()).wallet === true);
+const s3 = await newSeller('c'); await entry(s3.id, 'credit', 100000, 'wallet_recharge'); await entry(s3.id, 'debit', 100000, 'shipment');
+T('Setup: a Razorpay recharge that is spent again keeps the step done', (await s3.setup()).wallet === true);
+await s3.c('POST', '/v1/warehouses', { name: 'Main', warehouseType: 'primary', contactName: 'Owner', phone: '9876543210', addressLine1: '5 Test Lane', city: 'Mumbai', state: 'Maharashtra', pincode: '400001' });
+const svcId = (await db.query('SELECT id FROM courier_services LIMIT 1')).rows[0].id;
+const access = (state) => call('PUT', `/v1/admin/sellers/${s3.id}/courier-access`, { serviceId: svcId, accountMode: 'platform', state, codEnabled: true, autoAssignEligible: true });
+T('Setup: a warehouse finishes its step, couriers are still open', (await s3.setup()).warehouse === true && (await s3.setup()).couriers === false);
+const on = await access('enabled'); const afterOn = await s3.setup(); const off = await access('disabled');
+T('Setup: couriers assigned finishes the last step, and switching them off later does not bring the card back', on.s === 200 && off.s === 200 && afterOn.couriers === true && Object.values(await s3.setup()).every((x) => x === true), JSON.stringify([on.s, off.s, afterOn, await s3.setup()]));
+
 await db.end();
 console.log(out.join('\n'));
 if (out.some((l) => l.startsWith('FAIL'))) process.exit(1);
