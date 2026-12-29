@@ -58,6 +58,7 @@ const orderTabSql = (tab: Tab): string | null => ({
 
 const ORDER_BASE = `o.order_flow <> 'reverse' AND o.state IN ('new','ready_to_ship','cancelled') AND NOT EXISTS (SELECT 1 FROM shipments s2 WHERE s2.order_id = o.id)`;
 const ITEMS = `LEFT JOIN LATERAL (SELECT count(*)::int AS products, COALESCE(sum(quantity),0)::int AS quantity, string_agg(name, ', ' ORDER BY name) AS product_names, string_agg(DISTINCT sku, ', ' ORDER BY sku) AS sku, json_agg(json_build_object('name', name, 'sku', sku, 'quantity', quantity) ORDER BY name) AS item_list FROM order_items WHERE order_id = o.id) it ON true`;
+const PICKUP_ADDRESS = `concat_ws(', ', w.address_line_1, NULLIF(w.address_line_2, ''), w.city, w.state, w.pincode)`;
 const EVENT = `LEFT JOIN LATERAL (SELECT description, location, occurred_at FROM shipment_events WHERE shipment_id = s.id ORDER BY occurred_at DESC LIMIT 1) ev ON true`;
 
 /** The filter conditions for one source. `params[0]` is always the seller. Filters a source cannot satisfy (an order has no courier) exclude it. */
@@ -86,7 +87,7 @@ const ORDER_FROM = `FROM orders o JOIN customers c ON c.id = o.customer_id JOIN 
 const SHIPMENT_COLUMNS = `s.*, o.order_number, o.nexgo_order_id, o.channel, o.payment_mode, o.cod_amount_paise, o.subtotal_paise, o.total_weight_g, o.order_flow, o.created_at AS order_created_at,
   c.full_name AS customer_name, c.phone AS customer_phone, c.city AS customer_city, c.pincode AS customer_pincode, cp.name AS courier_name, cs.display_name AS service_name, cs.service_type,
   c.address_line_1 AS customer_address1, c.address_line_2 AS customer_address2, c.landmark AS customer_landmark, c.state AS customer_state,
-  w.name AS warehouse_name, w.pincode AS warehouse_pincode, w.city AS warehouse_city, it.products, it.quantity, it.product_names, it.sku, it.item_list,
+  w.name AS warehouse_name, w.pincode AS warehouse_pincode, w.city AS warehouse_city, ${PICKUP_ADDRESS} AS pickup_address, it.products, it.quantity, it.product_names, it.sku, it.item_list,
   ev.description AS last_description, ev.location AS last_location, ev.occurred_at AS last_event_at`;
 const ORDER_STATE = `(CASE WHEN o.state = 'cancelled' THEN 'cancelled' WHEN ${READY_SQL} THEN 'ready' ELSE 'failed' END)`;
 const ORDER_COLUMNS = `o.id,
@@ -96,7 +97,7 @@ const ORDER_COLUMNS = `o.id,
    ORDER BY i.finished_at DESC NULLS FIRST LIMIT 1) AS assignment, o.order_number, o.nexgo_order_id, o.channel, o.state AS order_state, ${ORDER_STATE} AS state, ${READY_SQL} AS ready, o.payment_mode, o.cod_amount_paise, o.subtotal_paise, o.total_weight_g, o.created_at,
   o.package_length_mm, o.package_width_mm, o.package_height_mm, o.eway_bill_number, c.full_name AS customer_name, c.phone AS customer_phone, c.city AS customer_city, c.pincode AS customer_pincode,
   c.address_line_1 AS customer_address1, c.address_line_2 AS customer_address2, c.landmark AS customer_landmark, c.state AS customer_state, c.email AS customer_email,
-  o.warehouse_id, w.name AS warehouse_name, w.pincode AS warehouse_pincode, w.city AS warehouse_city, it.products, it.quantity, it.product_names, it.sku, it.item_list`;
+  o.warehouse_id, w.name AS warehouse_name, w.pincode AS warehouse_pincode, w.city AS warehouse_city, ${PICKUP_ADDRESS} AS pickup_address, it.products, it.quantity, it.product_names, it.sku, it.item_list`;
 
 type Row = Record<string, unknown> & { id: string; ts: string; kind: 'shipment' | 'order' };
 

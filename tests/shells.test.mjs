@@ -27,11 +27,11 @@ const load = (file, names, given = {}) => {
 
 const twoProducts = { order_number: 'VC1', product_names: 'Cotton Cap, Hooded Shirt', sku: 'AA-9, ZZ-1', products: 2, quantity: 3, item_list: [{ name: 'Cotton Cap', sku: 'ZZ-1', quantity: 2 }, { name: 'Hooded Shirt', sku: 'AA-9', quantity: 1 }] };
 
-test('Product Details shows name, product count and SKU, and the eye names every product with its quantity', () => {
+test('Product Details shows name, total quantity and SKU, and the eye names every product with its quantity', () => {
   const { ProductCell } = load('Kit.jsx', ['ProductCell']);
   const html = renderToStaticMarkup(createElement(ProductCell, { r: twoProducts }));
-  for (const text of ['>Cotton Cap, Hooded Shirt<', 'Product: 2', 'SKU: AA-9, ZZ-1', 'Products in VC1: Cotton Cap, SKU ZZ-1, quantity 2; Hooded Shirt, SKU AA-9, quantity 1']) assert.ok(html.includes(text), `${text} missing in ${html}`);
-  assert.ok(!html.includes('QTY'), 'the quantity is only in the eye');
+  for (const text of ['>Cotton Cap, Hooded Shirt<', 'QTY: 3', 'SKU: AA-9, ZZ-1', 'Products in VC1: Cotton Cap, SKU ZZ-1, quantity 2; Hooded Shirt, SKU AA-9, quantity 1']) assert.ok(html.includes(text), `${text} missing in ${html}`);
+  assert.ok(!html.includes('Product: '), 'the total quantity replaced the product count');
   const sku = (...skus) => renderToStaticMarkup(createElement(ProductCell, { r: { ...twoProducts, item_list: skus.map((k) => ({ name: 'Cap', sku: k, quantity: 1 })) } }));
   for (const none of ['CUSTOM', 'NA', 'MULTI', '', null]) { const h = sku(none); assert.ok(h.includes('SKU: -<') && h.includes('Cap, SKU -, quantity 1'), `no SKU (${none}) shows -: ${h}`); }
   assert.ok(sku('CUSTOM', 'TS-1').includes('SKU: TS-1<'), 'only the real SKU is listed');
@@ -41,7 +41,7 @@ test('Product Details shows name, product count and SKU, and the eye names every
 test('Track and Admin > All shipments use the same Product Details cell; in Admin it follows Customer & address', () => {
   for (const file of ['LiveTrack.jsx', 'LiveAdminQueues.jsx']) assert.match(source(file), /<ProductCell r=/, file);
   assert.match(source('LiveAdminQueues.jsx'), /'Customer & address', 'Product Details', 'Attempts'/);
-  assert.match(source('LiveTrack.jsx'), /'Order ID', 'Date', 'Customer', 'Product Details', 'Payment'/);
+  assert.match(source('LiveTrack.jsx'), /'Order ID', 'Date', 'Customer', 'Product Details', 'Payment', 'Pickup Address'/);
   assert.match(source('LiveTrack.jsx'), /<Pill state=\{r\.state\} \/>\{bookable\(r\) && .*>Book now<\/Btn>/, 'Book now is a button in Status, only for orders that can be booked');
 });
 

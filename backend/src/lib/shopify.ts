@@ -286,7 +286,7 @@ export async function importOrder(ch: Channel, node: Node): Promise<ImportResult
     const isCod = (node.paymentGatewayNames ?? []).some((g: string) => COD_GATEWAY.test(g)) && total > 0;
     const outstanding = paise(node.totalOutstandingSet); const codAmount = isCod ? Math.min(total, outstanding > 0 ? outstanding : total) : 0; // part-paid COD: collect only what is still owed
 
-    // Missing/odd consignee data still imports (placeholder values) so the order lands in Track > Channel orders where the seller can correct it.
+    // Missing/odd consignee data still imports (placeholder values) so the order lands in Track > Needs Fixing where the seller can correct it.
     const name = String(ship.name || node.customer?.displayName || 'Customer').trim().slice(0, 120).padEnd(2, ' '); const phone = tenDigits(String(ship.phone || node.phone || node.customer?.phone || ''));
     const zip = String(ship.zip ?? '').replace(/\s/g, ''); const pin = /^\d{6}$/.test(zip) ? zip : '000000';
     const first = String(ship.address1 || 'Address missing');

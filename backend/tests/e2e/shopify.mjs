@@ -121,7 +121,7 @@ T("A webhook signed with NEXGO's app secret for that shop is still accepted (sha
 fake.ccLife = 60;
 r = await own('POST', '/v1/channels/shopify/connect-keys', { shop: OWN.shop, clientId: OWN.id, clientSecret: OWN.secret });
 ownRow.id = (await db.query("SELECT id FROM channel_connections WHERE store_url=$1", [`https://${OWN.shop}`])).rows[0].id; // a disconnected row is replaced on reconnect
-// A Shopify order (no box size, no weight, like real stores) lands in Track > Ready to ship, not Channel orders
+// A Shopify order (no box size, no weight, like real stores) lands in Track > Ready to ship, not Needs Fixing
 await own('POST', '/v1/warehouses', { name: 'Main', warehouseType: 'primary', contactName: 'Owner', phone: '9876543210', addressLine1: '5 Test Lane', city: 'Mumbai', state: 'Maharashtra', pincode: '400001' });
 const money = (a) => ({ shopMoney: { amount: String(a) } });
 fake.orders = [{ id: 'gid://shopify/Order/5551', legacyResourceId: '5551', name: '#5551', currencyCode: 'INR', displayFinancialStatus: 'PENDING', displayFulfillmentStatus: 'UNFULFILLED', paymentGatewayNames: ['Cash on Delivery (COD)'], totalWeight: 0, totalPriceSet: money(350), totalOutstandingSet: money(350), totalShippingPriceSet: money(0), totalDiscountsSet: money(0), totalTaxSet: money(0), shippingAddress: { name: 'Shop Buyer', phone: '9876543210', zip: '400002', address1: '12 Road', city: 'Mumbai', province: 'Maharashtra', countryCodeV2: 'IN' }, lineItems: { nodes: [{ sku: 'S1', title: 'Phone case', quantity: 1, requiresShipping: true, originalUnitPriceSet: money(350) }] } }];
