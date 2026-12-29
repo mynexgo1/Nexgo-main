@@ -32,12 +32,17 @@ test('Product Details shows name, product count and SKU, and the eye names every
   const html = renderToStaticMarkup(createElement(ProductCell, { r: twoProducts }));
   for (const text of ['>Cotton Cap, Hooded Shirt<', 'Product: 2', 'SKU: AA-9, ZZ-1', 'Products in VC1: Cotton Cap, SKU ZZ-1, quantity 2; Hooded Shirt, SKU AA-9, quantity 1']) assert.ok(html.includes(text), `${text} missing in ${html}`);
   assert.ok(!html.includes('QTY'), 'the quantity is only in the eye');
+  const sku = (...skus) => renderToStaticMarkup(createElement(ProductCell, { r: { ...twoProducts, item_list: skus.map((k) => ({ name: 'Cap', sku: k, quantity: 1 })) } }));
+  for (const none of ['CUSTOM', 'NA', 'MULTI', '', null]) { const h = sku(none); assert.ok(h.includes('SKU: -<') && h.includes('Cap, SKU -, quantity 1'), `no SKU (${none}) shows -: ${h}`); }
+  assert.ok(sku('CUSTOM', 'TS-1').includes('SKU: TS-1<'), 'only the real SKU is listed');
   assert.match(renderToStaticMarkup(createElement(ProductCell, { r: {} })), /—/, 'an order without products shows a dash');
 });
 
 test('Track and Admin > All shipments use the same Product Details cell; in Admin it follows Customer & address', () => {
   for (const file of ['LiveTrack.jsx', 'LiveAdminQueues.jsx']) assert.match(source(file), /<ProductCell r=/, file);
   assert.match(source('LiveAdminQueues.jsx'), /'Customer & address', 'Product Details', 'Attempts'/);
+  assert.match(source('LiveTrack.jsx'), /'Order ID', 'Date', 'Customer', 'Product Details', 'Payment'/);
+  assert.match(source('LiveTrack.jsx'), /<Pill state=\{r\.state\} \/>\{bookable\(r\) && .*>Book now<\/Btn>/, 'Book now is a button in Status, only for orders that can be booked');
 });
 
 test('Admin > All shipments export has the product columns, each value under its own heading', () => {
