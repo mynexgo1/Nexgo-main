@@ -72,6 +72,7 @@ const TABS = [
 ];
 const CHANNELS = [['single', 'Single created'], ['bulk_upload', 'Bulk upload'], ['shopify', 'Shopify'], ['amazon', 'Amazon'], ['woocommerce', 'WooCommerce'], ['opencart', 'OpenCart'], ['magento', 'Magento']];
 const channelName = (c) => (CHANNELS.find(([k]) => k === c) || [null, title(c || 'single')])[1];
+const CHANNEL = { display: 'inline-block', marginTop: 5, padding: '2px 8px', borderRadius: 6, background: `${T.ACCENT}14`, color: T.ACCENT, fontSize: 11.5, fontWeight: 700 };
 const modeOf = (r) => (/air|express/i.test(r.service_type || '') ? 'Air' : 'Surface');
 const WHATSAPP = { not_sent: 'Not sent', sent: 'Sent', delivered: 'Delivered', read: 'Read', failed: 'Failed' };
 const waTone = (w) => (w === 'read' || w === 'delivered' ? T.GREEN : w === 'failed' ? T.RED : w === 'sent' ? T.ACCENT : T.TEXT_MUTED);
@@ -169,7 +170,7 @@ function Detail({ shipment, mobile, onClose, reload, onChoose, onEdit }) {
       </div>
       {(() => { const n = courierNote(shipment); return n ? <div style={{ marginTop: 12, padding: '8px 10px', borderRadius: 8, background: `${n.tone}14`, color: n.tone, fontSize: 12.5, fontWeight: 650 }}>{n.text}</div> : null; })()}
       {delayed && <div style={{ marginTop: 12, padding: '8px 10px', borderRadius: 8, background: `${T.RED}12`, color: T.RED, fontSize: 12.5, fontWeight: 650 }}>Past its promised delivery date ({day(shipment.promised_delivery_at)}).</div>}
-      {failedOrder ? (shipment.state === 'ready' ? <div style={{ marginTop: 12, padding: '8px 10px', borderRadius: 8, background: `${T.GREEN}14`, color: T.TEXT, fontSize: 12.5, fontWeight: 650 }}>This order is ready. Click “Book now” in the list to choose a courier.</div> : <div style={{ marginTop: 12, padding: '8px 10px', borderRadius: 8, background: `${T.RED}12`, color: T.RED, fontSize: 12.5, fontWeight: 650 }}>This order needs fixing before a courier can be booked. Click “Edit order” below, correct the details (mobile number, address, pincode, weight and size) and save — a courier is assigned right after.</div>) : <Progress state={shipment.state} />}
+      {failedOrder ? (shipment.state === 'ready' ? <div style={{ marginTop: 12, padding: '8px 10px', borderRadius: 8, background: `${T.GREEN}14`, color: T.TEXT, fontSize: 12.5, fontWeight: 650 }}>This order is ready. Click “Book now” in its Status column to choose a courier.</div> : <div style={{ marginTop: 12, padding: '8px 10px', borderRadius: 8, background: `${T.RED}12`, color: T.RED, fontSize: 12.5, fontWeight: 650 }}>This order needs fixing before a courier can be booked. Click “Edit order” below, correct the details (mobile number, address, pincode, weight and size) and save — a courier is assigned right after.</div>) : <Progress state={shipment.state} />}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px 14px', margin: '14px 0', paddingTop: 14, borderTop: `1px solid ${T.DIVIDER}` }}>
         {facts.map(([k, v]) => (
           <div key={k} style={{ minWidth: 0 }}><span style={{ color: T.TEXT_MUTED, fontSize: 10.5, fontWeight: 800, letterSpacing: '.07em', textTransform: 'uppercase' }}>{k}</span><div style={{ marginTop: 4, color: T.TEXT, fontSize: 13, fontWeight: 620, wordBreak: 'break-word' }}>{v}</div></div>
@@ -665,24 +666,23 @@ export default function LiveTrack({ mobile }) {
                   <FitTable className="nx-track" style={{ width: '100%', borderCollapse: 'collapse' }}>
                     <thead><tr>
                       <th style={{ ...HEAD, width: 34 }}><input type="checkbox" aria-label="Select all loaded rows" checked={allOnPage} onChange={togglePage} /></th>
-                      {['Channel', 'Order ID', 'NEXGO order ID', 'Date', 'Payment / Method', 'Customer', 'Carrier / AWB', 'Product Details', 'WhatsApp status', 'Status', ''].map((h) => <th key={h || 'act'} style={HEAD}>{h}</th>)}
+                      {['Order ID', 'Date', 'Customer', 'Product Details', 'Payment', 'Carrier / AWB', 'WhatsApp', 'Status', ''].map((h) => <th key={h || 'act'} style={HEAD}>{h}</th>)}
                     </tr></thead>
-                    {list.loading && !items.length ? <TableSkeleton cols={12} rows={8} /> : <tbody>
+                    {list.loading && !items.length ? <TableSkeleton cols={10} rows={8} /> : <tbody>
                       {items.map((r) => {
-                        const late = isDelayed(r);
+                        const late = isDelayed(r); const cod = r.payment_mode === 'cod';
                         return (
                           <tr key={r.id} onClick={() => setSelectedId(r.id === selectedId ? null : r.id)} style={{ cursor: 'pointer', background: r.id === selectedId ? 'rgba(56,119,252,.09)' : undefined }}>
                             <td style={CELL} onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label={`Select ${r.order_number}`} checked={picked.has(r.id)} onChange={() => toggleOne(r)} /></td>
-                            <td style={{ ...CELL, whiteSpace: 'nowrap' }}>{channelName(r.channel)}</td>
-                            <td style={CELL}><b>{r.order_number}</b>{(r.tags || []).length > 0 && <small style={{ ...SUB, color: T.ACCENT }}>{r.tags.map((t) => `#${t}`).join(' ')}</small>}</td>
-                            <td style={CELL}><span style={{ fontFamily: T.MONO, fontSize: 12 }}>{r.nexgo_order_id}</span></td>
-                            <td style={{ ...CELL, whiteSpace: 'nowrap' }}>{day(r.booked_at)}<small style={SUB}>{new Date(r.booked_at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}</small></td>
-                            <td style={{ ...CELL, whiteSpace: 'nowrap' }}>{r.payment_mode === 'cod' ? <><b style={{ color: '#6d28d9' }}>COD</b> {inr0(r.cod_amount_paise)}</> : <><b style={{ color: T.TEXT_SECONDARY }}>Prepaid</b> {inr0(r.subtotal_paise)}</>}</td>
+                            <td style={CELL}><b>{r.order_number}</b><small className="nx-nowrap" style={{ ...SUB, fontFamily: T.MONO }}>{r.nexgo_order_id}</small><div><span className="nx-nowrap" style={CHANNEL}>{channelName(r.channel)}</span></div>{(r.tags || []).length > 0 && <small style={{ ...SUB, color: T.ACCENT }}>{r.tags.map((t) => `#${t}`).join(' ')}</small>}</td>
+                            <td style={CELL}><span className="nx-nowrap">{day(r.booked_at)}</span><small style={SUB}>{new Date(r.booked_at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}</small></td>
                             <td style={CELL}><b>{r.customer_name}</b><AddressPeek r={r} /><small style={SUB}>{r.customer_city} · {r.customer_pincode}</small></td>
+                            <td style={CELL}><ProductCell r={r} /></td>
+                            <td style={CELL}><b>{inr0(cod ? r.cod_amount_paise : r.subtotal_paise)}</b><small style={{ ...SUB, fontWeight: 700, color: cod ? '#6d28d9' : T.TEXT_SECONDARY }}>{cod ? 'COD' : 'Prepaid'}</small></td>
                             <td style={CELL}>
                               {r.courier_name ? <><b>{r.courier_name}</b><small style={{ ...SUB, display: 'block' }}>{r.service_name}</small></> : <span style={{ color: T.TEXT_MUTED }}>{assigning(r) ? (r.assignment.state === 'running' ? 'Assigning…' : 'Queued') : 'Not assigned'}</span>}
                               {r.awb ? (
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 4 }}>
+                                <div style={{ display: 'flex', flexWrap: 'nowrap', alignItems: 'center', gap: 5, marginTop: 4 }}>
                                   <b style={{ fontFamily: T.MONO, color: T.ACCENT }}>{r.awb}</b>
                                   <button
                                     type="button"
@@ -694,13 +694,9 @@ export default function LiveTrack({ mobile }) {
                                 </div>
                               ) : <span style={{ display: 'block', marginTop: 4, color: T.TEXT_MUTED }}>—</span>}
                             </td>
-                            <td style={CELL}>
-                              <ProductCell r={r} />
-                            </td>
                             <td style={CELL}><span style={{ color: waTone(r.whatsapp_status), fontWeight: 650 }}>{WHATSAPP[r.whatsapp_status] || 'Not sent'}</span></td>
-                            <td style={CELL}><Pill state={r.state} />{(() => { const b = boxOf(r); return b ? <Reason tone="#8A5A00" label="Check box size" text={b} /> : null; })()}{r.state === 'ready' && r.assignment?.reason && <Reason tone={assigning(r) ? T.TEXT_SECONDARY : T.RED} label={assigning(r) ? 'Waiting' : 'Not booked'} text={r.assignment.reason} />}{late && <small style={{ ...SUB, color: T.RED }}>Delayed · due {day(r.promised_delivery_at)}</small>}{(() => { const n = courierNote(r); return n ? <Reason tone={n.tone} label={n.label} text={n.note} /> : null; })()}</td>
+                            <td style={CELL}><Pill state={r.state} />{bookable(r) && <div onClick={(e) => e.stopPropagation()} style={{ width: 'fit-content', marginTop: 6 }}><Btn small primary onClick={() => setChooser([r])}>Book now</Btn></div>}{(() => { const b = boxOf(r); return b ? <Reason tone="#8A5A00" label="Check box size" text={b} /> : null; })()}{r.state === 'ready' && r.assignment?.reason && <Reason tone={assigning(r) ? T.TEXT_SECONDARY : T.RED} label={assigning(r) ? 'Waiting' : 'Not booked'} text={r.assignment.reason} />}{late && <small style={{ ...SUB, color: T.RED }}>Delayed · due {day(r.promised_delivery_at)}</small>}{(() => { const n = courierNote(r); return n ? <Reason tone={n.tone} label={n.label} text={n.note} /> : null; })()}</td>
                             <td style={CELL} onClick={(e) => e.stopPropagation()}><RowMenu label={`Actions for ${r.order_number}`} items={[
-                              ...(bookable(r) ? [{ label: 'Book now', onClick: () => setChooser([r]) }] : []),
                               { label: isUnassigned(r) ? 'Details' : 'Track', onClick: () => setSelectedId(r.id) },
                               ...(r.awb ? [{ label: 'Print label', onClick: () => openDocs('label', [r.id], showToast) }] : []),
                               { label: 'Clone order', onClick: () => cloneRows([r]) },

@@ -238,10 +238,13 @@ export function Peek({ label, title, text, color = T.TEXT_MUTED }) {
 
 // Product Details column (Track, Admin > All shipments): names and SKUs stay on one line each; the eye lists every product with its own SKU and quantity.
 const ONE_LINE = { display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 1, overflow: 'hidden', wordBreak: 'break-all' };
+// Orders without a SKU are saved with a placeholder (manual and bulk: CUSTOM, Shopify: NA, or MULTI for its "n more items" line); it is shown as "-".
+const NO_SKU = ['CUSTOM', 'NA', 'MULTI'];
 const PEEK_ITEMS = 10; // the pop-up cannot be scrolled
 export function ProductCell({ r }) {
-  const list = r.item_list || [];
+  const list = (r.item_list || []).map((i) => ({ ...i, sku: !i.sku || NO_SKU.includes(i.sku) ? '-' : i.sku }));
   if (!list.length) return <span style={{ color: T.TEXT_MUTED }}>—</span>;
+  const skus = [...new Set(list.map((i) => i.sku))].filter((s) => s !== '-').sort().join(', ') || '-';
   const line = { display: 'block', marginTop: 3, color: T.TEXT_SECONDARY, fontSize: 12.5 };
   return (
     <>
@@ -254,7 +257,7 @@ export function ProductCell({ r }) {
           text={<>
             {list.slice(0, PEEK_ITEMS).map((i, n) => (
               <span key={n} style={{ display: 'block', marginTop: 6, paddingTop: 6, borderTop: `1px solid ${T.DIVIDER}` }}>
-                {i.name}<span style={{ display: 'block', color: T.TEXT_SECONDARY, fontSize: 12 }}>QTY: {i.quantity} · SKU: {i.sku || '—'}</span>
+                {i.name}<span style={{ display: 'block', color: T.TEXT_SECONDARY, fontSize: 12 }}>QTY: {i.quantity} · SKU: {i.sku}</span>
               </span>
             ))}
             {list.length > PEEK_ITEMS && <span style={{ display: 'block', marginTop: 6 }}>+ {list.length - PEEK_ITEMS} more</span>}
@@ -262,7 +265,7 @@ export function ProductCell({ r }) {
         />
       </div>
       <small style={line}>Product: {r.products}</small>
-      <small style={{ ...line, ...ONE_LINE }}>SKU: {r.sku || '—'}</small>
+      <small style={{ ...line, ...ONE_LINE }}>SKU: {skus}</small>
     </>
   );
 }

@@ -2,6 +2,8 @@
 
 Dated notes, newest at the top then oldest-first below. Read the section you need with grep; do not load the whole file.
 
+**2026-12-29 · Track table columns.** Order ID now also holds the NEXGO order ID, channel (highlighted) and tags; Payment shows the amount with COD / Prepaid under it; Product Details follows Customer. Nothing was removed, and the export is unchanged. Book now is a button under the status of a ready order (it was in the ⋮ menu). In Product Details (Track and Admin > All shipments) an order without a SKU shows `-`: the saved placeholders `CUSTOM`, `NA` and `MULTI` are not shown.
+
 **2026-12-28 · Both Shadowfax accounts book as `Regular`.** Both live accounts now offer `Large, Regular, Surface`, and the owner chose `Regular` for both. Changed in migration 0102, renamed `0102_shadowfax_weight_options_regular.sql` so a database that ran an earlier version gets the change. Replaces the `Surface` decision of 2026-12-27; tokens and rate cards stay separate.
 
 **2026-12-27 · Product Details in Track.** The Product / SKU column is now Product Details: product name, number of products and SKU, one line each (the total quantity was removed from the cell the same day). The eye lists every product with its own SKU and quantity (`item_list` in `GET /v1/shipments/list`). Admin > All shipments has the same column in place of Product names and SKU (`ProductCell` in `components/Kit.jsx`, shared), and its export (also used by RTO centre) lists product names, SKUs and quantities.
