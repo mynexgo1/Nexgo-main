@@ -74,7 +74,7 @@ const b2 = await waitBatch(q.j.id);
 T('Shipment cancel finishes with 100 refunded', !!b2 && b2.cancelled === 1 && Number(b2.refunded_paise ?? b2.refundedPaise) === 10000, JSON.stringify(b2));
 T('Wallet is back to 4,800 (refund once)', (await wallet()) === 480000);
 d = await dash();
-T('After cancelling a pushed shipment: 2 pickups pending, 2 shipped, 3 cancelled in total', d.pipeline.pickup_pending === 2 && d.metrics.shipped === 2 && d.pipeline.cancelled === 3, JSON.stringify([d.pipeline.pickup_pending, d.metrics.shipped, d.pipeline.cancelled]));
+T('After cancelling a pushed shipment: 2 pickups pending, 2 shipped, its order waits in Ready to ship again (2), still 2 cancelled', d.pipeline.pickup_pending === 2 && d.metrics.shipped === 2 && d.pipeline.ready_to_ship === 2 && d.pipeline.cancelled === 2, JSON.stringify(d.pipeline));
 q = await call('POST', '/v1/shipments/cancel-batch', { shipmentIds: [booked[0]] });
 T('Cancelling the same shipment again does nothing and refunds nothing more', (q.j?.queued ?? 0) === 0 && (await wallet()) === 480000, JSON.stringify(q.j));
 T('Decisions: pickups waiting now 2', (await dash()).queue.pickup.pending === 2);

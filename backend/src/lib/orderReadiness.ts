@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { NOT_SENT, given } from '../shared/orderValues.js';
 
 /**
  * Is an order complete enough to be sent to a courier? ONE rule, used by every way an order can be booked (manual book, synchronous auto-assign, the assign
@@ -16,7 +17,7 @@ export type ReadinessFacts = {
 };
 export type ReadinessIssue = { code: string; field: string; message: string; action: string };
 
-const FIX = 'Fix it in Track > Needs Fixing, then book again.';
+const FIX = 'Fix it in Track > Ready to ship, then book again.';
 
 export function readinessIssues(f: ReadinessFacts): ReadinessIssue[] {
   const out: ReadinessIssue[] = [];
@@ -24,16 +25,20 @@ export function readinessIssues(f: ReadinessFacts): ReadinessIssue[] {
   if ((f.full_name ?? '').trim().length < 2) add('CUSTOMER_NAME_MISSING', 'customer.fullName', 'The customer name is missing or too short.');
   const digits = (f.phone ?? '').replace(/\D/g, '');
   if (!/^[6-9]\d{9}$/.test(digits.slice(-10))) add('CUSTOMER_PHONE_INVALID', 'customer.phone', 'The customer mobile number is not valid (10 digits starting 6-9).');
-  if ((f.address_line_1 ?? '').trim().length < 3) add('CUSTOMER_ADDRESS_MISSING', 'customer.addressLine1', 'The customer address is missing or too short.');
-  if (!/^\d{6}$/.test(f.pincode ?? '')) add('CUSTOMER_PINCODE_INVALID', 'customer.pincode', 'The delivery pincode must be exactly 6 digits.');
-  if (!(f.city ?? '').length) add('CUSTOMER_CITY_MISSING', 'customer.city', 'The delivery city is missing.');
-  if (!(f.state ?? '').length) add('CUSTOMER_STATE_MISSING', 'customer.state', 'The delivery state is missing.');
+  if (given('addressLine1', f.address_line_1).length < 3) add('CUSTOMER_ADDRESS_MISSING', 'customer.addressLine1', 'The customer address is missing or too short.');
+  if (!/^\d{6}$/.test(given('pincode', f.pincode))) add('CUSTOMER_PINCODE_INVALID', 'customer.pincode', 'The delivery pincode is missing or not 6 digits.');
+  if (!given('city', f.city)) add('CUSTOMER_CITY_MISSING', 'customer.city', 'The delivery city is missing.');
+  if (!given('state', f.state)) add('CUSTOMER_STATE_MISSING', 'customer.state', 'The delivery state is missing.');
   if (!((f.total_weight_g ?? 0) > 0)) add('WEIGHT_MISSING', 'package.weightG', 'The package weight is missing.');
   const dims: [number | null, string, string][] = [[f.package_length_mm, 'package.lengthMm', 'length'], [f.package_width_mm, 'package.widthMm', 'width'], [f.package_height_mm, 'package.heightMm', 'height']];
   for (const [value, field, name] of dims) if (value === null || value === undefined || !(value > 0)) add('DIMENSION_MISSING', field, `The package ${name} is missing.`);
   if (f.payment_mode === 'cod' && !((f.cod_amount_paise ?? 0) > 0)) add('COD_AMOUNT_MISSING', 'codAmountPaise', 'The cash-on-delivery amount is missing.');
   return out;
 }
+
+/** What is missing on a Track order row, in plain sentences (the eye next to "Fix now"). */
+export const missingDetails = (r: Record<string, unknown>): string[] => readinessIssues({ ...r, full_name: r.customer_name, phone: r.customer_phone, address_line_1: r.customer_address1,
+  pincode: r.customer_pincode, city: r.customer_city, state: r.customer_state } as ReadinessFacts).map((i) => i.message);
 
 /** One readable sentence for a toast / failed row; the full list is on the error as `issues`. */
 export function readinessSentence(issues: ReadinessIssue[]): string {
@@ -65,6 +70,7 @@ export async function assertOrderReady(client: PoolClient, sellerId: string, ord
 }
 
 export const READY_SQL = `(char_length(btrim(c.full_name)) >= 2 AND right(regexp_replace(c.phone, '\\D', '', 'g'), 10) ~ '^[6-9][0-9]{9}$' AND char_length(btrim(COALESCE(c.address_line_1, ''))) >= 3
-                AND c.pincode ~ '^[0-9]{6}$' AND COALESCE(c.city, '') <> '' AND COALESCE(c.state, '') <> '' AND o.total_weight_g > 0
+                AND c.pincode ~ '^[0-9]{6}$' AND btrim(COALESCE(c.city, '')) <> '' AND btrim(COALESCE(c.state, '')) <> ''
+                AND c.pincode <> '${NOT_SENT.pincode}' AND lower(btrim(c.address_line_1)) <> lower('${NOT_SENT.addressLine1}') AND lower(btrim(c.city)) <> lower('${NOT_SENT.city}') AND lower(btrim(c.state)) <> lower('${NOT_SENT.state}') AND o.total_weight_g > 0
                 AND o.package_length_mm IS NOT NULL AND o.package_width_mm IS NOT NULL AND o.package_height_mm IS NOT NULL
                 AND (o.payment_mode <> 'cod' OR o.cod_amount_paise > 0))`;

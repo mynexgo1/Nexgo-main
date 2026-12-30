@@ -48,3 +48,10 @@ export function addressLines(first: string, second = '', limit = 200) {
   if (cut < 3 || full.length - cut - 1 > limit) return null;
   return { addressLine1: full.slice(0, cut), addressLine2: full.slice(cut + 1) };
 }
+
+// What a store import writes when the shop did not send a detail (lib/shopify.ts). It fills the column but is not a real value, so it counts as missing.
+export const NOT_SENT = { addressLine1: 'Address missing', city: 'Unknown', state: 'Unknown', pincode: '000000' };
+export function given(field: keyof typeof NOT_SENT, value: string | null | undefined): string {
+  const v = (value ?? '').trim();
+  return v.toLowerCase() === NOT_SENT[field].toLowerCase() ? '' : v;
+}

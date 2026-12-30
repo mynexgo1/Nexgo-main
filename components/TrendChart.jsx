@@ -44,13 +44,13 @@ export default function TrendChart({ seriesA, seriesB, labelA = 'ORDERS', labelB
         <line x1="0" y1="67" x2={W} y2="67" stroke={T.DIVIDER} strokeWidth="1" />
         <line x1="0" y1="132" x2={W} y2="132" stroke={T.DIVIDER} strokeWidth="1" />
         <line x1="0" y1={H - 2} x2={W} y2={H - 2} stroke={T.INPUT_BORDER} strokeWidth="1" />
-        <path d={line(seriesB, true)} fill="rgba(56,119,252,.10)" />
+        <path d={line(seriesB, true, MAX)} fill="rgba(56,119,252,.10)" />
         <motion.path
-          d={line(seriesA, false)} fill="none" stroke={T.NAVY} strokeWidth="1.75"
+          d={line(seriesA, false, MAX)} fill="none" stroke={T.NAVY} strokeWidth="1.75"
           initial={{ pathLength: 0 }} animate={{ pathLength: 1 }} transition={{ duration: 0.9, ease: 'easeOut' }}
         />
         <motion.path
-          d={line(seriesB, false)} fill="none" stroke={T.ACCENT} strokeWidth="1.75"
+          d={line(seriesB, false, MAX)} fill="none" stroke={T.ACCENT} strokeWidth="1.75"
           initial={{ pathLength: 0 }} animate={{ pathLength: 1 }} transition={{ duration: 0.9, ease: 'easeOut', delay: 0.08 }}
         />
         {hover && (
@@ -80,3 +80,14 @@ export default function TrendChart({ seriesA, seriesB, labelA = 'ORDERS', labelB
 }
 
 function clamp(n, min, max) { return Math.max(min, Math.min(max, n)); }
+
+// ============================================================================================================
+// OLD DASHBOARD CODE, kept as comments on purpose (30 Dec 2026). It is not used. Do not delete it.
+// It is the code this file had before the new dashboard. To bring a part back, remove the "// " in front of it
+// and put it in place of the new part.
+// ============================================================================================================
+//
+// ---- OLD: lines on the fixed 0 to 150 scale ----
+//         <path d={line(seriesB, true)} fill="rgba(56,119,252,.10)" />
+//           d={line(seriesA, false)} fill="none" stroke={T.NAVY} strokeWidth="1.75"
+//           d={line(seriesB, false)} fill="none" stroke={T.ACCENT} strokeWidth="1.75"

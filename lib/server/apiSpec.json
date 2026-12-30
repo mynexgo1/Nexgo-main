@@ -11186,7 +11186,7 @@
     "tags": [
      "Orders"
     ],
-    "summary": "Rectify an order that never got a courier (Track > Needs Fixing): consignee, payment and parcel can change until a shipment exists.",
+    "summary": "Rectify an order that never got a courier (Track > Ready to ship): consignee, payment and parcel can change until a shipment exists.",
     "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nThe input has extra cross-field checks in code (refine).\n\nSource: `backend/src/routes/operations.ts:367`",
     "operationId": "patch_v1_orders_orderId_details",
     "x-auth": "seller",

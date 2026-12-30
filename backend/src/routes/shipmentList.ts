@@ -6,7 +6,7 @@ import { maskCustomerRows } from '../lib/permissions.js';
 import { IST, pickupPendingSql } from '../lib/metrics.js';
 import { decodeCursor, encodeCursor, keysetBefore, mergeNewestFirst, parseLimit, tsText } from '../lib/paging.js';
 import { requireSeller } from './seller.js';
-import { READY_SQL, publicShipment } from './shipments.js';
+import { publicShipment } from './shipments.js'; import { READY_SQL, missingDetails } from '../lib/orderReadiness.js';
 
 /**
  * Track, loaded a screenful at a time. The browser asks for the first 50 rows, then "50 older than the last one you got" (keyset cursor) as the
@@ -17,12 +17,12 @@ import { READY_SQL, publicShipment } from './shipments.js';
  *   GET /v1/shipments/ids       the ids of everything matching a tab + filters (select all N, assign / cancel all N); up to 5,000
  *   GET /v1/shipments/filters   the seller's couriers / warehouses / channels for the drop-downs
  *
- * Two kinds of rows live in Track: shipments (a courier has the parcel) and orders that have no courier yet (Ready to ship, Exception & Error, and
- * orders cancelled before shipping). Tabs that mix them (All, Exception & Error, Cancelled) read both sources and merge them newest first.
+ * Two kinds of rows live in Track: shipments (a courier has the parcel) and orders that have no courier yet (Ready to ship, and orders
+ * cancelled before shipping). 'failed' is the part of Ready to ship with a missing detail ("Fix now"). Tabs that mix them (All, Cancelled) read both sources and merge them newest first.
  */
 const TABS = ['all', 'ready', 'pickup', 'in_transit', 'out_for_delivery', 'ndr', 'delivered', 'rto', 'lost', 'cancelled', 'failed'] as const;
 type Tab = (typeof TABS)[number];
-const SHIPMENT_TABS: Tab[] = ['all', 'pickup', 'in_transit', 'out_for_delivery', 'ndr', 'delivered', 'rto', 'lost', 'cancelled', 'failed'];
+const SHIPMENT_TABS: Tab[] = ['all', 'pickup', 'in_transit', 'out_for_delivery', 'ndr', 'delivered', 'rto', 'lost', 'cancelled'];
 const ORDER_TABS: Tab[] = ['all', 'ready', 'failed', 'cancelled'];
 
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -49,14 +49,14 @@ function principal(request: FastifyRequest) {
 const shipmentTabSql = (tab: Tab): string | null => ({
   all: 'TRUE', ready: null, pickup: pickupPendingSql('s.'), in_transit: `s.state = 'in_transit'`, out_for_delivery: `s.state = 'out_for_delivery'`, ndr: `s.state = 'ndr'`,
   delivered: `s.state = 'delivered'`, rto: `s.state IN ('rto','rto_in_transit')`, lost: `(s.state = 'lost' OR s.rto_status = 'lost')`, cancelled: `s.state = 'cancelled'`,
-  failed: `(s.courier_cancelled_at IS NOT NULL AND s.state <> 'cancelled')`,
+  failed: null, // a parcel the courier cancelled stays in All with its note
 } as Record<Tab, string | null>)[tab];
 const orderTabSql = (tab: Tab): string | null => ({
-  all: `(o.state = 'cancelled' OR ${READY_SQL})`, ready: `(o.state IN ('new','ready_to_ship') AND ${READY_SQL})`, failed: `(o.state IN ('new','ready_to_ship') AND NOT ${READY_SQL})`,
+  all: 'TRUE', ready: `o.state IN ('new','ready_to_ship')`, failed: `(o.state IN ('new','ready_to_ship') AND NOT ${READY_SQL})`,
   cancelled: `o.state = 'cancelled'`,
 } as Partial<Record<Tab, string>>)[tab] ?? null;
 
-const ORDER_BASE = `o.order_flow <> 'reverse' AND o.state IN ('new','ready_to_ship','cancelled') AND NOT EXISTS (SELECT 1 FROM shipments s2 WHERE s2.order_id = o.id)`;
+const SHIPMENT_BASE = `s.seller_id = $1 AND NOT s.order_released`; const ORDER_BASE = `o.order_flow <> 'reverse' AND o.state IN ('new','ready_to_ship','cancelled') AND NOT EXISTS (SELECT 1 FROM shipments s2 WHERE s2.order_id = o.id AND NOT s2.order_released)`; // a cancelled shipment that gave its order back is not a row of its own
 const ITEMS = `LEFT JOIN LATERAL (SELECT count(*)::int AS products, COALESCE(sum(quantity),0)::int AS quantity, string_agg(name, ', ' ORDER BY name) AS product_names, string_agg(DISTINCT sku, ', ' ORDER BY sku) AS sku, json_agg(json_build_object('name', name, 'sku', sku, 'quantity', quantity) ORDER BY name) AS item_list FROM order_items WHERE order_id = o.id) it ON true`;
 const PICKUP_ADDRESS = `concat_ws(', ', w.address_line_1, NULLIF(w.address_line_2, ''), w.city, w.state, w.pincode)`;
 const EVENT = `LEFT JOIN LATERAL (SELECT description, location, occurred_at FROM shipment_events WHERE shipment_id = s.id ORDER BY occurred_at DESC LIMIT 1) ev ON true`;
@@ -105,7 +105,7 @@ async function fetchSource(client: import('pg').PoolClient, sellerId: string, so
   const tabSql = source === 'shipment' ? shipmentTabSql(tab) : orderTabSql(tab);
   if (!tabSql) return [];
   const params: unknown[] = [sellerId];
-  const where = [source === 'shipment' ? 's.seller_id = $1' : `o.seller_id = $1 AND ${ORDER_BASE}`, tabSql, ...filterSql(f, source, params)];
+  const where = [source === 'shipment' ? SHIPMENT_BASE : `o.seller_id = $1 AND ${ORDER_BASE}`, tabSql, ...filterSql(f, source, params)];
   const idCol = source === 'shipment' ? 's.id' : 'o.id'; const tsCol = source === 'shipment' ? 's.created_at' : 'o.created_at';
   where.push(keysetBefore(cursor, tsCol, idCol, params));
   params.push(take);
@@ -114,14 +114,14 @@ async function fetchSource(client: import('pg').PoolClient, sellerId: string, so
     : (source === 'shipment' ? `${SHIPMENT_COLUMNS}, 'shipment' AS kind, ${tsText(tsCol)} AS ts` : `${ORDER_COLUMNS}, 'order' AS kind, ${tsText(tsCol)} AS ts`);
   const from = source === 'shipment' ? SHIPMENT_FROM(!minimal) : ORDER_FROM;
   const rows = (await client.query(`SELECT ${select} ${from} WHERE ${where.join(' AND ')} ORDER BY ${tsCol} DESC, ${idCol} DESC LIMIT $${params.length}${skip ? ` OFFSET ${Math.floor(skip)}` : ''}`, params)).rows as Row[];
-  return rows;
+  return source === 'order' && !minimal ? rows.map((r) => (r.state === 'failed' ? { ...r, missing: missingDetails(r) } : r)) : rows; // before the customer details are masked
 }
 
 async function countSource(client: import('pg').PoolClient, sellerId: string, source: 'shipment' | 'order', tab: Tab, f: Filters): Promise<number> {
   const tabSql = source === 'shipment' ? shipmentTabSql(tab) : orderTabSql(tab);
   if (!tabSql) return 0;
   const params: unknown[] = [sellerId];
-  const where = [source === 'shipment' ? 's.seller_id = $1' : `o.seller_id = $1 AND ${ORDER_BASE}`, tabSql, ...filterSql(f, source, params)];
+  const where = [source === 'shipment' ? SHIPMENT_BASE : `o.seller_id = $1 AND ${ORDER_BASE}`, tabSql, ...filterSql(f, source, params)];
   const from = source === 'shipment' ? SHIPMENT_FROM(false) : ORDER_FROM;
   return (await client.query<{ n: number }>(`SELECT count(*)::int AS n ${from} WHERE ${where.join(' AND ')}`, params)).rows[0].n;
 }
@@ -191,7 +191,7 @@ export async function shipmentListRoutes(app: FastifyInstance) {
       const counts = Object.fromEntries(TABS.map((t) => [t, 0])) as Record<Tab, number>;
       // One scan per source, every tab counted with FILTER: eleven tabs do not mean eleven queries.
       const sp: unknown[] = [p.sellerId]; const sFilters = filterSql(f, 'shipment', sp);
-      const s = (await client.query(`SELECT ${ship.map((t) => `count(*) FILTER (WHERE ${shipmentTabSql(t)})::int AS "${t}"`).join(', ')} ${SHIPMENT_FROM(false)} WHERE s.seller_id = $1 ${sFilters.map((c) => `AND ${c}`).join(' ')}`, sp)).rows[0] as Record<Tab, number>;
+      const s = (await client.query(`SELECT ${ship.map((t) => `count(*) FILTER (WHERE ${shipmentTabSql(t)})::int AS "${t}"`).join(', ')} ${SHIPMENT_FROM(false)} WHERE ${SHIPMENT_BASE} ${sFilters.map((c) => `AND ${c}`).join(' ')}`, sp)).rows[0] as Record<Tab, number>;
       const op: unknown[] = [p.sellerId]; const oFilters = filterSql(f, 'order', op);
       const o = (await client.query(`SELECT ${ord.map((t) => `count(*) FILTER (WHERE ${orderTabSql(t)})::int AS "${t}"`).join(', ')} ${ORDER_FROM} WHERE o.seller_id = $1 AND ${ORDER_BASE} ${oFilters.map((c) => `AND ${c}`).join(' ')}`, op)).rows[0] as Record<Tab, number>;
       for (const t of ship) counts[t] += s[t] ?? 0;

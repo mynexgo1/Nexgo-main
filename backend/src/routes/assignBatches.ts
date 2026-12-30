@@ -44,13 +44,13 @@ export async function assignBatchRoutes(app: FastifyInstance) {
       // Only this seller's orders that still have no courier.
       const found = await client.query<{ id: string; ready: boolean; state: string; shipped: boolean; awb: string | null; courier: string | null; ship_state: string | null }>(
         `SELECT o.id, o.state::text AS state, ${READY_SQL} AS ready, (sh.id IS NOT NULL) AS shipped, sh.awb, cp.name AS courier, sh.state::text AS ship_state
-           FROM orders o JOIN customers c ON c.id = o.customer_id LEFT JOIN shipments sh ON sh.order_id = o.id LEFT JOIN courier_providers cp ON cp.id = sh.provider_id WHERE o.seller_id = $1 AND o.id = ANY($2::uuid[]) ORDER BY o.id FOR UPDATE OF o`, [p.sellerId, ids]);
+           FROM orders o JOIN customers c ON c.id = o.customer_id LEFT JOIN shipments sh ON sh.order_id = o.id AND NOT sh.order_released LEFT JOIN courier_providers cp ON cp.id = sh.provider_id WHERE o.seller_id = $1 AND o.id = ANY($2::uuid[]) ORDER BY o.id FOR UPDATE OF o`, [p.sellerId, ids]);
       const eligible = { rows: found.rows.filter((r) => !r.shipped && ['new', 'ready_to_ship'].includes(r.state)) };
       const known = new Set(found.rows.map((r) => r.id));
       notQueued = [
         ...ids.filter((x) => !known.has(x)).map((x) => ({ id: x, reason: 'Order not found.' })),
         ...found.rows.filter((r) => r.shipped || !['new', 'ready_to_ship'].includes(r.state)).map((r) => (r.shipped && r.ship_state !== 'cancelled' ? { id: r.id, reason: 'This order already has a courier.', awb: r.awb ?? undefined, courier: r.courier ?? undefined } : { id: r.id, reason: r.state === 'booked' ? 'This order already has a courier.' : `This order is ${r.state}.` })),
-        ...eligible.rows.filter((r) => !r.ready).map((r) => ({ id: r.id, reason: 'Order details are incomplete. Fix it in Track > Needs Fixing, then assign again.' })),
+        ...eligible.rows.filter((r) => !r.ready).map((r) => ({ id: r.id, reason: 'Order details are incomplete. Fix it in Track > Ready to ship, then assign again.' })),
       ];
       // Incomplete orders are NOT queued (the booking would refuse them anyway): they come back as `notReady` so the seller can fix them (ORD-004).
       notReady = eligible.rows.filter((r) => !r.ready).map((r) => r.id);

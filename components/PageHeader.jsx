@@ -8,6 +8,8 @@ import KpiDropdown from './KpiDropdown';
 import FilterDropdown from './FilterDropdown';
 
 const DASH_RANGES = [[1, 'Today'], [7, 'Last 7 days'], [30, 'Last 30 days'], [90, 'Last 90 days'], [0, 'Custom range']];
+// "Customize KPIs" is hidden for now, not removed: set this to true to show it again.
+const SHOW_CUSTOMIZE_KPIS = false;
 const TAP = { scale: 0.96 };
 const TAP_FAST = { duration: 0.08 };
 
@@ -38,7 +40,7 @@ export default function PageHeader({ activeId, isDashboard, mobile, phone }) {
           ))}
           {isDashboard && (
             <>
-              <KpiDropdown mobile={mobile} />
+              {SHOW_CUSTOMIZE_KPIS && <KpiDropdown mobile={mobile} />}
               {dashDays === 0 && (
                 <>
                   <input type="date" aria-label="From date" value={dashRange.from} max={dashRange.to || undefined} onChange={(e) => setDashRange({ ...dashRange, from: e.target.value })} style={dateInput} />
@@ -64,3 +66,12 @@ export default function PageHeader({ activeId, isDashboard, mobile, phone }) {
     </div>
   );
 }
+
+// ============================================================================================================
+// OLD DASHBOARD CODE, kept as comments on purpose (30 Dec 2026). It is not used. Do not delete it.
+// It is the code this file had before the new dashboard. To bring a part back, remove the "// " in front of it
+// and put it in place of the new part.
+// ============================================================================================================
+//
+// ---- OLD: Customize KPIs button, always shown ----
+//               <KpiDropdown mobile={mobile} />

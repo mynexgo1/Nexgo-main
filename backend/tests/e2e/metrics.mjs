@@ -34,10 +34,11 @@ const C = await ship('C', 'rto', { booked: `now() - interval '5 days'`, rto: `no
 await ship('D', 'lost');
 const E = await ship('E', 'cancelled'); await db.query("UPDATE orders SET state = 'cancelled' WHERE id = $1", [E.orderId]);
 await ship('F', 'in_transit'); await ship('G', 'out_for_delivery');
-const H = await ship('H', 'ndr'); await db.query("INSERT INTO ndr_cases (seller_id,shipment_id,reason_code,reason_detail,ndr_reason,courier_notes) VALUES ($1,$2,'courier_ndr','Customer not available','customer_unavailable','x')", [sellerId, H.id]);
+const H = await ship('H', 'ndr'); await db.query("INSERT INTO order_items (order_id, sku, name, quantity, unit_price_paise) VALUES ($1,'S2','Second item',1,1000), ($1,'S3','  second  ITEM ',1,1000)", [H.orderId]); await db.query("INSERT INTO order_items (order_id, sku, name, quantity, unit_price_paise) VALUES ($1,'S2','SECOND item',1,1000), ($1,'MULTI','3 more items',1,1000)", [A.orderId]); await db.query("UPDATE customers SET state = 'MH' WHERE id = (SELECT customer_id FROM orders WHERE id = $1)", [H.orderId]); await db.query("INSERT INTO ndr_cases (seller_id,shipment_id,reason_code,reason_detail,ndr_reason,courier_notes) VALUES ($1,$2,'courier_ndr','Customer not available','customer_unavailable','x')", [sellerId, H.id]);
 await ship('I', 'booked', { booked: `now() - interval '2 hours'` });
 await ship('J', 'booked', { booked: `now() - interval '30 hours'` });
 await ship('K', 'booked', { booked: `now() - interval '30 hours'`, cc: true });
+await db.query("UPDATE shipments SET quote_snapshot = '{\"zone\":\"within_city\"}' WHERE id = ANY($1)", [[A.id, C.id, E.id, H.id]]);
 await mk('L'); // an order still waiting for a courier
 await db.query("INSERT INTO wallet_entries (seller_id,entry_type,amount_paise,reference_type,reference_id,idempotency_key,description) VALUES ($1,'debit',5000,'shipment_rto',$2,$3,'RTO charge')", [sellerId, C.id, 'rto-test-' + Date.now()]);
 // India day boundary: 00:01 IST on 10 Jan 2026 is inside that day, 23:59 IST on 9 Jan is not.
@@ -53,6 +54,21 @@ r = await call('GET', `/v1/analytics/dashboard?from=${from}&to=${today}`);
 const d = r.j;
 T('Dashboard answers', r.s === 200 && !!d.metrics, String(r.s));
 T('Shipped parcels exclude the cancelled one', d.metrics.shipped === 10, 'shipped ' + d.metrics.shipped);
+const zA = d.zoneShipments.find((z) => z.zone === 'Zone A'); const zs = (k) => d.zoneShipments.reduce((a, z) => a + z[k], 0);
+T('Zone A counts 1 delivered, 1 NDR, 1 RTO and leaves the cancelled parcel out', zA.total === 3 && zA.delivered === 1 && zA.ndr === 1 && zA.rto === 1 && zA.other === 0, JSON.stringify(zA));
+T('Zone A: days to deliver (2), couriers add up, and no best courier from only 2 finished parcels', zA.avgDays === 2 && zA.couriers.length === 1 && zA.couriers[0].total === 3 && zA.couriers[0].deliveryRate === 50 && zA.bestCourier === null, JSON.stringify(zA));
+const sw = d.stateShipments[0];
+T('State wise: "MH" and "Maharashtra" are one row with all 10 parcels, 2 of 4 finished delivered', d.stateShipments.length === 1 && sw.name === 'Maharashtra' && sw.total === 10 && sw.delivered === 2 && sw.deliveryRate === 50 && sw.avgDays === 2, JSON.stringify(d.stateShipments));
+const pw = d.productShipments;
+T('Product wise: by product name whatever the capitals or spaces, "3 more items" is not a product, an order with two products counts for both, all 10 parcels under "Item"', pw.length === 2 && pw[0].name === 'Item' && pw[0].total === 10 && pw[1].name.toLowerCase() === 'second item' && pw[1].total === 2 && pw[1].ndr === 1 && pw[1].delivered === 1, JSON.stringify(pw));
+T('Channel wise: all 10 parcels under single created orders', d.channelShipments.length === 1 && d.channelShipments[0].name === 'single' && d.channelShipments[0].total === 10, JSON.stringify(d.channelShipments));
+const days = d.dailyShipments;
+const dayAgo = (n) => new Date(Date.now() + 5.5 * 3600e3 - n * 864e5).toISOString().slice(0, 10);
+T('Daily summary: one row per booking day, newest first, 10 parcels together', days.reduce((a, x) => a + x.total, 0) === 10 && days.every((x, i) => !i || days[i - 1].name > x.name) && days.find((x) => x.name === dayAgo(4))?.total === 1 && days.find((x) => x.name === dayAgo(4))?.delivered === 1, JSON.stringify(days));
+const cw = d.courierShipments[0];
+T('Courier wise: all 10 parcels on the one courier, 2 of 4 finished delivered, no "best" with a single courier', d.courierShipments.length === 1 && cw.total === 10 && cw.delivered === 2 && cw.deliveryRate === 50 && cw.avgDays === 2 && cw.best === false, JSON.stringify(cw));
+T('Zones A to E are always there, and all rows together equal the shipped parcels', d.zoneShipments.length === 6 && zs('total') === 10 && zs('delivered') === 2 && zs('inTransit') === 1 && zs('ofd') === 1 && zs('other') === 4, JSON.stringify(d.zoneShipments));
+T('Orders to ship = shipped (10) + the order still without a courier (1), cancelled left out', d.metrics.ordersToShip === 11, String(d.metrics.ordersToShip));
 T('Delivery rate = delivered / finished (2 of 4 = 50%)', d.metrics.deliveryRate === 50, String(d.metrics.deliveryRate));
 T('RTO rate = returned / finished (1 of 4 = 25%)', d.metrics.rtoRate === 25, String(d.metrics.rtoRate));
 T('NDR rate = parcels with an NDR / shipped (1 of 10 = 10%)', d.metrics.ndrRate === 10, String(d.metrics.ndrRate));

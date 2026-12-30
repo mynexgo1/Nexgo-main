@@ -43,6 +43,7 @@ test('Track and Admin > All shipments use the same Product Details cell; in Admi
   assert.match(source('LiveAdminQueues.jsx'), /'Customer & address', 'Product Details', 'Attempts'/);
   assert.match(source('LiveTrack.jsx'), /'Order ID', 'Date', 'Customer', 'Product Details', 'Payment', 'Pickup Address'/);
   assert.match(source('LiveTrack.jsx'), /<Pill state=\{r\.state\} \/>\{bookable\(r\) && .*>Book now<\/Btn>/, 'Book now is a button in Status, only for orders that can be booked');
+  assert.match(source('LiveTrack.jsx'), /r\.assignment\.state === 'failed'\) && <Reason .*'Waiting' : 'Last booking failed'/, 'only an order whose last booking failed says so; a fresh order shows nothing');
 });
 
 test('Admin > All shipments export has the product columns, each value under its own heading', () => {

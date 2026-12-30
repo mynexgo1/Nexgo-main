@@ -7,7 +7,7 @@ export async function loadBookingDetails(client: PoolClient, sellerId: string, o
     `SELECT o.order_number, o.nexgo_order_id, o.total_weight_g, o.volumetric_weight_g, o.package_length_mm, o.package_width_mm, o.package_height_mm, o.eway_bill_number, (SELECT k.gstin FROM seller_kyc k WHERE k.seller_id = o.seller_id) AS gstin,
             w.id AS wid, w.name AS wname, w.contact_name, w.phone AS wphone, w.email AS wemail, w.address_line_1 AS wa1, w.address_line_2 AS wa2, w.city AS wcity, w.state AS wstate, w.pincode AS wpin,
             c.full_name, c.phone, c.email, c.address_line_1, c.address_line_2, c.landmark, c.city, c.state, c.pincode,
-            s.legal_name, cs.external_service_id, h.external_hub_id, (SELECT count(*)::int FROM booking_attempts ba WHERE ba.order_id = o.id AND ba.state = 'cancelled') AS undone,
+            s.legal_name, cs.external_service_id, h.external_hub_id, (SELECT count(*)::int FROM booking_attempts ba WHERE ba.order_id = o.id AND ba.state = 'cancelled') + (SELECT count(*)::int FROM shipments rs WHERE rs.order_id = o.id AND rs.order_released) AS undone,
             -- Same courier company, same mode, lightest product first (by the platform cost card): what carries the parcel when the chosen product is too light for it.
             ARRAY(SELECT x.external_service_id FROM courier_services x LEFT JOIN LATERAL (SELECT min(r.base_weight_g) AS g FROM rate_card_rates r JOIN rate_cards rc ON rc.id = r.rate_card_id AND rc.seller_id IS NULL AND rc.state = 'active' WHERE r.service_id = x.id) slab ON true
                    WHERE x.provider_id = cs.provider_id AND x.service_type = cs.service_type AND x.id <> cs.id AND x.is_active AND x.external_service_id IS NOT NULL ORDER BY slab.g NULLS LAST, x.code) AS heavier

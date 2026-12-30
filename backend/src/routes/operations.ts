@@ -161,7 +161,7 @@ export async function operationsRoutes(app: FastifyInstance) {
     const { warehouseId } = z.object({ warehouseId: uuid }).parse(request.body);
     return withSellerTransaction(p.sellerId, async (client) => {
       const order = (await client.query<{ state: string; warehouse_id: string; shipment_count: number }>(
-        `SELECT o.state::text, o.warehouse_id, (SELECT count(*)::int FROM shipments s WHERE s.order_id=o.id) AS shipment_count
+        `SELECT o.state::text, o.warehouse_id, (SELECT count(*)::int FROM shipments s WHERE s.order_id=o.id AND NOT s.order_released) AS shipment_count
          FROM orders o WHERE o.id=$1 AND o.seller_id=$2 FOR UPDATE`, [orderId, p.sellerId])).rows[0];
       if (!order) throw Object.assign(new Error('Order not found'), { statusCode: 404 });
       if (order.shipment_count > 0 || !['new', 'ready_to_ship'].includes(order.state)) {
@@ -192,7 +192,7 @@ export async function operationsRoutes(app: FastifyInstance) {
       if (!warehouse) throw Object.assign(new Error('Choose an active pickup warehouse from your account'), { statusCode: 422, code: 'WAREHOUSE_NOT_AVAILABLE' });
       const orders = await client.query<{ id: string; state: string; warehouse_id: string; has_shipment: boolean }>(
         `SELECT o.id, o.state::text, o.warehouse_id,
-                EXISTS (SELECT 1 FROM shipments s WHERE s.order_id=o.id) AS has_shipment
+                EXISTS (SELECT 1 FROM shipments s WHERE s.order_id=o.id AND NOT s.order_released) AS has_shipment
          FROM orders o WHERE o.seller_id=$1 AND o.id=ANY($2::uuid[]) ORDER BY o.id FOR UPDATE OF o`, [p.sellerId, orderIds]);
       if (orders.rows.length !== orderIds.length) throw Object.assign(new Error('One or more selected orders were not found'), { statusCode: 404 });
       if (orders.rows.some((order) => order.has_shipment || !['new', 'ready_to_ship'].includes(order.state))) {
@@ -363,7 +363,7 @@ export async function operationsRoutes(app: FastifyInstance) {
     }
     return { results, created: results.filter((r) => r.ok && !r.existing).length, existing: results.filter((r) => r.existing).length, failed: results.filter((r) => !r.ok).length };
   });
-  // Rectify an order that never got a courier (Track > Needs Fixing): consignee, payment and parcel can change until a shipment exists.
+  // Rectify an order that never got a courier (Track > Ready to ship): consignee, payment and parcel can change until a shipment exists.
   app.patch('/v1/orders/:orderId/details', { preHandler: requireSeller }, async (request) => {
     const p = getPrincipal(request); const orderId = uuid.parse((request.params as { orderId: string }).orderId);
     const input = z.object({
@@ -375,7 +375,7 @@ export async function operationsRoutes(app: FastifyInstance) {
       if (v.paymentMode === 'prepaid' && v.codAmountPaise !== 0) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Prepaid orders cannot have a COD amount', path: ['codAmountPaise'] });
     }).parse(request.body);
     return withSellerTransaction(p.sellerId, async (client) => {
-      const order = (await client.query<{ state: string; total_paise: string; shipments: string }>('SELECT o.state::text, o.total_paise, (SELECT count(*) FROM shipments s WHERE s.order_id=o.id) AS shipments FROM orders o WHERE o.id=$1 AND o.seller_id=$2 FOR UPDATE', [orderId, p.sellerId])).rows[0];
+      const order = (await client.query<{ state: string; total_paise: string; shipments: string }>('SELECT o.state::text, o.total_paise, (SELECT count(*) FROM shipments s WHERE s.order_id=o.id AND NOT s.order_released) AS shipments FROM orders o WHERE o.id=$1 AND o.seller_id=$2 FOR UPDATE', [orderId, p.sellerId])).rows[0];
       if (!order) throw Object.assign(new Error('Order not found'), { statusCode: 404 });
       if (Number(order.shipments) > 0 || !['new', 'ready_to_ship'].includes(order.state)) throw Object.assign(new Error('Only orders without a courier can be edited'), { statusCode: 409 });
       await assertNoOpenBooking(client, orderId);
@@ -423,7 +423,7 @@ export async function operationsRoutes(app: FastifyInstance) {
       if (!SELLER_SETTABLE.has(state)) throw Object.assign(new Error('An order becomes "booked" only when a courier books it. Use Book now or Assign courier instead.'), { statusCode: 409, code: 'ORDER_STATE_SYSTEM_ONLY' });
       if (!(state === 'ready_to_ship' && current.rows[0].state === state) && !transitions[current.rows[0].state].includes(state)) throw Object.assign(new Error(`Cannot transition order from ${current.rows[0].state} to ${state}`), { statusCode: 409, code: 'ORDER_TRANSITION_NOT_ALLOWED' });
       if (state === 'ready_to_ship') await assertOrderReady(client, p.sellerId, orderId); // an incomplete order must not be marked ready (ORD-004)
-      if (state === 'cancelled' && (await client.query('SELECT 1 FROM shipments WHERE order_id=$1 LIMIT 1', [orderId])).rows[0]) throw Object.assign(new Error('This order has a shipment. Cancel the shipment instead; the order follows it.'), { statusCode: 409, code: 'ORDER_HAS_SHIPMENT' });
+      if (state === 'cancelled' && (await client.query('SELECT 1 FROM shipments WHERE order_id=$1 AND NOT order_released LIMIT 1', [orderId])).rows[0]) throw Object.assign(new Error('This order has a shipment. Cancel the shipment instead; the order follows it.'), { statusCode: 409, code: 'ORDER_HAS_SHIPMENT' });
       if (state === 'cancelled') await assertNoOpenBooking(client, orderId);
       const updated = await client.query(`UPDATE orders SET state=$1::order_state,cancelled_at=CASE WHEN $1::order_state='cancelled'::order_state THEN now() ELSE cancelled_at END,updated_at=now() WHERE id=$2 RETURNING *`, [state, orderId]);
       await audit(client, { sellerId: p.sellerId, actorUserId: p.userId, action: 'order.state_changed', targetType: 'order', targetId: orderId, requestId: request.id, metadata: { from: current.rows[0].state, to: state } });

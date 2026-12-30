@@ -68,9 +68,20 @@ const replay = await call('POST', `/v1/shipments/${shipIds[0]}/cancel`, {});
 T('Cancelling an already cancelled shipment again refunds nothing', replay.s === 200 && (await balance()) - before === 600000);
 const active = await call('GET', '/v1/shipments/cancel-batch/active');
 T('No active batch after it finishes', active.j.batch === null);
+// ---- where the cancelled orders go: back to Ready to ship; cancelling them there moves them to Cancelled
+const counts = async () => (await call('GET', '/v1/shipments/summary')).j.counts;
+let c = await counts();
+T('The 60 orders are back in Ready to ship; the 5 orders cancelled there are in Cancelled; no order is listed twice', c.ready === 60 && c.cancelled === 5 && c.pickup === 0 && c.all === 66, JSON.stringify(c));
+const back = (await db.query("SELECT order_id FROM shipments WHERE id = ANY($1::uuid[])", [shipIds.slice(0, 2)])).rows.map((x) => x.order_id);
+const kept = (await db.query('SELECT order_id FROM shipments WHERE id = $1', [shipIds[5]])).rows[0].order_id;
+const second = await call('POST', '/v1/shipments/cancel-batch', { orderIds: back });
+for (let i = 0; i < 60 && (c = await counts()).cancelled < 7; i++) await new Promise((x) => setTimeout(x, 250));
+T('Two of them cancelled again in Ready to ship move to Cancelled; the courier is not asked and nothing is refunded', second.j.queued === 2 && c.ready === 58 && c.cancelled === 7 && c.all === 66 && cancelCalls === 60 && (await balance()) - before === 600000, JSON.stringify(c));
 // another seller cannot see or cancel these
 const other = await call('POST', '/v1/auth/signup', { fullName: 'Other', email: `other${Date.now()}@example.com`, password: 'Str0ng-Passw0rd!x', businessName: 'Other Co', legalName: 'Other Co', phone: '9876543211' });
 const peek = await call('GET', '/v1/shipments/cancel-batch/' + batchId);
 T("Another seller cannot read this seller's batch", peek.s === 404);
+const foreign = await call('POST', '/v1/shipments/cancel-batch', { orderIds: [kept] });
+T("Another seller cannot cancel this seller's order", (foreign.j.queued ?? 0) === 0 && (await db.query('SELECT state::text FROM orders WHERE id = $1', [kept])).rows[0].state === 'ready_to_ship');
 console.log(out.join('\n'));
 fake.close(); await db.end(); process.exit(0);
