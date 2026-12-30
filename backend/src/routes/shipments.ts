@@ -89,7 +89,7 @@ async function whyNotBookable(client: PoolClient, sellerId: string, input: z.inf
 }
 
 export async function prepareBooking(client: PoolClient, p: ReturnType<typeof principal>, input: z.infer<typeof bookingInput>, key: string, manual = false): Promise<{ replay: true; shipment: Record<string, unknown> } | { replay: false; ctx: BookingContext }> {
-    const previous = await client.query('SELECT * FROM shipments WHERE seller_id=$1 AND idempotency_key=$2', [p.sellerId, key]); if (previous.rows[0]) return { replay: true as const, shipment: previous.rows[0] };
+    const previous = await client.query('SELECT * FROM shipments WHERE seller_id=$1 AND idempotency_key=$2 AND NOT order_released', [p.sellerId, key]); if (previous.rows[0]) return { replay: true as const, shipment: previous.rows[0] };
     // The order row is locked until this transaction (which also records the booking attempt) ends: an edit or a cancel that starts now waits and then sees
     // the attempt, so the courier can never be given details the seller is changing at that moment.
     const locked = (await client.query<{ seller_state: string; wh_active: boolean; wh_name: string }>(
@@ -97,7 +97,7 @@ export async function prepareBooking(client: PoolClient, p: ReturnType<typeof pr
     if (!locked) throw Object.assign(new Error('Order not found'), { statusCode: 404 });
     if (locked.seller_state === 'suspended') throw Object.assign(new Error('This account is suspended, so no new shipments can be booked. Please contact support.'), { statusCode: 403, code: 'SELLER_SUSPENDED' });
     if (!locked.wh_active) throw Object.assign(new Error(`The pickup warehouse "${locked.wh_name}" is switched off. Switch it on in Settings > Warehouse, or move the order to another warehouse.`), { statusCode: 422, code: 'WAREHOUSE_INACTIVE' });
-    if ((await client.query('SELECT 1 FROM shipments WHERE seller_id=$1 AND order_id=$2', [p.sellerId, input.orderId])).rows[0]) throw await alreadyBooked(p.sellerId, input.orderId);
+    if ((await client.query('SELECT 1 FROM shipments WHERE seller_id=$1 AND order_id=$2 AND NOT order_released', [p.sellerId, input.orderId])).rows[0]) throw await alreadyBooked(p.sellerId, input.orderId);
     if (manual && (await client.query("SELECT 1 FROM assign_batch_items WHERE seller_id=$1 AND order_id=$2 AND state IN ('queued','running') LIMIT 1", [p.sellerId, input.orderId])).rowCount) {
       throw Object.assign(new Error('A courier assignment is already in progress. Check Track for the result.'), { statusCode: 409, code: 'ASSIGNMENT_IN_PROGRESS' });
     }
@@ -148,7 +148,7 @@ const mustUndo = (e: Error) => Object.assign(e, { undoCourier: true });
 export async function completeBooking(client: PoolClient, p: ReturnType<typeof principal>, requestId: string, ctx: BookingContext, providerBooking: CourierBookingResult, attemptId: string): Promise<{ shipment: Record<string, unknown>; replay: boolean }> {
   const { input, key, zone, selection, price, promisedDays } = ctx;
     const order = (await client.query<{ state: string }>('SELECT state::text FROM orders WHERE id=$1 AND seller_id=$2 FOR UPDATE', [input.orderId, p.sellerId])).rows[0];
-    const existing = (await client.query('SELECT * FROM shipments WHERE order_id=$1 AND seller_id=$2', [input.orderId, p.sellerId])).rows[0];
+    const existing = (await client.query('SELECT * FROM shipments WHERE order_id=$1 AND seller_id=$2 AND NOT order_released', [input.orderId, p.sellerId])).rows[0];
     if (existing && existing.awb === providerBooking.awb) { await settleAttempt(attemptId, 'recorded', undefined, client); return { shipment: existing, replay: true }; } // already recorded
     if (existing || !order || order.state !== 'ready_to_ship') throw mustUndo(Object.assign(new Error('The order changed while the courier was booking it, so that booking is being undone. Nothing was charged.'), { statusCode: 409, code: 'ORDER_CHANGED' }));
     const shipment = await client.query(`INSERT INTO shipments (seller_id,order_id,provider_id,service_id,awb,chargeable_weight_g,shipping_charge_paise,quote_snapshot,idempotency_key,destination_pincode,destination_city,promised_delivery_at,pickup_deadline_at) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,cu.pincode,cu.city,now()+make_interval(days => $10::int),now()+interval '24 hours' FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE o.id=$2 RETURNING *`, [p.sellerId, input.orderId, selection.provider_id, selection.service_id, providerBooking.awb, Math.max(selection.total_weight_g, 1), price.totalPaise, JSON.stringify({ zone, provider: selection.provider_code, providerShipmentId: providerBooking.providerShipmentId, service: selection.service_code, destinationPincode: selection.destination_pincode, paymentMode: selection.payment_mode, price }), key, promisedDays]);
@@ -200,7 +200,7 @@ async function bookDetachedInner(p: ReturnType<typeof principal>, requestId: str
   const { ctx, begun } = prep;
   if (begun.kind === 'busy') { // a double click, another tab or the queue is booking this order right now: wait for that answer
     await waitWhileBusy(begun.attempt.id);
-    const won = (await db.query('SELECT * FROM shipments WHERE seller_id=$1 AND order_id=$2', [p.sellerId, input.orderId])).rows[0];
+    const won = (await db.query('SELECT * FROM shipments WHERE seller_id=$1 AND order_id=$2 AND NOT order_released', [p.sellerId, input.orderId])).rows[0];
     if (won && won.idempotency_key === key) return { shipment: won, replay: true };
     if (won) throw await alreadyBooked(p.sellerId, input.orderId);
     throw bookingInProgress();
@@ -233,19 +233,19 @@ async function bookDetachedInner(p: ReturnType<typeof principal>, requestId: str
 }
 const attemptBooking = (a: Attempt): CourierBookingResult => ({ awb: a.awb!, providerShipmentId: a.provider_shipment_id ?? a.awb!, labelAvailable: true, routingCode: a.routing_code ?? undefined, pickupHubId: a.pickup_hub_id ?? undefined });
 async function alreadyBooked(sellerId: string, orderId: string) {
-  const won = await db.query<{ awb: string; name: string }>('SELECT s.awb, cp.name FROM shipments s JOIN courier_providers cp ON cp.id = s.provider_id WHERE s.seller_id = $1 AND s.order_id = $2', [sellerId, orderId]).then((r) => r.rows[0]).catch(() => undefined);
+  const won = await db.query<{ awb: string; name: string }>('SELECT s.awb, cp.name FROM shipments s JOIN courier_providers cp ON cp.id = s.provider_id WHERE s.seller_id = $1 AND s.order_id = $2 AND NOT s.order_released', [sellerId, orderId]).then((r) => r.rows[0]).catch(() => undefined);
   return Object.assign(new Error(`This order was just booked by another request${won ? ` (AWB ${won.awb}, ${won.name})` : ''}. Nothing was charged twice. Refresh Track to see it.`), { statusCode: 409, code: 'ORDER_ALREADY_BOOKED' });
 }
 
 // ready = nothing is wrong with the order itself, so a courier can be assigned (same checks as diagnose() in lib/failedOrders.js).
 // READY_SQL and assertOrderReady live in lib/orderReadiness.ts (the order routes need them too); re-exported here for the modules that import them from this file.
 export { READY_SQL, assertOrderReady, assertNoOpenBooking };
-
 /** The seller's courier priority list saved before courier rules existed, as a ranking function: lower = tried first; unlisted couriers last. */
 export type CourierRank = (name: string, code: string) => number;
 /** bookDetachedInner plus: a booking refused for lack of money (empty wallet or debit limit used up) tells the seller once an hour in their notifications. */
 export async function bookDetached(p: ReturnType<typeof principal>, requestId: string, input: z.infer<typeof bookingInput>, key: string, manual = false) {
-  try { return await bookDetachedInner(p, requestId, input, key, manual); }
+  const before = (await db.query<{ n: number }>('SELECT count(*)::int AS n FROM shipments WHERE order_id = $1 AND seller_id = $2 AND order_released', [input.orderId, p.sellerId])).rows[0].n; // cancelled bookings of this order: part of the key, so the same key books again instead of returning the cancelled one
+  try { return await bookDetachedInner(p, requestId, input, before ? `${key}:again${before}` : key, manual); }
   catch (e) {
     const code = (e as { code?: string }).code;
     if (manual && (code === 'DEBIT_LIMIT_REACHED' || code === 'INSUFFICIENT_BALANCE')) void notifyFunds(p.sellerId, (e as Error).message);
@@ -288,7 +288,7 @@ export async function assignOneOrder(p: { userId: string; sellerId: string; role
       const order = await client.query<{ state: string }>('SELECT state::text FROM orders WHERE id = $1 AND seller_id = $2 FOR UPDATE', [orderId, p.sellerId]);
       if (!order.rows[0]) return { ok: false as const, error: 'Order not found' };
       if (order.rows[0].state === 'booked') {
-        const had = (await client.query<{ awb: string; name: string }>('SELECT s.awb, cp.name FROM shipments s JOIN courier_providers cp ON cp.id = s.provider_id WHERE s.order_id = $1 AND s.seller_id = $2', [orderId, p.sellerId])).rows[0];
+        const had = (await client.query<{ awb: string; name: string }>('SELECT s.awb, cp.name FROM shipments s JOIN courier_providers cp ON cp.id = s.provider_id WHERE s.order_id = $1 AND s.seller_id = $2 AND NOT s.order_released', [orderId, p.sellerId])).rows[0];
         return had ? { ok: false as const, already: { awb: had.awb, courier: had.name } } : { ok: false as const, error: 'Already assigned to a courier' };
       }
       if (!['new', 'ready_to_ship'].includes(order.rows[0].state)) return { ok: false as const, error: `Order is ${order.rows[0].state}` };
@@ -368,8 +368,8 @@ export const cancelShipment = async (p: ReturnType<typeof principal>, shipmentId
     if (row.state === 'cancelled') return { id: row.id, state: 'cancelled', refundedPaise: 0, replay: true };
     if (!['booked', 'pickup_pending', 'pickup_scheduled'].includes(row.state)) throw Object.assign(new Error('Only shipments that have not been picked up can be cancelled'), { statusCode: 409 });
     await courierAdapter(row.aggregator, row.code).cancel(row.provider_shipment_id ?? row.awb);
-    await client.query(`UPDATE shipments SET state = 'cancelled', cancelled_at = now(), updated_at = now() WHERE id = $1`, [row.id]);
-    await client.query(`UPDATE orders SET state = 'cancelled', updated_at = now() WHERE id = $1`, [row.order_id]);
+    await client.query(`UPDATE shipments SET state = 'cancelled', cancelled_at = now(), updated_at = now(), order_released = (SELECT order_flow <> 'reverse' FROM orders WHERE id = shipments.order_id) WHERE id = $1`, [row.id]);
+    await client.query(`UPDATE orders SET state = CASE WHEN order_flow = 'reverse' THEN 'cancelled' ELSE 'ready_to_ship' END::order_state, updated_at = now() WHERE id = $1`, [row.order_id]); // the order can be booked again; cancelling it in Ready to ship ends it
     await client.query(`INSERT INTO shipment_events (shipment_id, state, occurred_at, description, source) VALUES ($1, 'cancelled', now(), 'Shipment cancelled by seller', 'manual')`, [row.id]);
     const debit = await client.query<{ amount_paise: string; gst_paise: string | null }>(`SELECT COALESCE(SUM(amount_paise), 0)::bigint AS amount_paise, SUM(gst_paise)::bigint AS gst_paise FROM wallet_entries WHERE seller_id = $1 AND reference_type = 'shipment' AND reference_id = $2 AND entry_type = 'debit'`, [p.sellerId, row.id]);
     const refund = Number(debit.rows[0].amount_paise); // the exact debit, GST included when it was charged
@@ -429,7 +429,7 @@ export async function shipmentRoutes(app: FastifyInstance) {
               ${READY_SQL} AS ready
        FROM orders o JOIN customers c ON c.id=o.customer_id JOIN warehouses w ON w.id=o.warehouse_id
        LEFT JOIN LATERAL (SELECT COALESCE(sum(quantity),0)::int AS quantity, string_agg(name, ', ' ORDER BY name) AS product_names FROM order_items WHERE order_id=o.id) it ON true
-       WHERE o.seller_id=$1 AND o.state IN ('new','ready_to_ship','cancelled') AND o.order_flow <> 'reverse' AND NOT EXISTS (SELECT 1 FROM shipments s WHERE s.order_id=o.id)
+       WHERE o.seller_id=$1 AND o.state IN ('new','ready_to_ship','cancelled') AND o.order_flow <> 'reverse' AND NOT EXISTS (SELECT 1 FROM shipments s WHERE s.order_id=o.id AND NOT s.order_released)
        ORDER BY (o.state = 'cancelled'), o.created_at DESC, o.id LIMIT $2 OFFSET $3`, [p.sellerId, page.failedLimit, page.failedOffset])).rows, p, 'orders.view_customer'),
       // Exact totals, so the page can say "showing the latest N of M" instead of silently hiding the rest.
       totals: (await client.query<{ shipments: string; unassigned: string; ready: string; by_state: Record<string, string> | null; pickup_pending: string }>(
@@ -439,7 +439,7 @@ export async function shipmentRoutes(app: FastifyInstance) {
                 u.unassigned, u.ready
          FROM (SELECT count(*) AS unassigned, count(*) FILTER (WHERE ${READY_SQL}) AS ready
                FROM orders o JOIN customers c ON c.id=o.customer_id
-               WHERE o.seller_id=$1 AND o.state IN ('new','ready_to_ship') AND o.order_flow <> 'reverse' AND NOT EXISTS (SELECT 1 FROM shipments s WHERE s.order_id=o.id)) u`, [p.sellerId])).rows[0], }));
+               WHERE o.seller_id=$1 AND o.state IN ('new','ready_to_ship') AND o.order_flow <> 'reverse' AND NOT EXISTS (SELECT 1 FROM shipments s WHERE s.order_id=o.id AND NOT s.order_released)) u`, [p.sellerId])).rows[0], }));
   });
   // Bulk AWB tracking: the current status of up to 500 AWBs in one call, in the order they were given. AWBs that are not this seller's come back
   // with found: false (never another seller's data), so a pasted list with typos is easy to spot.

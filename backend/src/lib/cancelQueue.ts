@@ -55,7 +55,7 @@ async function finishBatchIfDone(batchId: string) {
 /** An order that never got a courier: cancelled in place (nothing to refund). */
 async function cancelPlainOrder(item: Claimed): Promise<number> {
   await withSellerTransaction(item.seller_id, async (client) => {
-    const found = await client.query<{ state: string; shipments: string }>('SELECT o.state::text, (SELECT count(*) FROM shipments s WHERE s.order_id = o.id)::text AS shipments FROM orders o WHERE o.id = $1 AND o.seller_id = $2 FOR UPDATE', [item.order_id, item.seller_id]);
+    const found = await client.query<{ state: string; shipments: string }>('SELECT o.state::text, (SELECT count(*) FROM shipments s WHERE s.order_id = o.id AND NOT s.order_released)::text AS shipments FROM orders o WHERE o.id = $1 AND o.seller_id = $2 FOR UPDATE', [item.order_id, item.seller_id]);
     const row = found.rows[0];
     if (!row) throw Object.assign(new Error('Order not found'), { statusCode: 404 });
     if (row.state === 'cancelled') return;

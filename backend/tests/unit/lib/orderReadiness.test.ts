@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readinessIssues, readinessSentence, readinessError, type ReadinessFacts } from '../../../src/lib/orderReadiness.js';
+import { missingDetails, readinessIssues, readinessSentence, readinessError, type ReadinessFacts } from '../../../src/lib/orderReadiness.js';
 
 const ok = (over: Partial<ReadinessFacts> = {}): ReadinessFacts => ({
   full_name: 'Asha Rao', phone: '+91 98765 43210', address_line_1: '12 MG Road', pincode: '560001', city: 'Bengaluru', state: 'Karnataka',
@@ -8,6 +8,12 @@ const ok = (over: Partial<ReadinessFacts> = {}): ReadinessFacts => ({
 const codes = (f: ReadinessFacts) => readinessIssues(f).map((i) => i.code);
 
 describe('order readiness (one rule for every booking path)', () => {
+  it('treats what a store import writes for a detail the shop did not send as missing', () => {
+    expect(codes(ok({ address_line_1: 'Address missing', pincode: '000000', city: 'Unknown', state: 'unknown ' }))).toEqual(['CUSTOMER_ADDRESS_MISSING', 'CUSTOMER_PINCODE_INVALID', 'CUSTOMER_CITY_MISSING', 'CUSTOMER_STATE_MISSING']);
+    const { full_name, phone, address_line_1, pincode, city, state, ...parcel } = ok({ city: 'Unknown' });
+    expect(missingDetails({ ...parcel, customer_name: full_name, customer_phone: phone, customer_address1: address_line_1, customer_pincode: pincode, customer_city: city, customer_state: state })).toEqual(['The delivery city is missing.']);
+  });
+
   it('a complete prepaid and a complete COD order have no issues', () => {
     expect(readinessIssues(ok())).toEqual([]);
     expect(readinessIssues(ok({ payment_mode: 'cod', cod_amount_paise: 89900 }))).toEqual([]);
@@ -60,7 +66,7 @@ describe('order readiness (one rule for every booking path)', () => {
     expect(e.issues).toHaveLength(4);
     expect(e.message).toMatch(/cannot be booked yet/);
     expect(e.message).toMatch(/package size \(length, width, height\) is missing/); // the three dimension issues are ONE problem for the seller
-    expect(e.message).toMatch(/Track > Needs Fixing/);
+    expect(e.message).toMatch(/Track > Ready to ship/);
     expect(e.message.length).toBeLessThan(300); // sellerSafeMessage cuts at 300: the action must survive
     expect(e.message).not.toMatch(/lorrigo|shiprocket|sql|stack/i);
   });
@@ -74,6 +80,6 @@ describe('order readiness (one rule for every booking path)', () => {
     const s = readinessSentence(readinessIssues(ok({ full_name: '', phone: '1', address_line_1: '', pincode: '1', city: '', state: '', total_weight_g: 0, package_length_mm: null, package_width_mm: null, package_height_mm: null })));
     expect(s).toMatch(/and \d+ more/);
     expect(s.length).toBeLessThan(300);
-    expect(s).toMatch(/Track > Needs Fixing/);
+    expect(s).toMatch(/Track > Ready to ship/);
   });
 });

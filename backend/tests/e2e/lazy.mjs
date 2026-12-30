@@ -46,6 +46,8 @@ await db.query(`
   FROM picked p`, [sellerId, prov.pid, prov2.pid, prov.sid, prov2.sid, stamp, states]);
 await db.query(`UPDATE orders SET state = 'booked' WHERE seller_id = $1 AND id IN (SELECT order_id FROM shipments WHERE seller_id = $1)`, [sellerId]);
 await db.query(`UPDATE shipments SET courier_cancelled_at = now() WHERE seller_id = $1 AND state = 'booked' AND (awb::text ~ '[05]$')`, [sellerId]);
+// some of the cancelled shipments gave their order back (Ready to ship); the others are from before that
+await db.query(`WITH x AS (UPDATE shipments SET order_released = true WHERE seller_id = $1 AND state = 'cancelled' AND awb::text ~ '[0-4].$' RETURNING order_id) UPDATE orders SET state = 'ready_to_ship' WHERE id IN (SELECT order_id FROM x)`, [sellerId]);
 // the other 400 orders have no courier: some incomplete (bad phone), some cancelled
 await db.query(`UPDATE customers SET phone = '1234567890' WHERE id IN (SELECT o.customer_id FROM orders o WHERE o.seller_id = $1 AND NOT EXISTS (SELECT 1 FROM shipments s WHERE s.order_id = o.id) ORDER BY o.order_number LIMIT 90)`, [sellerId]);
 await db.query(`UPDATE orders SET state = 'cancelled' WHERE id IN (SELECT o.id FROM orders o WHERE o.seller_id = $1 AND NOT EXISTS (SELECT 1 FROM shipments s WHERE s.order_id = o.id) ORDER BY o.order_number DESC LIMIT 60)`, [sellerId]);
@@ -66,8 +68,8 @@ const walk = async (query, limit = 50, as = call) => {
 
 // ---- brute force: independent SQL, written differently from the route
 const READY = `(char_length(btrim(c.full_name)) >= 2 AND right(regexp_replace(c.phone, '\\D', '', 'g'), 10) ~ '^[6-9][0-9]{9}$' AND char_length(btrim(coalesce(c.address_line_1,''))) >= 3 AND c.pincode ~ '^[0-9]{6}$' AND coalesce(c.city,'') <> '' AND coalesce(c.state,'') <> '' AND o.total_weight_g > 0 AND o.package_length_mm IS NOT NULL AND o.package_width_mm IS NOT NULL AND o.package_height_mm IS NOT NULL AND (o.payment_mode <> 'cod' OR o.cod_amount_paise > 0))`;
-const SHIP_TAB = { all: 'TRUE', ready: 'FALSE', pickup: `s.state IN ('booked','pickup_pending','pickup_scheduled') AND s.courier_cancelled_at IS NULL`, in_transit: `s.state = 'in_transit'`, out_for_delivery: `s.state = 'out_for_delivery'`, ndr: `s.state = 'ndr'`, delivered: `s.state = 'delivered'`, rto: `s.state IN ('rto','rto_in_transit')`, lost: `s.state = 'lost'`, cancelled: `s.state = 'cancelled'`, failed: `s.courier_cancelled_at IS NOT NULL AND s.state <> 'cancelled'` };
-const ORDER_TAB = { all: `(o.state = 'cancelled' OR ${READY})`, ready: `(o.state IN ('new','ready_to_ship') AND ${READY})`, failed: `(o.state IN ('new','ready_to_ship') AND NOT ${READY})`, cancelled: `o.state = 'cancelled'` };
+const SHIP_TAB = { all: `(s.state <> 'cancelled' OR s.order_released = false)`, ready: 'FALSE', pickup: `s.state IN ('booked','pickup_pending','pickup_scheduled') AND s.courier_cancelled_at IS NULL`, in_transit: `s.state = 'in_transit'`, out_for_delivery: `s.state = 'out_for_delivery'`, ndr: `s.state = 'ndr'`, delivered: `s.state = 'delivered'`, rto: `s.state IN ('rto','rto_in_transit')`, lost: `s.state = 'lost'`, cancelled: `s.state = 'cancelled' AND s.order_released = false`, failed: 'FALSE' };
+const ORDER_TAB = { all: 'TRUE', ready: `o.state IN ('new','ready_to_ship')`, failed: `(o.state IN ('new','ready_to_ship') AND NOT ${READY})`, cancelled: `o.state = 'cancelled'` };
 const brute = async (tab, f = {}) => {
   // shipments
   const sp = [sellerId]; const sc = [SHIP_TAB[tab]]; const sadd = (v) => { sp.push(v); return '$' + sp.length; };
@@ -84,7 +86,7 @@ const brute = async (tab, f = {}) => {
     if (f.pay) oc.push(`o.payment_mode = ${oadd(f.pay)}`);
     if (f.warehouse) oc.push(`w.name = ${oadd(f.warehouse)}`);
     if (f.q) { const p = oadd('%' + f.q + '%'); oc.push(`(o.order_number ILIKE ${p} OR c.full_name ILIKE ${p} OR EXISTS (SELECT 1 FROM order_items i WHERE i.order_id = o.id AND i.name ILIKE ${p}))`); }
-    orders = (await db.query(`SELECT o.id FROM orders o JOIN customers c ON c.id = o.customer_id JOIN warehouses w ON w.id = o.warehouse_id WHERE o.seller_id = $1 AND o.order_flow <> 'reverse' AND o.state IN ('new','ready_to_ship','cancelled') AND NOT EXISTS (SELECT 1 FROM shipments s WHERE s.order_id = o.id) AND ${oc.join(' AND ')}`, op)).rows.map((r) => r.id);
+    orders = (await db.query(`SELECT o.id FROM orders o JOIN customers c ON c.id = o.customer_id JOIN warehouses w ON w.id = o.warehouse_id WHERE o.seller_id = $1 AND o.order_flow <> 'reverse' AND o.state IN ('new','ready_to_ship','cancelled') AND o.id NOT IN (SELECT s.order_id FROM shipments s WHERE s.seller_id = $1 AND s.order_released = false) AND ${oc.join(' AND ')}`, op)).rows.map((r) => r.id);
   }
   return new Set([...ships, ...orders]);
 };
@@ -98,6 +100,12 @@ for (const tab of TABS) {
   const unique = new Set(w.ids).size === w.ids.length;
   T(`Tab ${tab}: ${w.ids.length} rows in ${w.pages} batches of 50, none twice, newest first`, unique && w.sorted, JSON.stringify({ rows: w.ids.length, unique, sorted: w.sorted }));
   T(`Tab ${tab}: exactly the rows an independent query finds, and the first-batch total and the summary agree`, same(new Set(w.ids), b) && w.total === w.ids.length && summary[tab] === w.ids.length, JSON.stringify({ walked: w.ids.length, brute: b.size, total: w.total, summary: summary[tab] }));
+}
+
+// ---- "Fix now": an order with a missing detail is listed in Ready to ship and All with what is missing; a complete one says nothing
+{
+  const rows = (await call('GET', '/v1/shipments/list?tab=ready&limit=1000')).j.items; const fix = rows.filter((r) => r.state === 'failed');
+  T(`Ready to ship lists the ${fix.length} orders to fix with the reason, and the complete ones without`, fix.length > 0 && fix.length === summary.failed && fix.every((r) => r.missing?.length === 1 && /mobile number/.test(r.missing[0])) && rows.some((r) => r.state === 'ready') && rows.every((r) => r.state === 'failed' || !r.missing), JSON.stringify(fix[0]?.missing));
 }
 
 // ---- filters on all records (not just the loaded ones)

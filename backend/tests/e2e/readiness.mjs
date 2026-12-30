@@ -56,6 +56,11 @@ const BREAKS = [
   ['all dimensions missing', "UPDATE orders SET package_length_mm = NULL, package_width_mm = NULL, package_height_mm = NULL WHERE id = $1", 'DIMENSION_MISSING'],
   ['customer address too short', "UPDATE customers SET address_line_1 = 'x' WHERE id = (SELECT customer_id FROM orders WHERE id = $1)", 'CUSTOMER_ADDRESS_MISSING'],
   ['customer city missing', "UPDATE customers SET city = '' WHERE id = (SELECT customer_id FROM orders WHERE id = $1)", 'CUSTOMER_CITY_MISSING'],
+  // what a store import writes when the shop did not send the detail
+  ['pincode not sent by the store', "UPDATE customers SET pincode = '000000' WHERE id = (SELECT customer_id FROM orders WHERE id = $1)", 'CUSTOMER_PINCODE_INVALID'],
+  ['address not sent by the store', "UPDATE customers SET address_line_1 = 'Address missing' WHERE id = (SELECT customer_id FROM orders WHERE id = $1)", 'CUSTOMER_ADDRESS_MISSING'],
+  ['city not sent by the store', "UPDATE customers SET city = 'Unknown' WHERE id = (SELECT customer_id FROM orders WHERE id = $1)", 'CUSTOMER_CITY_MISSING'],
+  ['state not sent by the store', "UPDATE customers SET state = 'Unknown' WHERE id = (SELECT customer_id FROM orders WHERE id = $1)", 'CUSTOMER_STATE_MISSING'],
 ];
 
 const walletBefore = await wallet();
@@ -67,7 +72,7 @@ for (const [label, sql, code] of BREAKS) {
 
   const book = await call('POST', '/v1/shipments/book', { orderId: id, providerCode: svc.pcode, serviceCode: svc.code }, idem());
   T(`[${label}] manual book is refused with ORDER_NOT_READY and the field-level issue ${code}`, book.s === 422 && book.j?.code === 'ORDER_NOT_READY' && Array.isArray(book.j?.issues) && book.j.issues.some((x) => x.code === code) && !book.j.issues.some((x) => x.code === 'ORDER_INCOMPLETE'), `${book.s} ${book.j?.code} ${JSON.stringify((book.j?.issues || []).map((x) => x.code))}`);
-  T(`[${label}] the refusal text is plain (what is wrong and where to fix it)`, /cannot be booked yet/.test(book.j?.error || '') && /Track > Needs Fixing/.test(book.j?.error || ''), (book.j?.error || '').slice(0, 120));
+  T(`[${label}] the refusal text is plain (what is wrong and where to fix it)`, /cannot be booked yet/.test(book.j?.error || '') && /Track > Ready to ship/.test(book.j?.error || ''), (book.j?.error || '').slice(0, 120));
 
   const auto = await call('POST', '/v1/shipments/auto-assign', { orderIds: [id] });
   const r0 = auto.j?.results?.[0];

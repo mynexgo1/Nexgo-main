@@ -36,7 +36,7 @@ export async function cancelBatchRoutes(app: FastifyInstance) {
     const created = await withSellerTransaction(p.sellerId, async (client) => {
       // Only this seller's shipments that can still be cancelled, and orders that never got a courier.
       const ships = shipmentIds.length ? (await client.query<{ id: string }>(`SELECT id FROM shipments WHERE seller_id = $1 AND id = ANY($2::uuid[]) AND state IN ('booked','pickup_pending','pickup_scheduled')`, [p.sellerId, shipmentIds])).rows : [];
-      const ords = orderIds.length ? (await client.query<{ id: string }>(`SELECT o.id FROM orders o WHERE o.seller_id = $1 AND o.id = ANY($2::uuid[]) AND o.state IN ('draft','new','ready_to_ship') AND NOT EXISTS (SELECT 1 FROM shipments s WHERE s.order_id = o.id)`, [p.sellerId, orderIds])).rows : [];
+      const ords = orderIds.length ? (await client.query<{ id: string }>(`SELECT o.id FROM orders o WHERE o.seller_id = $1 AND o.id = ANY($2::uuid[]) AND o.state IN ('draft','new','ready_to_ship') AND NOT EXISTS (SELECT 1 FROM shipments s WHERE s.order_id = o.id AND NOT s.order_released)`, [p.sellerId, orderIds])).rows : [];
       if (!ships.length && !ords.length) return { batchId: null as string | null, queued: 0 };
       const batch = await client.query<{ id: string }>(`INSERT INTO cancel_batches (seller_id, created_by, total) VALUES ($1, $2, $3) RETURNING id`, [p.sellerId, p.userId, ships.length + ords.length]);
       const batchId = batch.rows[0].id;

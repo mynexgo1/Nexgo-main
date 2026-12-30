@@ -215,7 +215,8 @@ T('13. An unpriced courier is neither quoted, listed as unavailable, nor in the 
     const src = await mk('', { paymentMode: 'cod', codAmountPaise: 35000 }); const num = `OD${stamp}${n}`; const parts = [];
     for (const i of [1, 2]) { const id = await mk(`-S${i}`, {}); parts.push(id);
       if (i <= booked + cancelled) { await call('PATCH', `/v1/orders/${id}/state`, { state: 'ready_to_ship' }); await call('POST', '/v1/shipments/book', { orderId: id, providerCode: svc.pcode, serviceCode: svc.code }, key()); }
-      if (i <= cancelled) await call('POST', `/v1/shipments/${(await one('SELECT id FROM shipments WHERE order_id = $1', [id])).id}/cancel`, {});
+      if (i <= cancelled) await call('POST', `/v1/shipments/${(await one('SELECT id FROM shipments WHERE order_id = $1', [id])).id}/cancel`, {}); // below: as data was before 0104, when the cancel also cancelled the order
+      if (i <= cancelled) { await db.query('UPDATE shipments SET order_released = false WHERE order_id = $1', [id]); await db.query("UPDATE orders SET state = 'cancelled' WHERE id = $1", [id]); }
       await db.query(`UPDATE orders SET notes = 'Part ${i} of 2 of order ${num}' WHERE id = $1`, [id]); }
     await db.query(`UPDATE orders SET state = 'cancelled', cancelled_at = now(), notes = 'Gift wrap | Split into ${num}-S1, ${num}-S2' WHERE id = $1`, [src]);
     await db.query(`INSERT INTO audit_events (seller_id, action, target_type, target_id, request_id, metadata, created_at) VALUES ($1, 'order.split', 'order', $2, 'test', $3, ${at})`, [sellerId, src, JSON.stringify({ parts: [`${num}-S1`, `${num}-S2`] })]);

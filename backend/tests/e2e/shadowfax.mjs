@@ -104,6 +104,29 @@ const s2 = await ship(a2); const w0 = await wallet();
 const c = await call('POST', `/v1/shipments/${s2.id}/cancel`, {});
 T('Cancel asks Shadowfax to cancel that AWB and refunds once', (c.s === 200 || c.s === 202) && fake.stats.cancels.includes(a2) && (await wallet()) === w0 + gross(Number(s2.shipping_charge_paise)), JSON.stringify(c.j).slice(0, 160));
 
+// 4a. the order is in Ready to ship again and can be booked again, on the same courier, as a NEW order there
+const oneCourier = { providerCode: 'shadowfax-surface-direct', serviceCode: 'shadowfax-surface-0-5-kg' };
+const orderId = (await db.query('SELECT order_id FROM shipments WHERE id = $1', [s2.id])).rows[0].order_id;
+const row = async (tab) => (await call('GET', `/v1/shipments/list?tab=${tab}&page=1&pageSize=100`)).j.items.find((x) => x.id === orderId || x.order_id === orderId);
+const back = await row('ready');
+T('A cancelled booking puts the order back in Ready to ship, as an order that can be booked', back?.kind === 'order' && back.state === 'ready' && !(await row('pickup')) && !(await row('cancelled')), JSON.stringify(back && { k: back.kind, s: back.state }));
+const settled = await wallet(); b = await batchDone([orderId]);
+const live = (await db.query("SELECT id, awb, shipping_charge_paise FROM shipments WHERE order_id = $1 AND state <> 'cancelled'", [orderId])).rows;
+T('Assigning it again makes a new booking with a new AWB and a new Shadowfax order number, charged once', b?.assigned === 1 && live.length === 1 && live[0].awb !== a2 && /-R1$/.test(fake.stats.bodies.at(-1).order_details.client_order_id) && (await wallet()) === settled - gross(Number(live[0].shipping_charge_paise)), JSON.stringify([b?.results, live]));
+T('...and it is in Pickup Pending once, with the new AWB', (await row('pickup'))?.awb === live[0]?.awb && !(await row('ready')));
+const late = await hook({ awb_number: a2, event: 'cancelled_by_customer', status: 'Cancelled', event_timestamp: '2026-12-26 10:00:00' });
+T('A late cancel message for the old AWB does not touch the new booking', late === 200 && (await ship(live[0].awb)).state !== 'cancelled' && (await row('pickup'))?.awb === live[0].awb);
+await call('POST', `/v1/shipments/${live[0].id}/cancel`, {});
+const bookNow = () => fetch(API + '/v1/shipments/book', { method: 'POST', headers: { 'content-type': 'application/json', cookie: jar, 'x-csrf-token': csrf, 'idempotency-key': `book-${orderId}-${oneCourier.providerCode}-${oneCourier.serviceCode}` }, body: JSON.stringify({ orderId, ...oneCourier }) }); // the key Book now sends: the same every time
+const manual = await bookNow(); await call('POST', `/v1/shipments/${(await db.query("SELECT id FROM shipments WHERE order_id = $1 AND state <> 'cancelled'", [orderId])).rows[0]?.id}/cancel`, {}); const manual2 = await bookNow(); await bookNow();
+T('Cancelled again, Book now with the same courier makes a new booking each time (and a double click only one)', manual.status === 201 && manual2.status === 201 && /-R3$/.test(fake.stats.bodies.at(-1).order_details.client_order_id), `${manual.status} ${manual2.status} ${fake.stats.bodies.at(-1).order_details.client_order_id}`);
+const third = (await db.query("SELECT id FROM shipments WHERE order_id = $1 AND state <> 'cancelled'", [orderId])).rows;
+await call('POST', `/v1/shipments/${third[0].id}/cancel`, {});
+T('After four bookings and four cancels the wallet is exactly where it was', third.length === 1 && (await wallet()) === settled, `${await wallet()} vs ${settled}`);
+const gone = await call('POST', '/v1/shipments/cancel-batch', { orderIds: [orderId] });
+for (let t = 0; t < 60 && !(await row('cancelled')); t++) await sleep(250);
+T('Cancelling the order in Ready to ship moves it to Cancelled, once, with nothing refunded', gone.j.queued === 1 && (await row('cancelled'))?.kind === 'order' && !(await row('ready')) && (await wallet()) === settled);
+
 // 4b. the courier's weight report, uploaded by the admin
 const adminJar = { jar: '', csrf: '' };
 const acall = async (m, p, body) => {

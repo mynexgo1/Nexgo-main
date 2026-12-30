@@ -2,7 +2,6 @@
 import { boxLooksWrong, boxNote, volumetricG } from '@/lib/boxWeight';
 import FitTable from './FitTable';
 
-import { assignInBatches } from '@/lib/assignBatches';
 import { askConfirm } from '@/lib/dialog';
 import { useSellerSession } from '@/lib/useSellerSession';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -11,7 +10,7 @@ import { apiFetch, ApiError } from '@/lib/api';
 import { useAppState } from '@/lib/AppStateContext';
 import * as T from '@/lib/theme';
 import { FORMATS, saveRows } from '@/lib/exportFile';
-import { diagnose, failedSheet, readCorrections, toPatch } from '@/lib/failedOrders';
+import { failedSheet, readCorrections, toPatch } from '@/lib/failedOrders';
 import { ONE_LINE, Pagination, Peek, ProductCell, Spinner, TableSkeleton } from './Kit';
 import { openDocuments, openDocumentsMessage } from '@/lib/openDocs';
 import { usePageNav } from '@/lib/usePageNav';
@@ -50,15 +49,15 @@ const courierNote = (r) => {
 };
 const isDelayed = (r) => !!r.promised_delivery_at && !CLOSED.includes(r.state) && istDay(r.promised_delivery_at) < istDay(Date.now());
 
-// Orders with no courier yet: 'ready' = the order is complete and only needs a courier assigned, 'failed' = something in the order must be fixed first.
+// Orders with no courier yet: 'ready' = the order is complete and only needs a courier assigned, 'failed' = a detail is missing or wrong ("Fix now"). Both are in Ready to ship.
 const isUnassigned = (r) => r.state === 'failed' || r.state === 'ready';
 
 const assigning = (r) => ['queued', 'running'].includes(r.assignment?.state);
 const bookable = (r) => r.state === 'ready' && !assigning(r);
 
 const TABS = [
-  ['all', 'All', (r) => r.state !== 'failed'],
-  ['ready', 'Ready to ship', (r) => r.state === 'ready'],
+  ['all', 'All', () => true],
+  ['ready', 'Ready to ship', isUnassigned],
   ['pickup', 'Pickup Pending', (r) => PICKUP.includes(r.state) && !r.courier_cancelled_at],
   ['in_transit', 'In Transit', (r) => r.state === 'in_transit'],
   ['out_for_delivery', 'OFD', (r) => r.state === 'out_for_delivery'],
@@ -67,8 +66,6 @@ const TABS = [
   ['rto', 'RTO', (r) => RTO.includes(r.state)],
   ['lost', 'Lost', (r) => r.state === 'lost' || r.rto_status === 'lost'],
   ['cancelled', 'Cancelled', (r) => r.state === 'cancelled'],
-  // Shown only while something needs fixing (an order with a missing or wrong detail, or a parcel the courier cancelled): without it such orders were invisible everywhere.
-  ['failed', 'Needs Fixing', (r) => r.state === 'failed'],
 ];
 const CHANNELS = [['single', 'Single created'], ['bulk_upload', 'Bulk upload'], ['shopify', 'Shopify'], ['amazon', 'Amazon'], ['woocommerce', 'WooCommerce'], ['opencart', 'OpenCart'], ['magento', 'Magento']];
 const channelName = (c) => (CHANNELS.find(([k]) => k === c) || [null, title(c || 'single')])[1];
@@ -77,8 +74,8 @@ const modeOf = (r) => (/air|express/i.test(r.service_type || '') ? 'Air' : 'Surf
 const WHATSAPP = { not_sent: 'Not sent', sent: 'Sent', delivered: 'Delivered', read: 'Read', failed: 'Failed' };
 const waTone = (w) => (w === 'read' || w === 'delivered' ? T.GREEN : w === 'failed' ? T.RED : w === 'sent' ? T.ACCENT : T.TEXT_MUTED);
 
-const tone = (state) => (state === 'delivered' || state === 'ready' ? T.GREEN : state === 'ndr' || RTO.includes(state) ? T.AMBER : state === 'cancelled' || state === 'failed' || state === 'lost' ? T.RED : T.ACCENT);
-const label = (state) => (state === 'failed' ? 'Needs Fixing' : state === 'ready' ? 'Ready to ship' : state === 'rto_in_transit' ? 'RTO in transit' : state === 'rto' ? 'RTO' : state === 'ndr' ? 'NDR' : title(state));
+const tone = (state) => (state === 'delivered' || state === 'ready' || state === 'failed' ? T.GREEN : state === 'ndr' || RTO.includes(state) ? T.AMBER : state === 'cancelled' || state === 'lost' ? T.RED : T.ACCENT);
+const label = (state) => (state === 'ready' || state === 'failed' ? 'Ready to ship' : state === 'rto_in_transit' ? 'RTO in transit' : state === 'rto' ? 'RTO' : state === 'ndr' ? 'NDR' : title(state));
 
 function Pill({ state }) {
   const c = tone(state);
@@ -125,7 +122,7 @@ function Detail({ shipment, mobile, onClose, reload, onChoose, onEdit }) {
   const [cancelling, setCancelling] = useState(false);
   const cancelShipment = async () => {
     if (cancelling) return;
-    if (!(await askConfirm({ title: 'Are you sure?', message: `Cancel shipment ${shipment.awb}? The shipping charge is credited back to your wallet.`, confirmLabel: 'Yes, continue', danger: true }))) return;
+    if (!(await askConfirm({ title: 'Are you sure?', message: `Cancel shipment ${shipment.awb}? The shipping charge is credited back to your wallet${shipment.order_flow === 'reverse' ? '' : ' and the order goes back to Ready to ship'}.`, confirmLabel: 'Yes, continue', danger: true }))) return;
     setCancelling(true);
     try { const r = await apiFetch(`/v1/shipments/${shipment.id}/cancel`, { method: 'POST' }); showToast(`Shipment cancelled. ${inr(r.refundedPaise)} credited to your wallet.`); await reload(); onClose(); }
     catch (e) { showToast(e.message || 'Shipment could not be cancelled', 'error'); setCancelling(false); }
@@ -170,7 +167,7 @@ function Detail({ shipment, mobile, onClose, reload, onChoose, onEdit }) {
       </div>
       {(() => { const n = courierNote(shipment); return n ? <div style={{ marginTop: 12, padding: '8px 10px', borderRadius: 8, background: `${n.tone}14`, color: n.tone, fontSize: 12.5, fontWeight: 650 }}>{n.text}</div> : null; })()}
       {delayed && <div style={{ marginTop: 12, padding: '8px 10px', borderRadius: 8, background: `${T.RED}12`, color: T.RED, fontSize: 12.5, fontWeight: 650 }}>Past its promised delivery date ({day(shipment.promised_delivery_at)}).</div>}
-      {failedOrder ? (shipment.state === 'ready' ? <div style={{ marginTop: 12, padding: '8px 10px', borderRadius: 8, background: `${T.GREEN}14`, color: T.TEXT, fontSize: 12.5, fontWeight: 650 }}>This order is ready. Click “Book now” in its Status column to choose a courier.</div> : <div style={{ marginTop: 12, padding: '8px 10px', borderRadius: 8, background: `${T.RED}12`, color: T.RED, fontSize: 12.5, fontWeight: 650 }}>This order needs fixing before a courier can be booked. Click “Edit order” below, correct the details (mobile number, address, pincode, weight and size) and save — a courier is assigned right after.</div>) : <Progress state={shipment.state} />}
+      {failedOrder ? (shipment.state === 'ready' ? <div style={{ marginTop: 12, padding: '8px 10px', borderRadius: 8, background: `${T.GREEN}14`, color: T.TEXT, fontSize: 12.5, fontWeight: 650 }}>This order is ready. Click “Book now” in its Status column to choose a courier.</div> : <div style={{ marginTop: 12, padding: '8px 10px', borderRadius: 8, background: `${T.RED}12`, color: T.RED, fontSize: 12.5, fontWeight: 650 }}>Fix now: {(shipment.missing || []).join(' ')} Click “Edit order” below, correct it and save. Then book it with “Book now”.</div>) : <Progress state={shipment.state} />}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px 14px', margin: '14px 0', paddingTop: 14, borderTop: `1px solid ${T.DIVIDER}` }}>
         {facts.map(([k, v]) => (
           <div key={k} style={{ minWidth: 0 }}><span style={{ color: T.TEXT_MUTED, fontSize: 10.5, fontWeight: 800, letterSpacing: '.07em', textTransform: 'uppercase' }}>{k}</span><div style={{ marginTop: 4, color: T.TEXT, fontSize: 13, fontWeight: 620, wordBreak: 'break-word' }}>{v}</div></div>
@@ -212,12 +209,12 @@ function RowMenu({ label, items }) {
     document.addEventListener('mousedown', close); document.addEventListener('keydown', esc); window.addEventListener('scroll', close, true);
     return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', esc); window.removeEventListener('scroll', close, true); };
   }, [at]);
-  const toggle = () => { if (at) return setAt(null); const b = btn.current.getBoundingClientRect(); setAt({ top: b.bottom + 4, right: window.innerWidth - b.right }); };
+  const toggle = () => { if (at) return setAt(null); const b = btn.current.getBoundingClientRect(); const up = b.bottom + 14 + items.length * 34 > window.innerHeight; setAt({ ...(up ? { bottom: window.innerHeight - b.top + 4 } : { top: b.bottom + 4 }), right: window.innerWidth - b.right }); }; // near the bottom it opens upwards
   return (
     <>
       <button ref={btn} type="button" data-row-menu aria-label={label} aria-haspopup="menu" aria-expanded={!!at} onClick={toggle} style={{ height: 32, width: 32, borderRadius: 8, border: `1px solid ${T.BORDER}`, background: T.SURFACE, color: T.TEXT, cursor: 'pointer', fontSize: 18, lineHeight: 1, fontWeight: 700 }}>⋮</button>
       {at && createPortal(
-        <div role="menu" data-row-menu style={{ position: 'fixed', top: at.top, right: at.right, zIndex: 120, minWidth: 170, padding: 4, borderRadius: 10, background: T.SURFACE, border: `1px solid ${T.BORDER}`, boxShadow: '0 10px 28px rgba(8,16,30,.16)' }}>
+        <div role="menu" data-row-menu style={{ position: 'fixed', ...at, zIndex: 120, minWidth: 170, padding: 4, borderRadius: 10, background: T.SURFACE, border: `1px solid ${T.BORDER}`, boxShadow: '0 10px 28px rgba(8,16,30,.16)' }}>
           {items.map((it) => (
             <button key={it.label} type="button" role="menuitem" disabled={it.disabled} title={it.disabled ? it.hint : undefined} onClick={() => { setAt(null); it.onClick(); }}
               style={{ display: 'block', width: '100%', textAlign: 'left', padding: '8px 10px', border: 0, borderRadius: 6, background: 'transparent', cursor: it.disabled ? 'not-allowed' : 'pointer', opacity: it.disabled ? 0.45 : 1, color: it.danger ? T.RED : T.TEXT, fontSize: 13, fontWeight: 600 }}>{it.label}</button>
@@ -245,7 +242,7 @@ function AddressPeek({ r }) {
 
 // Every reason in the Status column is a short label plus the eye: the full reason on hover.
 function Reason({ tone, label, text }) {
-  return <small style={{ ...SUB, display: 'flex', alignItems: 'center', color: tone, fontWeight: 650 }}><span className="nx-nowrap" style={{ flex: 'none' }}>{label}</span>{text && <Peek label={`${label}: ${text}`} title={label} text={text} />}</small>;
+  return <small style={{ ...SUB, display: 'flex', alignItems: 'center', color: tone, fontWeight: 650 }}><span>{label}</span>{text && <Peek label={`${label}: ${text}`} title={label} text={text} />}</small>;
 }
 
 export default function LiveTrack({ mobile }) {
@@ -396,6 +393,7 @@ export default function LiveTrack({ mobile }) {
   };
 
   const selected = items.find((r) => r.id === selectedId) || null;
+  const complete = Math.max(0, (counts.ready || 0) - (counts.failed || 0)); // Ready to ship without the "Fix now" orders
   const pad = mobile ? '14px 12px 32px' : '22px 28px 40px';
   const activeFilters = Object.values(f).some(Boolean) || tab !== 'all';
   const clearAll = () => { setF(EMPTY); setQf(EMPTY); setTab('all'); };
@@ -457,7 +455,7 @@ export default function LiveTrack({ mobile }) {
   const cancelOrderRows = async (rows) => {
     const chosen = rows.filter((r) => isUnassigned(r) && r.state !== 'cancelled');
     if (!chosen.length) return;
-    if (!(await askConfirm({ title: 'Are you sure?', message: `Cancel ${chosen.length} order${chosen.length === 1 ? '' : 's'}? Nothing has been booked, so nothing is charged.`, confirmLabel: 'Yes, continue', danger: true }))) return;
+    if (!(await askConfirm({ title: 'Are you sure?', message: `Cancel ${chosen.length} order${chosen.length === 1 ? '' : 's'}? ${chosen.length === 1 ? 'It moves' : 'They move'} to the Cancelled tab. Nothing has been booked, so nothing is charged.`, confirmLabel: 'Yes, continue', danger: true }))) return;
     await runCancel({ shipmentIds: [], orderIds: chosen.map((r) => r.id) });
   };
 
@@ -471,12 +469,12 @@ export default function LiveTrack({ mobile }) {
     showToast(`Manifest for ${rows.length} shipment${rows.length === 1 ? '' : 's'} downloaded (${format === 'xlsx' ? 'Excel' : 'CSV'}).`);
   };
 
-  // Failed orders: download them as Excel (with the reason), fix the cells, upload the file: orders are updated in place and couriers assigned.
+  // "Fix now" orders: download them as Excel (with the reason), fix the cells, upload the file: the orders are updated in place. Nothing is booked.
   const downloadFailed = async (format = 'xlsx') => {
     const source = (await fetchAll({ tab: 'failed' })).filter((r) => r.state === 'failed');
-    if (!source.length) return showToast('There are no failed orders to download.', 'error');
-    await saveRows(failedSheet(source), `failed-orders-${isoDay(new Date())}`, format, 'Failed orders');
-    showToast(`${source.length} failed order${source.length === 1 ? '' : 's'} downloaded. Correct them and upload the file.`);
+    if (!source.length) return showToast('There are no orders to fix.', 'error');
+    await saveRows(failedSheet(source), `orders-to-fix-${isoDay(new Date())}`, format, 'Orders to fix');
+    showToast(`${source.length} order${source.length === 1 ? '' : 's'} downloaded. Correct them and upload the file.`);
   };
   const uploadCorrected = async (file) => {
     if (!file) return;
@@ -484,29 +482,21 @@ export default function LiveTrack({ mobile }) {
     setFixing(true); setFixReport(null);
     try {
       const rows = await readCorrections(file);
-      if (!rows) throw new Error('"NEXGO order ID" column not found. Upload the file downloaded from the Needs Fixing tab.');
+      if (!rows) throw new Error('"NEXGO order ID" column not found. Upload the file downloaded from Ready to ship.');
       if (!rows.length) throw new Error('The file has no order rows.');
       if (rows.length > 500) throw new Error('Upload up to 500 orders at a time.');
       const byId = new Map((await fetchAll({ tab: 'failed', filters: EMPTY })).filter((o) => o.state === 'failed').map((o) => [o.nexgo_order_id, o]));
-      const report = []; const fixed = [];
+      const report = []; let saved = 0;
       for (const row of rows) {
         const order = byId.get(row.nexgoId);
-        if (!order) { report.push({ id: row.nexgoId, line: row.line, problem: 'Not a failed order of yours (already assigned or unknown ID)' }); continue; }
+        if (!order) { report.push({ id: row.nexgoId, line: row.line, problem: 'Not one of your orders to fix (already corrected, booked or unknown ID)' }); continue; }
         const { errors, body } = toPatch(row);
         if (errors.length) { report.push({ id: row.nexgoId, ref: order.order_number, line: row.line, problem: errors.join(' | ') }); continue; }
-        try { await apiFetch(`/v1/orders/${order.id}/details`, { method: 'PATCH', body }); fixed.push(order); }
+        try { await apiFetch(`/v1/orders/${order.id}/details`, { method: 'PATCH', body }); saved += 1; }
         catch (e) { report.push({ id: row.nexgoId, ref: order.order_number, line: row.line, problem: e instanceof ApiError ? e.message : 'Could not save this order' }); }
       }
-      let assigned = 0; let waiting = 0;
-      if (fixed.length) {
-        const results = await assignInBatches(fixed.map((o) => o.id));
-        const r = { results };
-        assigned = results.filter((x) => x.ok).length; waiting = results.waiting || 0;
-        const byOrder = new Map(fixed.map((o) => [o.id, o]));
-        r.results.filter((x) => !x.ok).forEach((x) => report.push({ id: byOrder.get(x.orderId)?.nexgo_order_id, ref: byOrder.get(x.orderId)?.order_number, problem: `Saved, but no courier assigned: ${x.error}` }));
-      }
-      setFixReport({ total: rows.length, assigned, problems: report });
-      showToast(`${assigned} of ${rows.length} order${rows.length === 1 ? '' : 's'} assigned to a courier${waiting ? `, ${waiting} saved and waiting for courier booking` : ''}${report.length ? `, ${report.length} still need attention` : ''}`, report.length || waiting ? 'error' : 'success');
+      setFixReport({ total: rows.length, saved, problems: report });
+      showToast(`${saved} of ${rows.length} order${rows.length === 1 ? '' : 's'} corrected${saved ? '. You can book them now' : ''}${report.length ? `. ${report.length} still need attention` : ''}`, report.length ? 'error' : 'success');
       await load();
     } catch (e) { showToast(e instanceof ApiError ? e.message : e.message || 'The file could not be processed', 'error'); }
     finally { setFixing(false); }
@@ -532,7 +522,7 @@ export default function LiveTrack({ mobile }) {
   const cancelSelected = async () => {
     const ids = cancellableShipments.map((r) => r.id);
     if (!ids.length) return;
-    if (!(await askConfirm({ title: 'Cancel selected shipments?', message: `Cancel ${ids.length} eligible shipment${ids.length === 1 ? '' : 's'} and refund their charges? Unbooked orders and other shipments will stay unchanged.`, confirmLabel: 'Cancel shipments', danger: true }))) return;
+    if (!(await askConfirm({ title: 'Cancel selected shipments?', message: `Cancel ${ids.length} eligible shipment${ids.length === 1 ? '' : 's'} and refund their charges? The orders go back to Ready to ship. Unbooked orders and other shipments will stay unchanged.`, confirmLabel: 'Cancel shipments', danger: true }))) return;
     await runCancel({ shipmentIds: ids, orderIds: [] });
   };
   const allOnPage = items.length > 0 && items.every((r) => picked.has(r.id));
@@ -597,7 +587,7 @@ export default function LiveTrack({ mobile }) {
       </div>
 
       <div role="tablist" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 14 }}>
-        {TABS.filter(([key]) => key !== 'failed' || counts.failed > 0 || tab === 'failed').map(([key, name]) => {
+        {TABS.map(([key, name]) => {
           const on = tab === key;
           return <button key={key} role="tab" aria-selected={on} onClick={() => setTab(key)} style={{ height: 32, padding: '0 12px', borderRadius: 99, border: `1px solid ${on ? T.NAVY : T.BORDER}`, background: on ? T.NAVY : T.SURFACE, color: on ? '#fff' : key === 'delayed' && counts.delayed ? T.RED : T.TEXT_LABEL, fontWeight: 720, fontSize: 12.5, cursor: 'pointer' }}>{name} <span style={{ opacity: 0.7, fontWeight: 600 }}>{counts[key] || 0}</span></button>;
         })}
@@ -606,9 +596,24 @@ export default function LiveTrack({ mobile }) {
       {tab === 'ready' && (
         <div style={{ ...CARD, padding: '12px 14px', marginBottom: 12, boxShadow: 'none' }}>
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-            <div style={{ flex: '1 1 320px', fontSize: 12.5, color: T.TEXT_SECONDARY, lineHeight: 1.5 }}>These orders are complete and waiting for a courier. Assigning books the shipment, charges your wallet and moves it to Pickup Pending, where you can print labels and download the pickup manifest. Orders no courier can take stay here with the reason.</div>
-            <Btn primary disabled={!(counts.ready || list.total)} onClick={assignAllReady}>Assign courier to all {counts.ready ?? list.total ?? ''}</Btn>
+            <div style={{ flex: '1 1 320px', fontSize: 12.5, color: T.TEXT_SECONDARY, lineHeight: 1.5 }}>These orders are waiting for a courier. Assigning books the shipment, charges your wallet and moves it to Pickup Pending, where you can print labels and download the pickup manifest. Orders no courier can take stay here with the reason.</div>
+            <Btn primary disabled={!complete} onClick={assignAllReady}>Assign courier to all {complete}</Btn>
           </div>
+          {(counts.failed > 0 || fixReport) && (
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginTop: 12, paddingTop: 12, borderTop: `1px solid ${T.DIVIDER}` }}>
+              <div style={{ flex: '1 1 320px', fontSize: 12.5, color: T.TEXT_SECONDARY, lineHeight: 1.5 }}><b style={{ color: counts.failed ? T.RED : T.GREEN }}>{counts.failed || 0} to fix.</b> Correct one order with “Edit order” in its three dots. For many, download the file, correct it and upload it. This only saves the details; you book the orders after that.</div>
+              <Btn onClick={() => downloadFailed('xlsx')}>Download Excel file</Btn>
+              <Btn onClick={() => downloadFailed('csv')}>Download CSV file</Btn>
+              <Btn loading={fixing} onClick={() => fixInput.current?.click()}>Upload corrected file</Btn>
+              <input ref={fixInput} type="file" accept=".xlsx,.xls,.csv" hidden onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ''; uploadCorrected(file); }} />
+              {fixReport && (
+                <div style={{ flex: '1 1 100%', fontSize: 12.5 }}>
+                  <b style={{ color: fixReport.problems.length ? T.TEXT : T.GREEN }}>{fixReport.saved} of {fixReport.total} corrected.</b>
+                  {fixReport.problems.slice(0, 20).map((p, i) => <div key={i} style={{ marginTop: 4, color: T.RED }}>{p.ref || p.id}{p.line ? ` (row ${p.line})` : ''}: {p.problem}</div>)}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
       {tab === 'pickup' && (list.total > 0 || items.length > 0) && (
@@ -617,25 +622,6 @@ export default function LiveTrack({ mobile }) {
           <Btn onClick={() => manifestAll('xlsx')}>Manifest (Excel)</Btn><Btn onClick={() => manifestAll('csv')}>Manifest (CSV)</Btn>
         </div>
       )}
-      {tab === 'failed' && (
-        <div style={{ ...CARD, padding: '12px 14px', marginBottom: 12, boxShadow: 'none' }}>
-          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-            <div style={{ flex: '1 1 320px', fontSize: 12.5, color: T.TEXT_SECONDARY, lineHeight: 1.5 }}>These orders have no courier. Fix one order at a time with its <b>Edit</b> button (invalid mobile number, missing address, pincode, weight or size) — saving also assigns a courier. For many orders at once, download the Excel file, correct what it flags, then upload it to re-assign.</div>
-            <Btn onClick={() => downloadFailed('xlsx')}>Download Excel file</Btn>
-            <Btn onClick={() => downloadFailed('csv')}>Download CSV file</Btn>
-            <Btn primary disabled={fixing} onClick={() => fixInput.current?.click()}>{fixing ? 'Re-assigning…' : 'Upload corrected file'}</Btn>
-            <input ref={fixInput} type="file" accept=".xlsx,.xls,.csv" hidden onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ''; uploadCorrected(file); }} />
-          </div>
-          {items.some((r) => r.state === 'failed' && diagnose(r).length) && <div style={{ marginTop: 8, fontSize: 12, color: T.AMBER }}>{items.filter((r) => r.state === 'failed' && diagnose(r).length).length} of the orders shown have missing or invalid details; they are flagged in the Issue column.</div>}
-          {fixReport && (
-            <div style={{ marginTop: 10, fontSize: 12.5 }}>
-              <b style={{ color: fixReport.problems.length ? T.TEXT : T.GREEN }}>{fixReport.assigned} of {fixReport.total} assigned to a courier.</b>
-              {fixReport.problems.slice(0, 20).map((p, i) => <div key={i} style={{ marginTop: 4, color: T.RED }}>{p.ref || p.id}{p.line ? ` (row ${p.line})` : ''}: {p.problem}</div>)}
-            </div>
-          )}
-        </div>
-      )}
-
       {picked.size > 0 && (
         <div style={{ ...CARD, padding: '9px 12px', marginBottom: 12, display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', background: 'rgba(56,119,252,.08)', boxShadow: 'none' }}>
           <b style={{ fontSize: 13, color: T.TEXT }}>{picked.size} selected</b>
@@ -655,7 +641,7 @@ export default function LiveTrack({ mobile }) {
         </div>
       )}
 
-      {counts.all === 0 && !counts.failed && !activeFilters && !list.loading ? (
+      {counts.all === 0 && !activeFilters && !list.loading ? (
         <section style={{ ...CARD, minHeight: 220, padding: 42, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}><div style={{ width: 42, height: 42, borderRadius: 12, display: 'grid', placeItems: 'center', background: 'rgba(56,119,252,.12)', color: T.ACCENT, fontSize: 20 }}>✈</div><b style={{ marginTop: 14, color: T.TEXT, fontSize: 16 }}>No shipments yet</b><span style={{ marginTop: 5, color: T.TEXT_MUTED, fontSize: 13 }}>Book an order with a courier and its live tracking will appear here.</span></section>
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: selected && !mobile ? 'minmax(0,1fr) 400px' : '1fr', gap: 14, alignItems: 'start' }}>
@@ -696,7 +682,7 @@ export default function LiveTrack({ mobile }) {
                               ) : <span style={{ display: 'block', marginTop: 4, color: T.TEXT_MUTED }}>—</span>}
                             </td>
                             <td style={CELL}><span style={{ color: waTone(r.whatsapp_status), fontWeight: 650 }}>{WHATSAPP[r.whatsapp_status] || 'Not sent'}</span></td>
-                            <td style={CELL}><Pill state={r.state} />{bookable(r) && <div onClick={(e) => e.stopPropagation()} style={{ width: 'fit-content', marginTop: 6 }}><Btn small primary onClick={() => setChooser([r])}>Book now</Btn></div>}{(() => { const b = boxOf(r); return b ? <Reason tone="#8A5A00" label="Check box size" text={b} /> : null; })()}{r.state === 'ready' && r.assignment?.reason && <Reason tone={assigning(r) ? T.TEXT_SECONDARY : T.RED} label={assigning(r) ? 'Waiting' : 'Not booked'} text={r.assignment.reason} />}{late && <small style={{ ...SUB, color: T.RED }}>Delayed · due {day(r.promised_delivery_at)}</small>}{(() => { const n = courierNote(r); return n ? <Reason tone={n.tone} label={n.label} text={n.note} /> : null; })()}</td>
+                            <td style={CELL}><Pill state={r.state} />{bookable(r) && <div onClick={(e) => e.stopPropagation()} style={{ width: 'fit-content', marginTop: 6 }}><Btn small primary onClick={() => setChooser([r])}>Book now</Btn></div>}{(() => { const b = boxOf(r); return b ? <Reason tone="#8A5A00" label="Check box size" text={b} /> : null; })()}{r.state === 'failed' && <Reason tone={T.RED} label="Fix now" text={(r.missing || []).join(' ')} />}{r.state === 'ready' && r.assignment?.reason && (assigning(r) || r.assignment.state === 'failed') && <Reason tone={assigning(r) ? T.TEXT_SECONDARY : T.RED} label={assigning(r) ? 'Waiting' : 'Last booking failed'} text={r.assignment.reason} />}{late && <small style={{ ...SUB, color: T.RED }}>Delayed · due {day(r.promised_delivery_at)}</small>}{(() => { const n = courierNote(r); return n ? <Reason tone={n.tone} label={n.label} text={n.note} /> : null; })()}</td>
                             <td style={CELL} onClick={(e) => e.stopPropagation()}><RowMenu label={`Actions for ${r.order_number}`} items={[
                               { label: isUnassigned(r) ? 'Details' : 'Track', onClick: () => setSelectedId(r.id) },
                               ...(r.awb ? [{ label: 'Print label', onClick: () => openDocs('label', [r.id], showToast) }] : []),
@@ -720,20 +706,9 @@ export default function LiveTrack({ mobile }) {
               order={editOrder}
               onClose={() => setEditOrder(null)}
               onSaved={async () => {
-                const { id, state } = editOrder; // The original state determines whether saving starts assignment.
+                const wasIncomplete = editOrder.state === 'failed';
                 setEditOrder(null); setPicked(new Map()); setSelectedId(null);
-                // An order fixed in Needs Fixing goes straight to by-priority courier booking, as the corrected-Excel path does; a Ready order just refreshes.
-                if (state === 'failed') {
-                  try {
-                    const results = await assignInBatches([id]);
-                    const a = results?.[0];
-                    if (a?.ok) showToast(`Order fixed and booked${a.awb ? ` · ${a.courier || ''} · ${a.awb}` : ''}`);
-                    else if (a) showToast(`Details saved, but no courier yet: ${a.error || 'no courier could take this order'}`, 'error');
-                    else showToast(results.stalled ? 'Details saved. Processing is delayed. Check Track before retrying.' : results.confirming ? 'Details saved. Waiting for courier confirmation.' : 'Details saved. Courier assignment is queued in Track.');
-                  } catch (e) {
-                    showToast(`Details saved, but courier booking could not be followed from here (${e instanceof ApiError ? e.message : 'connection problem'}). Check Track before retrying.`, 'error', 10000);
-                  }
-                } else showToast('Order updated.');
+                showToast(wasIncomplete ? 'Order saved. You can book it now.' : 'Order updated.'); // saving never books: the seller does that with "Book now"
                 await load();
               }}
             />

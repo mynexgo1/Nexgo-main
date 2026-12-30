@@ -1,4 +1,4 @@
-import { addressLines, grams } from '../shared/orderValues.js';
+import { NOT_SENT, addressLines, grams } from '../shared/orderValues.js';
 import { customerIdFor } from './customers.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { PoolClient } from 'pg';
@@ -266,7 +266,7 @@ export async function importOrder(ch: Channel, node: Node): Promise<ImportResult
     const existing = await c.query<{ id: string }>('SELECT id FROM orders WHERE seller_id=$1 AND external_reference=$2', [ch.seller_id, ext]);
     if (existing.rows[0]) {
       if (!node.cancelledAt) return 'exists';
-      const done = await c.query("UPDATE orders SET state='cancelled',cancelled_at=now(),updated_at=now() WHERE id=$1 AND state IN ('new','ready_to_ship','draft') AND NOT EXISTS (SELECT 1 FROM shipments s WHERE s.order_id=orders.id)", [existing.rows[0].id]);
+      const done = await c.query("UPDATE orders SET state='cancelled',cancelled_at=now(),updated_at=now() WHERE id=$1 AND state IN ('new','ready_to_ship','draft') AND NOT EXISTS (SELECT 1 FROM shipments s WHERE s.order_id=orders.id AND NOT s.order_released)", [existing.rows[0].id]);
       return done.rowCount ? 'cancelled' : 'exists';
     }
     if (skipReason(node)) return 'skipped';
@@ -286,14 +286,14 @@ export async function importOrder(ch: Channel, node: Node): Promise<ImportResult
     const isCod = (node.paymentGatewayNames ?? []).some((g: string) => COD_GATEWAY.test(g)) && total > 0;
     const outstanding = paise(node.totalOutstandingSet); const codAmount = isCod ? Math.min(total, outstanding > 0 ? outstanding : total) : 0; // part-paid COD: collect only what is still owed
 
-    // Missing/odd consignee data still imports (placeholder values) so the order lands in Track > Needs Fixing where the seller can correct it.
+    // Missing/odd consignee data still imports (placeholder values) so the order lands in Track > Ready to ship marked "Fix now", where the seller can correct it.
     const name = String(ship.name || node.customer?.displayName || 'Customer').trim().slice(0, 120).padEnd(2, ' '); const phone = tenDigits(String(ship.phone || node.phone || node.customer?.phone || ''));
-    const zip = String(ship.zip ?? '').replace(/\s/g, ''); const pin = /^\d{6}$/.test(zip) ? zip : '000000';
-    const first = String(ship.address1 || 'Address missing');
+    const zip = String(ship.zip ?? '').replace(/\s/g, ''); const pin = /^\d{6}$/.test(zip) ? zip : NOT_SENT.pincode;
+    const first = String(ship.address1 || NOT_SENT.addressLine1);
     const second = String(ship.address2 || '');
     // Keep the original text even if it needs manual correction for a specific courier.
     const delivery = addressLines(first, second) ?? { addressLine1: first, addressLine2: second };
-    const customer = { id: await customerIdFor(c, ch.seller_id, { fullName: name, email: node.email || node.customer?.email || null, phone, ...delivery, city: String(ship.city || 'Unknown').slice(0, 80), state: String(ship.province || 'Unknown').slice(0, 80), pincode: pin, companyName: ship.company || null }) };
+    const customer = { id: await customerIdFor(c, ch.seller_id, { fullName: name, email: node.email || node.customer?.email || null, phone, ...delivery, city: String(ship.city || NOT_SENT.city).slice(0, 80), state: String(ship.province || NOT_SENT.state).slice(0, 80), pincode: pin, companyName: ship.company || null }) };
 
     const clash = await c.query('SELECT 1 FROM orders WHERE seller_id=$1 AND order_number=$2', [ch.seller_id, node.name]);
     const orderNumber = String(clash.rowCount ? `${node.name}-${ext}` : node.name).slice(0, 100);

@@ -121,7 +121,7 @@ T("A webhook signed with NEXGO's app secret for that shop is still accepted (sha
 fake.ccLife = 60;
 r = await own('POST', '/v1/channels/shopify/connect-keys', { shop: OWN.shop, clientId: OWN.id, clientSecret: OWN.secret });
 ownRow.id = (await db.query("SELECT id FROM channel_connections WHERE store_url=$1", [`https://${OWN.shop}`])).rows[0].id; // a disconnected row is replaced on reconnect
-// A Shopify order (no box size, no weight, like real stores) lands in Track > Ready to ship, not Needs Fixing
+// A Shopify order (no box size, no weight, like real stores) lands in Track > Ready to ship, complete
 await own('POST', '/v1/warehouses', { name: 'Main', warehouseType: 'primary', contactName: 'Owner', phone: '9876543210', addressLine1: '5 Test Lane', city: 'Mumbai', state: 'Maharashtra', pincode: '400001' });
 const money = (a) => ({ shopMoney: { amount: String(a) } });
 fake.orders = [{ id: 'gid://shopify/Order/5551', legacyResourceId: '5551', name: '#5551', currencyCode: 'INR', displayFinancialStatus: 'PENDING', displayFulfillmentStatus: 'UNFULFILLED', paymentGatewayNames: ['Cash on Delivery (COD)'], totalWeight: 0, totalPriceSet: money(350), totalOutstandingSet: money(350), totalShippingPriceSet: money(0), totalDiscountsSet: money(0), totalTaxSet: money(0), shippingAddress: { name: 'Shop Buyer', phone: '9876543210', zip: '400002', address1: '12 Road', city: 'Mumbai', province: 'Maharashtra', countryCodeV2: 'IN' }, lineItems: { nodes: [{ sku: 'S1', title: 'Phone case', quantity: 1, requiresShipping: true, originalUnitPriceSet: money(350) }] } }];
@@ -131,6 +131,15 @@ fake.orders = [];
 const imp = (await db.query("SELECT o.state::text AS state, o.total_weight_g AS w, o.package_length_mm AS l, o.package_width_mm AS b, o.package_height_mm AS h, o.cod_amount_paise AS cod FROM orders o WHERE o.channel = 'shopify' AND o.external_reference = '5551'")).rows[0];
 const trackRow = (await own('GET', '/v1/shipments/list?tab=ready&pageSize=50')).j;
 T('A Shopify order with no box size or weight gets the default box and 250 g and shows in Ready to ship', imp?.w === 250 && imp.l === 100 && imp.b === 100 && imp.h === 50 && imp.cod === 35000 && JSON.stringify(trackRow).includes('#5551'), JSON.stringify([imp, JSON.stringify(trackRow).slice(0, 300)]));
+// One without a pincode, city, state and address is listed there too, marked to fix; once corrected it is complete. Nothing is booked by that.
+fake.orders = [{ id: 'gid://shopify/Order/5552', legacyResourceId: '5552', name: '#5552', currencyCode: 'INR', displayFinancialStatus: 'PAID', displayFulfillmentStatus: 'UNFULFILLED', paymentGatewayNames: ['razorpay'], totalWeight: 0, totalPriceSet: money(350), totalOutstandingSet: money(0), totalShippingPriceSet: money(0), totalDiscountsSet: money(0), totalTaxSet: money(0), shippingAddress: { name: 'Asha Rao', phone: '9812345678', countryCodeV2: 'IN' }, lineItems: { nodes: [{ title: 'Cap', sku: 'C1', quantity: 1, requiresShipping: true, originalUnitPriceSet: money(350) }] } }];
+const incompleteSync = await own('POST', `/v1/channels/${ownRow.id}/sync`, {}); fake.orders = [];
+const incomplete = async () => (await own('GET', '/v1/shipments/list?tab=ready&pageSize=50&page=1')).j.items.find((x) => x.order_number === '#5552');
+const toFix = await incomplete();
+T('A Shopify order without an address shows in Ready to ship with everything that is missing', toFix?.state === 'failed' && ['address', 'pincode', 'city', 'state'].every((w) => toFix.missing.some((m) => m.includes(w))) && toFix.missing.length === 4, JSON.stringify([incompleteSync.j, toFix?.state, toFix?.missing]));
+const patched = await own('PATCH', `/v1/orders/${toFix?.id}/details`, { customer: { fullName: 'Asha Rao', phone: '9812345678', addressLine1: '12 MG Road', city: 'Mumbai', state: 'Maharashtra', pincode: '400002' }, paymentMode: 'prepaid', codAmountPaise: 0, package: { weightG: 250, lengthMm: 100, widthMm: 100, heightMm: 50 } });
+const corrected = await incomplete();
+T('...and once corrected and saved it is ready to book, with nothing booked yet', patched.s === 200 && corrected?.state === 'ready' && !corrected.missing && !corrected.assignment, JSON.stringify([patched.s, patched.j?.error, corrected?.state, corrected?.assignment]));
 T('Sync renews the 24-hour token with the stored keys and calls Shopify with the new one', r.s === 200 && fake.cc > ccBefore && fake.tokensSeen.at(-1) === `cc-${fake.cc}`, `${r.s} ${JSON.stringify(r.j)} cc ${ccBefore}->${fake.cc} seen=${fake.tokensSeen.at(-1)}`);
 T("A webhook signed with the seller's own app secret is accepted", (await ownHook(OWN.secret)) === 200);
 const gone = (await db.query('SELECT state::text AS state FROM channel_connections WHERE id=$1', [ownRow.id])).rows[0];

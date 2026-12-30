@@ -5,18 +5,19 @@ import { useState } from 'react';
 import { apiFetch, ApiError } from '@/lib/api';
 import * as T from '@/lib/theme';
 import { toPatch } from '@/lib/failedOrders';
+import { given } from '../backend/src/shared/orderValues.ts';
 import { Btn } from './Kit';
 
 const FIELD = { height: 38, boxSizing: 'border-box', width: '100%', border: `1px solid ${T.INPUT_BORDER}`, borderRadius: 8, background: T.SURFACE, color: T.TEXT, padding: '0 10px', fontSize: 13, outline: 'none' };
 const LABEL = { display: 'block', fontSize: 12, fontWeight: 650, color: T.TEXT_LABEL };
 
-// Edit an order that has no courier yet (Track > Ready to ship / Needs Fixing). Saves through PATCH /v1/orders/:id/details, the same call as the corrected-file upload,
+// Edit an order that has no courier yet (Track > Ready to ship). Saves through PATCH /v1/orders/:id/details, the same call as the corrected-file upload,
 // so the server refuses it once a shipment exists or a booking is in progress.
 export default function OrderEditDialog({ order, onClose, onSaved }) {
   const o = order;
   const [v, setV] = useState({
-    customerName: o.customer_name || '', phone: o.customer_phone || '', address1: o.customer_address1 || '', address2: o.customer_address2 || '', landmark: o.customer_landmark || '',
-    city: o.customer_city || '', state: o.customer_state || '', pincode: o.customer_pincode || '',
+    customerName: o.customer_name || '', phone: o.customer_phone || '', address1: given('addressLine1', o.customer_address1), address2: o.customer_address2 || '', landmark: o.customer_landmark || '',
+    city: given('city', o.customer_city), state: given('state', o.customer_state), pincode: given('pincode', o.customer_pincode),
     weightG: o.total_weight_g || '', length: o.package_length_mm ? o.package_length_mm / 10 : '', width: o.package_width_mm ? o.package_width_mm / 10 : '', height: o.package_height_mm ? o.package_height_mm / 10 : '',
     paymentMode: o.payment_mode === 'cod' ? 'cod' : 'prepaid', codAmount: o.payment_mode === 'cod' ? Number(o.cod_amount_paise || 0) / 100 : '',
     ewayBill: o.eway_bill_number || '',

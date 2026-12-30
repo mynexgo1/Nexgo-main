@@ -21,7 +21,7 @@ export default function DashboardStatCard({ card, hidden, onOpen }) {
         background: 'var(--nx-surface)',
         border: '1px solid var(--nx-glass-border)',
         borderRadius: 10,
-        padding: '17px 19px 18px',
+        padding: '16px 16px 16px',
         cursor: 'pointer',
         boxShadow: '0 2px 8px rgba(15,31,61,.05)',
       }}
@@ -42,6 +42,16 @@ export default function DashboardStatCard({ card, hidden, onOpen }) {
         }}>{card.delta}</div>
         <div style={{ fontSize: 12, color: T.TEXT_MUTED }}>{card.sub}</div>
       </div>
+      {card.change && <div style={{ marginTop: 8, fontSize: 12, fontWeight: 650, color: card.change.diff === 0 ? T.TEXT_MUTED : (card.change.diff > 0) === !card.change.worseWhenUp ? T.GREEN : T.RED }}>{card.change.diff === 0 ? 'Same as' : `${card.change.diff > 0 ? '▲' : '▼'} ${Math.abs(card.change.diff)}${card.change.unit}`} <span style={{ color: T.TEXT_MUTED, fontWeight: 500 }}>{card.change.diff === 0 ? 'the period before' : 'vs period before'}</span></div>}
     </motion.div>
   );
 }
+
+// ============================================================================================================
+// OLD DASHBOARD CODE, kept as comments on purpose (30 Dec 2026). It is not used. Do not delete it.
+// It is the code this file had before the new dashboard. To bring a part back, remove the "// " in front of it
+// and put it in place of the new part.
+// ============================================================================================================
+//
+// ---- OLD: space inside a card ----
+//         padding: '17px 19px 18px',
