@@ -154,7 +154,7 @@ export const INVOICE_CSS = `
 .mi-logo { height: 46px; align-self: flex-start; margin-bottom: 12px; }
 .mi-two { display: grid; grid-template-columns: 1.45fr 1fr; gap: 20px; }
 .mi-gap { margin-top: 12px; }
-.mi-title { margin: 0; font-size: 14px; line-height: 1.3; }
+.mi-title { margin: 0; font-size: 18px; line-height: 1.2; }
 .mi-page hr { width: 100%; margin: 10px 0; border: 0; border-top: 1px solid #9aa3af; }
 .mi-table { width: 100%; margin-top: 14px; border-collapse: collapse; line-height: 1.4; }
 .mi-table th, .mi-table td { padding: 6px 9px; border: 1px solid #c9d0da; text-align: left; }
