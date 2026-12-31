@@ -28,7 +28,7 @@ async function invoiceData(client: PoolClient, sellerId: string, invoiceId: stri
   const invoice = (await client.query('SELECT id, invoice_number, period_start::text AS period_start, period_end::text AS period_end, subtotal_paise, gst_paise, total_paise, shipment_count, status, issued_at, created_at FROM invoices WHERE id=$1 AND seller_id=$2 AND status<>\'void\'', [invoiceId, sellerId])).rows[0];
   if (!invoice) throw Object.assign(new Error('Invoice not found'), { statusCode: 404 });
   const seller = (await client.query(
-    `SELECT sl.legal_name, sl.nexgo_code, k.gstin, k.registered_address,
+    `SELECT sl.legal_name, sl.nexgo_code, k.gstin, k.pan, k.registered_address,
             (SELECT u.phone FROM seller_memberships m JOIN users u ON u.id=m.user_id WHERE m.seller_id=sl.id AND m.role='owner' LIMIT 1) AS phone
        FROM sellers sl LEFT JOIN seller_kyc k ON k.seller_id=sl.id WHERE sl.id=$1`, [sellerId])).rows[0];
   const lines = (await client.query(

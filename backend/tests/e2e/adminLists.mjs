@@ -168,6 +168,9 @@ T('Issued invoice: one with a credit note cannot be deleted', creditNote.s === 2
 // The admin sees the full invoice before issuing it; a client cannot use the admin's door
 const full = await call('GET', `/v1/admin/invoices/${other.j.id}/lines`);
 T('Admin: opens the full invoice (client, company, shipments) before issuing', full.s === 200 && full.j.invoice.invoice_number === other.j.invoice_number && full.j.seller.legal_name && full.j.company.name === 'NEXGO LOGISTICS PRIVATE LIMITED' && full.j.lines.filter((l) => l.state !== 'cancelled').length === Number(other.j.shipment_count), JSON.stringify([full.s, full.j?.invoice, full.j?.lines?.length]));
+await db.query("INSERT INTO seller_kyc (seller_id, pan) VALUES ($1, 'ABCDE1234F') ON CONFLICT (seller_id) DO UPDATE SET gstin = NULL, pan = EXCLUDED.pan", [billed]);
+const noGst = (await call('GET', `/v1/admin/invoices/${other.j.id}/lines`)).j.seller;
+T('Invoice: a client without a GSTIN comes with their PAN from KYC', noGst.gstin === null && noGst.pan === 'ABCDE1234F', JSON.stringify(noGst));
 T('Client: cannot open an invoice through the admin address', [401, 403].includes((await s1.c('GET', `/v1/admin/invoices/${other.j.id}/lines`)).s));
 
 // Numbers: NX/01/DEC/26-27, one running number a month for all sellers; only the same client and month gets a deleted one back
