@@ -42,7 +42,7 @@ async function invoiceData(client: PoolClient, sellerId: string, invoiceId: stri
        JOIN courier_providers cp ON cp.id=s.provider_id JOIN courier_services cs ON cs.id=s.service_id
       WHERE s.seller_id=$1 AND ${bookedDaySql('s.booked_at')} BETWEEN $2 AND $3 ORDER BY s.booked_at, s.awb LIMIT 20000`, [sellerId, invoice.period_start, invoice.period_end])).rows;
   const company = {
-    name: config.COMPANY_NAME, address: config.COMPANY_ADDRESS, gstin: config.COMPANY_GSTIN, regdOffice: config.COMPANY_REGD_OFFICE,
+    name: config.COMPANY_NAME, address: config.COMPANY_ADDRESS, email: config.COMPANY_EMAIL, pan: config.COMPANY_PAN, cin: config.COMPANY_CIN, gstin: config.COMPANY_GSTIN, regdOffice: config.COMPANY_REGD_OFFICE,
     bankAccountName: config.COMPANY_BANK_ACCOUNT_NAME, bank: config.COMPANY_BANK_NAME, accountNo: config.COMPANY_BANK_ACCOUNT_NO, ifsc: config.COMPANY_BANK_IFSC, branch: config.COMPANY_BANK_BRANCH,
   };
   return { invoice, seller, company, lines };

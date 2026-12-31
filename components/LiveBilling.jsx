@@ -85,7 +85,7 @@ export default function LiveBilling({ mobile }) {
         rows={data.cod.slice(0, 5).map((c) => [`${date(c.cycle_start)} → ${date(c.cycle_end)}`, c.shipment_count, inr(c.cod_collected_paise), inr(c.charges_deducted_paise), <b key="n">{inr(c.net_remitted_paise)}</b>, c.bank_reference || '—', <Pill key="s" tone={c.status === 'remitted' ? 'ok' : 'warn'}>{title(c.status)}</Pill>])} />
 
       <Panel mobile={mobile} heading="Invoices" count={data.invoices.length} onViewAll={() => nav('invoice')} empty="No invoices issued yet."
-        columns={['Invoice #', 'Period', 'Shipments', 'Taxable', 'GST', 'Total', 'Status', '']}
+        columns={['Invoice No.', 'Period', 'Shipments', 'Taxable', 'GST', 'Total', 'Status', '']}
         rows={data.invoices.slice(0, 5).map((i) => [<b key="n">{i.invoice_number}</b>, `${date(i.period_start)} → ${date(i.period_end)}`, i.shipment_count, inr(i.subtotal_paise), inr(i.gst_paise), <b key="t">{inr(i.total_paise)}</b>, <Pill key="s" tone={i.status === 'issued' ? 'ok' : 'warn'}>{title(i.status)}</Pill>, i.status === 'issued' ? <button key="d" onClick={() => download(i)} style={{ border: 0, background: 'transparent', color: T.ACCENT, fontWeight: 750, cursor: 'pointer' }}>Download</button> : '—'])} />
 
       <Panel mobile={mobile} heading="Wallet ledger" count={data.ledger.length} onViewAll={() => nav('wallet')} empty="No wallet activity yet."

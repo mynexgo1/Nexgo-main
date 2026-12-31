@@ -107,8 +107,11 @@ const schema = z.object({
   AWS_REGION: z.string().optional(),
 
   // --- Company details printed on the monthly tax invoice (unset lines are left off) ---
-  COMPANY_NAME: z.string().default('NEXGO Logistics Pvt. Ltd.'),
+  COMPANY_NAME: z.string().default('NEXGO LOGISTICS PRIVATE LIMITED'),
   COMPANY_ADDRESS: z.string().default(''),
+  COMPANY_EMAIL: z.string().default(''),
+  COMPANY_PAN: z.string().default(''),
+  COMPANY_CIN: z.string().default(''),
   COMPANY_GSTIN: z.string().default(''),
   COMPANY_REGD_OFFICE: z.string().default(''),
   COMPANY_BANK_ACCOUNT_NAME: z.string().default(''),
