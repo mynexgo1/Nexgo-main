@@ -14,6 +14,16 @@ const DUE_DAYS = 5; // the due date is this many days after the invoice date
 const day = (v, plusDays = 0) => (v ? new Date(new Date(v).getTime() + plusDays * 86_400_000).toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata' }) : '');
 /** One "Label: value" line; nothing at all when there is no value. */
 const Fact = ({ k, v }) => (v ? <div><b>{k}:</b> {v}</div> : null);
+/** An address on two lines of about the same length, broken at a comma (at a space when it has none). A very short one stays on one line. */
+function Address({ text }) {
+  const parts = String(text || '').split(/[,\n]+/).map((p) => p.trim()).filter(Boolean);
+  if (!parts.length) return null;
+  const [bits, sep] = parts.length > 1 ? [parts, ', '] : [parts[0].split(/\s+/), ' '];
+  const splits = bits.slice(1).map((_, i) => [bits.slice(0, i + 1).join(sep) + sep.trim(), bits.slice(i + 1).join(sep)]);
+  const longest = (lines) => Math.max(...lines.map((l) => l.length));
+  const lines = splits.length && bits.join(sep).length > 30 ? splits.reduce((best, l) => (longest(l) < longest(best) ? l : best)) : [bits.join(sep)];
+  return lines.map((l) => <div key={l}>{l}</div>);
+}
 
 const SHOW_REGD_OFFICE = false; // hidden for now at the owner's request (2026-12-31)
 
@@ -30,7 +40,7 @@ export function MonthlyInvoiceSheet({ data }) {
       <div className="mi-two">
         <div>
           <b>{co.name}</b>
-          {co.address && <div className="mi-pre">{co.address}</div>}
+          <Address text={co.address} />
           <Fact k="Email" v={co.email} />
         </div>
         <h1 className="mi-title">TAX INVOICE</h1>
@@ -53,7 +63,7 @@ export function MonthlyInvoiceSheet({ data }) {
         <div>
           <b>Invoice To:</b>
           <div>{seller.legal_name}</div>
-          {seller.registered_address && <div className="mi-pre">{seller.registered_address}</div>}
+          <Address text={seller.registered_address} />
           <Fact k="Mobile" v={seller.phone} />
           <Fact k="Nexgo Code" v={seller.nexgo_code} />
         </div>
@@ -145,7 +155,6 @@ export const INVOICE_CSS = `
 .mi-two { display: grid; grid-template-columns: 1.45fr 1fr; gap: 20px; }
 .mi-gap { margin-top: 12px; }
 .mi-title { margin: 0; font-size: 14px; line-height: 1.3; }
-.mi-pre { white-space: pre-line; }
 .mi-page hr { width: 100%; margin: 10px 0; border: 0; border-top: 1px solid #9aa3af; }
 .mi-table { width: 100%; margin-top: 14px; border-collapse: collapse; line-height: 1.4; }
 .mi-table th, .mi-table td { padding: 6px 9px; border: 1px solid #c9d0da; text-align: left; }
