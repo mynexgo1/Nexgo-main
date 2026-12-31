@@ -70,8 +70,8 @@ export function MonthlyInvoiceSheet({ data }) {
         <div>
           <Fact k="State Code" v={f.stateCode} />
           <Fact k="Place of Supply" v={f.placeOfSupply} />
-          <Fact k="GSTIN" v={seller.gstin} />
-          {/* Hidden at the owner's request (2026-12-31): <Fact k="Reverse Charge" v="No" /> */}
+          {seller.gstin ? <Fact k="GSTIN" v={seller.gstin} /> : <Fact k="PAN" v={seller.pan} />}
+          <Fact k="Reverse Charge" v="No" />
         </div>
       </div>
       <table className="mi-table">
