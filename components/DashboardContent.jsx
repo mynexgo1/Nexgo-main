@@ -12,6 +12,7 @@ import ScenicBackdrop from './ScenicBackdrop';
 import DashboardStatCard from './DashboardStatCard';
 import DashboardStatCardModal from './DashboardStatCardModal';
 import DashboardInsights, { ShipmentTabs } from './DashboardInsights';
+import { DashboardFilter } from './PageHeader';
 import TrendChart from './TrendChart';
 import BarChartV from './BarChartV';
 import { Btn } from './Kit';
@@ -21,13 +22,26 @@ function GlassSheen() {
   return <div style={{ position: 'absolute', top: 0, left: 14, right: 14, height: 1, background: 'var(--nx-glass-border)' }} />;
 }
 
-const RANGES = [[1, 'Today'], [7, 'Last 7 days'], [30, 'Last 30 days'], [90, 'Last 90 days'], [0, 'Custom range']];
+const RANGES = [[1, 'Today'], [7, 'Last 7 days'], [30, 'Last 30 days'], ['this_month', 'This Month'], ['last_month', 'Last Month'], [90, 'Last 90 days'], [0, 'Custom range']];
+// First and last day of "This Month" (up to today) and "Last Month", by the India calendar. null for every other choice.
+const monthDates = (choice) => {
+  if (choice !== 'this_month' && choice !== 'last_month') return null;
+  const today = new Date(Date.now() + 19_800_000).toISOString().slice(0, 10);
+  const first = `${today.slice(0, 8)}01`;
+  if (choice === 'this_month') return { from: first, to: today };
+  const to = new Date(Date.parse(first) - 864e5).toISOString().slice(0, 10); // the day before the 1st
+  return { from: `${to.slice(0, 8)}01`, to };
+};
 // Share of COD orders in the selected period (live dashboard data), 0 when there are no orders.
 const codShare = (mix) => { const c = mix?.cod.orders ?? 0; const p = mix?.prepaid.orders ?? 0; return c + p ? Math.round((c / (c + p)) * 100) : 0; };
 const money = (paise) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format((paise || 0) / 100);
 const shortDate = (iso) => (iso ? new Date(`${iso}T00:00:00`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) : '—');
 
 const NDR_REASONS = { customer_unavailable: 'Customer Not Available', address_incomplete: 'Incomplete Address', address_incorrect: 'Wrong Address', refused_delivery: 'Customer Refused', payment_not_ready: 'Payment Not Ready', customer_requested_reschedule: 'Reschedule Requested', premises_closed: 'Premises Closed', customer_not_contactable: 'Not Contactable', incorrect_product: 'Incorrect Product', damaged_product: 'Damaged Product', other: 'Other' };
+// Every NDR reason gets a bar, biggest first; a reason with no case in the chosen dates stands at 0.
+const ndrBars = (found = []) => Object.entries(NDR_REASONS)
+  .map(([key, label]) => { const r = found.find((x) => x.reason === key); return { label, value: r?.count ?? 0, hint: `${label}: ${r?.count ?? 0} (${r?.pct ?? 0}%)` }; })
+  .sort((a, b) => b.value - a.value);
 
 // Order pipeline cards. "Right now" cards are live snapshots; "Period" cards cover the chosen dates. Each opens the matching Track tab.
 const PIPE = [
@@ -72,12 +86,13 @@ export default function DashboardContent({ mobile, narrow, phone }) {
   const { me } = useSellerSession();
   const firstName = (me?.full_name || '').trim().split(/\s+/)[0];
   const customReady = days === 0 && dashRange.from && dashRange.to && dashRange.from <= dashRange.to;
+  const dates = monthDates(days) || (customReady ? dashRange : null);
   const [expandedCardId, setExpandedCardId] = useState(null);
   // One shared, cached query: the figures show at once when you come back to the page and refresh quietly every 30 seconds.
-  const url = days === 0 ? (customReady ? `/v1/analytics/dashboard?from=${dashRange.from}&to=${dashRange.to}` : null) : `/v1/analytics/dashboard?days=${days}`;
+  const url = dates ? `/v1/analytics/dashboard?from=${dates.from}&to=${dates.to}` : days === 0 ? null : `/v1/analytics/dashboard?days=${days}`;
   const { data: live, error, loading, refresh } = useLiveQuery(url);
   const rangeLabel = (RANGES.find((r) => r[0] === days) || RANGES[2])[1];
-  const tagFor = (t) => (t === 'now' ? 'Right now' : days === 1 ? 'Today' : days === 0 ? 'Custom' : `${days}d`);
+  const tagFor = (t) => (t === 'now' ? 'Right now' : days === 1 ? 'Today' : days === 0 ? 'Custom' : typeof days === 'string' ? rangeLabel : `${days}d`);
 
   const [rescheduling, setRescheduling] = useState(false);
   const reschedule = async () => {
@@ -134,7 +149,10 @@ export default function DashboardContent({ mobile, narrow, phone }) {
       <ScenicBackdrop />
 
       <div style={{ position: 'relative', zIndex: 1, maxWidth: '100%', margin: '0 auto' }}>
-      <div style={{ padding: `${phone ? 14 : 22}px ${pagePad}px 0`, fontSize: phone ? 18 : 22, fontWeight: 700, color: T.TEXT }}>Welcome{firstName ? ` ${me.full_name.trim()}` : ''}</div>
+      <div style={{ position: 'relative', zIndex: 5, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', padding: `${phone ? 12 : 16}px ${pagePad}px 0` }}>
+        <div style={{ fontSize: phone ? 18 : 22, fontWeight: 700, color: T.TEXT }}>Welcome{firstName ? ` ${me.full_name.trim()}` : ''}</div>
+        <DashboardFilter mobile={mobile} />
+      </div>
 
       {error && !live && (
         <div role="alert" style={{ margin: `14px ${pagePad}px 0`, padding: '14px 16px', borderRadius: 10, border: '1px solid #F1B8B8', background: '#FDF2F2', color: '#9B1C1C', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', fontSize: 13 }}>
@@ -257,14 +275,14 @@ export default function DashboardContent({ mobile, narrow, phone }) {
               </div>
             </div>
           )}
-          <div style={{ gridColumn: '1 / -1' }}>
+          <div style={{ gridColumn: '1 / -1', minWidth: 0 }}>
           <div style={{ ...GLASS, overflow: 'hidden', minWidth: 0 }}>
             <GlassSheen />
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '13px 18px', borderBottom: `1px solid ${T.DIVIDER}` }}>
               <div style={{ fontSize: 12, fontWeight: 700, letterSpacing: '.08em', textTransform: 'uppercase', color: T.SECTION_HEAD }}>Top NDR reasons</div>
             </div>
             {!live ? <div style={{ padding: 18 }}><Skeleton h={120} /></div>
-              : <BarChartV items={(live.ndrReasons || []).slice(0, 6).map((r) => ({ label: NDR_REASONS[r.reason] || r.reason, value: r.count, hint: `${NDR_REASONS[r.reason] || r.reason}: ${r.count} (${r.pct}%)` }))} empty="No NDR cases in this period." />}
+              : <BarChartV items={ndrBars(live.ndrReasons)} />}
           </div>
           </div>
         </div>
@@ -518,3 +536,9 @@ export default function DashboardContent({ mobile, narrow, phone }) {
 //     </div>
 //   );
 // }
+//
+// ---- OLD: Welcome line without the date filter ----
+//      <div style={{ padding: `${phone ? 14 : 22}px ${pagePad}px 0`, fontSize: phone ? 18 : 22, fontWeight: 700, color: T.TEXT }}>Welcome{firstName ? ` ${me.full_name.trim()}` : ''}</div>
+//
+// ---- OLD: Top NDR reasons, only the 6 biggest ----
+//              : <BarChartV items={(live.ndrReasons || []).slice(0, 6).map((r) => ({ label: NDR_REASONS[r.reason] || r.reason, value: r.count, hint: `${NDR_REASONS[r.reason] || r.reason}: ${r.count} (${r.pct}%)` }))} empty="No NDR cases in this period." />}

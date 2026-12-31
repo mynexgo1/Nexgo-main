@@ -391,14 +391,18 @@ const netRto = (await db.query(`SELECT sum(CASE WHEN w.entry_type='debit' THEN w
   FROM wallet_entries w JOIN shipments s ON w.reference_id=s.id::text AND s.seller_id=w.seller_id
   WHERE s.seller_id=$1 AND s.state IN ('rto','rto_in_transit') AND w.reference_type IN ('shipment','shipment_rto_cod','shipment_rto')`, [sellerId])).rows[0];
 T('RTO dashboard agrees with the signed wallet total', rtoStats.freightOnRtoPaise === Number(netRto.net),JSON.stringify([rtoStats,netRto]));
-// Simulate a pre-existing invoice mid-month with uncovered shipments on either side.
+// One invoice per seller and month: an invoice by hand for one day, with shipments on other days of the month.
 const priorMonth = (await db.query("SELECT to_char(date_trunc('month',now()) - interval '2 months','YYYY-MM') m")).rows[0].m;
 await db.query("UPDATE shipments SET booked_at=($1::date + time '12:00') AT TIME ZONE 'Asia/Kolkata' WHERE order_id=$2",[priorMonth+'-15',laneOrder]);
 for (const [i,id] of freeOrders.entries()) await db.query("UPDATE shipments SET booked_at=($1::date + time '12:00') AT TIME ZONE 'Asia/Kolkata' WHERE order_id=$2",[priorMonth+(i ? '-25' : '-05'),id]);
+const autoRun = async () => JSON.parse((await run(`npx tsx -e "import('./src/lib/monthlyInvoices.ts').then((m) => m.generateMonthlyInvoices({ start: '${priorMonth}-01', end: '${priorMonth}-28' })).then((r) => { console.log('AUTO ' + JSON.stringify(r)); process.exit(0); })"`, { cwd: new URL('../..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'), encoding: 'utf8', env })).stdout.match(/AUTO (.*)/)[1]);
+const liveInvoices = async () => (await db.query("SELECT id FROM invoices WHERE seller_id=$1 AND status<>'void' AND period_start>=$2::date AND period_end<=$3::date",[sellerId,priorMonth+'-01',priorMonth+'-28'])).rows;
+await autoRun(); const autoMade = await liveInvoices(); for (const i of autoMade) await adm.c('DELETE','/v1/admin/invoices/'+i.id,{});
 const manual = await adm.c('POST','/v1/admin/invoices/generate',{sellerId,periodStart:priorMonth+'-15',periodEnd:priorMonth+'-15'});
-const gaps = await adm.c('POST','/v1/admin/invoices/generate-month',{month:priorMonth});
-const againGaps = await adm.c('POST','/v1/admin/invoices/generate-month',{month:priorMonth});
-T('A partial invoice leaves two billable gaps and a repeat generates nothing',manual.s===201 && gaps.j.created===2 && againGaps.j.created===0 && !againGaps.j.failed.length,JSON.stringify([manual.j,gaps.j,againGaps.j]));
+const autoAfter = await autoRun();
+T('The automatic run bills a seller with no invoice that month, and skips one the admin billed by hand',autoMade.length===1 && manual.s===201 && !autoAfter.failed.length && (await liveInvoices()).length===1,JSON.stringify([autoMade,manual.j,autoAfter]));
+const button = await adm.c('POST','/v1/admin/invoices/generate-month',{month:priorMonth});
+T('The month button makes no second invoice for a seller billed by hand either',button.j.created===0 && !button.j.failed.length && (await liveInvoices()).length===1,JSON.stringify(button.j));
 // Day filters are inclusive in India and each shipment belongs to one historical zone.
 const istToday = day(0);
 const perfRange = '?from=' + istToday + '&to=' + istToday;

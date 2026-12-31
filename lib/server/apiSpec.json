@@ -3,7 +3,7 @@
  "info": {
   "title": "NEXGO API",
   "version": "1",
-  "description": "294 endpoints, generated from the backend source (`npm run api-spec`). Requests go to this site's `/v1` proxy with your own session cookie, so they act on REAL data: prefer GET calls, and test changes on a test seller."
+  "description": "298 endpoints, generated from the backend source (`npm run api-spec`). Requests go to this site's `/v1` proxy with your own session cookie, so they act on REAL data: prefer GET calls, and test changes on a test seller."
  },
  "servers": [
   {
@@ -473,7 +473,7 @@
      "Admin · Aggregators"
     ],
     "summary": "One click: creates a courier + service row for every courier service the aggregator offers (the lists in Assign courier & rates, Add courier",
-    "description": "One click: creates a courier + service row for every courier service the aggregator offers (the lists in Assign courier & rates, Add courier and the rate card read these rows).\r Safe to repeat: existing rows are only refreshed. Nothing is offered to a seller until an admin gives them access and a rate card.\n\nNeeds a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminAggregators.ts:94`",
+    "description": "One click: creates a courier + service row for every courier service the aggregator offers (the lists in Assign courier & rates, Add courier and the rate card read these rows). Safe to repeat: existing rows are only refreshed. Nothing is offered to a seller until an admin gives them access and a rate card.\n\nNeeds a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminAggregators.ts:94`",
     "operationId": "post_v1_admin_aggregators_aggregator_import_couriers",
     "x-auth": "admin",
     "x-roles": [
@@ -1407,8 +1407,8 @@
     "tags": [
      "Admin · Cod remittances"
     ],
-    "summary": "Deliberately a separate step from approve, even though both currently\r accept the same admin roles: this is where \"the bank transfer actuall",
-    "description": "Deliberately a separate step from approve, even though both currently\r accept the same admin roles: this is where \"the bank transfer actually\r happened\" gets recorded, and splitting it from approval leaves room to\r require a second, different approver here later without a schema change.\n\nNeeds a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/codRemittance.ts:71`",
+    "summary": "Deliberately a separate step from approve, even though both currently accept the same admin roles: this is where \"the bank transfer actually",
+    "description": "Deliberately a separate step from approve, even though both currently accept the same admin roles: this is where \"the bank transfer actually happened\" gets recorded, and splitting it from approval leaves room to require a second, different approver here later without a schema change.\n\nNeeds a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/codRemittance.ts:71`",
     "operationId": "post_v1_admin_cod_remittances_cycleId_remit",
     "x-auth": "admin",
     "x-roles": [
@@ -1601,7 +1601,7 @@
      "Admin · Courier services"
     ],
     "summary": "Set (or correct) the aggregator's courier id on an existing service, e.g. when Shiprocket gives the id of \"Xpressbees 250gm Surface\" (2026-1",
-    "description": "Set (or correct) the aggregator's courier id on an existing service, e.g. when Shiprocket gives the id of \"Xpressbees 250gm Surface\" (2026-12-07).\r A service on an aggregator with no id is never offered or booked; setting it here makes it bookable at once, no deploy needed.\n\nNeeds a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`; other admins get 403.\n\nSource: `backend/src/routes/admin.ts:197`",
+    "description": "Set (or correct) the aggregator's courier id on an existing service, e.g. when Shiprocket gives the id of \"Xpressbees 250gm Surface\" (2026-12-07). A service on an aggregator with no id is never offered or booked; setting it here makes it bookable at once, no deploy needed.\n\nNeeds a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`; other admins get 403.\n\nSource: `backend/src/routes/admin.ts:197`",
     "operationId": "patch_v1_admin_courier_services_serviceId",
     "x-auth": "admin",
     "x-roles": [
@@ -3115,7 +3115,7 @@
      "Admin · Invoices"
     ],
     "summary": "GET /v1/admin/invoices",
-    "description": "Needs a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/invoices.ts:59`",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/invoices.ts:120`",
     "operationId": "get_v1_admin_invoices",
     "x-auth": "admin",
     "x-roles": [
@@ -3211,7 +3211,7 @@
      "Admin · Invoices"
     ],
     "summary": "POST /v1/admin/invoices/generate",
-    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/invoices.ts:14`",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/invoices.ts:52`",
     "operationId": "post_v1_admin_invoices_generate",
     "x-auth": "admin",
     "x-roles": [
@@ -3226,10 +3226,6 @@
        "schema": {
         "type": "object",
         "properties": {
-         "sellerId": {
-          "type": "string",
-          "format": "uuid"
-         },
          "periodStart": {
           "type": "string",
           "format": "date"
@@ -3237,12 +3233,35 @@
          "periodEnd": {
           "type": "string",
           "format": "date"
+         },
+         "typed": {
+          "type": "object",
+          "properties": {
+           "shipmentCount": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000
+           },
+           "subtotalPaise": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100000000000
+           }
+          },
+          "required": [
+           "shipmentCount",
+           "subtotalPaise"
+          ]
+         },
+         "sellerId": {
+          "type": "string",
+          "format": "uuid"
          }
         },
         "required": [
-         "sellerId",
          "periodStart",
-         "periodEnd"
+         "periodEnd",
+         "sellerId"
         ]
        }
       }
@@ -3253,7 +3272,7 @@
       "description": "Created"
      },
      "400": {
-      "description": "Invalid input. Error codes: `INVALID_PERIOD`"
+      "description": "Invalid input"
      },
      "401": {
       "description": "Not signed in (or the session expired)"
@@ -3270,7 +3289,7 @@
      "Admin · Invoices"
     ],
     "summary": "The monthly run by hand: invoices for every seller that shipped in a month (default: last month). Same as the worker does on the 1st.",
-    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/invoices.ts:22`",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/invoices.ts:67`",
     "operationId": "post_v1_admin_invoices_generate_month",
     "x-auth": "admin",
     "x-roles": [
@@ -3310,13 +3329,201 @@
     }
    }
   },
+  "/v1/admin/invoices/preview": {
+   "get": {
+    "tags": [
+     "Admin · Invoices"
+    ],
+    "summary": "The manual form asks this when the client or the dates change.",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/invoices.ts:60`",
+    "operationId": "get_v1_admin_invoices_preview",
+    "x-auth": "admin",
+    "x-roles": [
+     "super_admin",
+     "operations_admin",
+     "finance_admin"
+    ],
+    "parameters": [
+     {
+      "name": "periodStart",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "date"
+      }
+     },
+     {
+      "name": "periodEnd",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "date"
+      }
+     },
+     {
+      "name": "sellerId",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     },
+     {
+      "name": "invoiceId",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Success"
+     },
+     "400": {
+      "description": "Invalid input"
+     },
+     "401": {
+      "description": "Not signed in (or the session expired)"
+     },
+     "403": {
+      "description": "Not allowed, or the CSRF token is missing"
+     }
+    }
+   }
+  },
+  "/v1/admin/invoices/{invoiceId}": {
+   "put": {
+    "tags": [
+     "Admin · Invoices"
+    ],
+    "summary": "A draft can still be corrected: new dates (the amount follows). Drafts and issued invoices can be deleted and made again under the same numb",
+    "description": "A draft can still be corrected: new dates (the amount follows). Drafts and issued invoices can be deleted and made again under the same number.\n\nNeeds a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/invoices.ts:75`",
+    "operationId": "put_v1_admin_invoices_invoiceId",
+    "x-auth": "admin",
+    "x-roles": [
+     "super_admin",
+     "operations_admin",
+     "finance_admin"
+    ],
+    "parameters": [
+     {
+      "name": "invoiceId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "periodStart": {
+          "type": "string",
+          "format": "date"
+         },
+         "periodEnd": {
+          "type": "string",
+          "format": "date"
+         },
+         "typed": {
+          "type": "object",
+          "properties": {
+           "shipmentCount": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000
+           },
+           "subtotalPaise": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100000000000
+           }
+          },
+          "required": [
+           "shipmentCount",
+           "subtotalPaise"
+          ]
+         }
+        },
+        "required": [
+         "periodStart",
+         "periodEnd"
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Success"
+     },
+     "400": {
+      "description": "Invalid input"
+     },
+     "401": {
+      "description": "Not signed in (or the session expired)"
+     },
+     "403": {
+      "description": "Not allowed, or the CSRF token is missing"
+     }
+    }
+   },
+   "delete": {
+    "tags": [
+     "Admin · Invoices"
+    ],
+    "summary": "DELETE /v1/admin/invoices/{invoiceId}",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/invoices.ts:82`",
+    "operationId": "delete_v1_admin_invoices_invoiceId",
+    "x-auth": "admin",
+    "x-roles": [
+     "super_admin",
+     "operations_admin",
+     "finance_admin"
+    ],
+    "parameters": [
+     {
+      "name": "invoiceId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Success"
+     },
+     "401": {
+      "description": "Not signed in (or the session expired)"
+     },
+     "403": {
+      "description": "Not allowed, or the CSRF token is missing"
+     }
+    }
+   }
+  },
   "/v1/admin/invoices/{invoiceId}/issue": {
    "post": {
     "tags": [
      "Admin · Invoices"
     ],
     "summary": "POST /v1/admin/invoices/{invoiceId}/issue",
-    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/invoices.ts:29`",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/invoices.ts:88`",
     "operationId": "post_v1_admin_invoices_invoiceId_issue",
     "x-auth": "admin",
     "x-roles": [
@@ -3353,6 +3560,46 @@
      },
      "403": {
       "description": "Not allowed, or the CSRF token is missing"
+     }
+    }
+   }
+  },
+  "/v1/admin/invoices/{invoiceId}/lines": {
+   "get": {
+    "tags": [
+     "Admin · Invoices"
+    ],
+    "summary": "The same invoice the client opens, for the admin to check before issuing it.",
+    "description": "Needs a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/invoices.ts:131`",
+    "operationId": "get_v1_admin_invoices_invoiceId_lines",
+    "x-auth": "admin",
+    "x-roles": [
+     "super_admin",
+     "operations_admin",
+     "finance_admin",
+     "support_admin",
+     "analyst"
+    ],
+    "parameters": [
+     {
+      "name": "invoiceId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Success"
+     },
+     "401": {
+      "description": "Not signed in (or the session expired)"
+     },
+     "404": {
+      "description": "Not found"
      }
     }
    }
@@ -3460,8 +3707,8 @@
     "tags": [
      "Admin · Jobs"
     ],
-    "summary": "A dead-lettered or failed job is requeued, not silently discarded — it\r goes back through the exact same worker path a fresh job would, so\r ",
-    "description": "A dead-lettered or failed job is requeued, not silently discarded — it\r goes back through the exact same worker path a fresh job would, so\r whatever fixed the underlying issue (a since-corrected record, a\r provider outage that ended) gets a real chance to succeed this time.\n\nNeeds a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminVisibility.ts:57`",
+    "summary": "A dead-lettered or failed job is requeued, not silently discarded — it goes back through the exact same worker path a fresh job would, so wh",
+    "description": "A dead-lettered or failed job is requeued, not silently discarded — it goes back through the exact same worker path a fresh job would, so whatever fixed the underlying issue (a since-corrected record, a provider outage that ended) gets a real chance to succeed this time.\n\nNeeds a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminVisibility.ts:57`",
     "operationId": "post_v1_admin_jobs_jobId_retry",
     "x-auth": "admin",
     "x-roles": [
@@ -5818,8 +6065,8 @@
     "tags": [
      "Admin · Sellers"
     ],
-    "summary": "Profit = Σ (rate given to the seller − rate got from the courier) over packets in the window.\r The courier rate is the active platform cost ",
-    "description": "Profit = Σ (rate given to the seller − rate got from the courier) over packets in the window.\r The courier rate is the active platform cost card (seller_id NULL) priced with the same slab maths.\n\nNeeds a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/adminSellerProfile.ts:376`",
+    "summary": "Profit = Σ (rate given to the seller − rate got from the courier) over packets in the window. The courier rate is the active platform cost c",
+    "description": "Profit = Σ (rate given to the seller − rate got from the courier) over packets in the window. The courier rate is the active platform cost card (seller_id NULL) priced with the same slab maths.\n\nNeeds a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/adminSellerProfile.ts:376`",
     "operationId": "get_v1_admin_sellers_sellerId_profitability",
     "x-auth": "admin",
     "x-roles": [
@@ -6578,8 +6825,8 @@
     "tags": [
      "Admin · Shipments"
     ],
-    "summary": "Courier filter for All shipments / RTO: only couriers that have shipments (the full list has 170+ services, many with the same name),\r with ",
-    "description": "Courier filter for All shipments / RTO: only couriers that have shipments (the full list has 170+ services, many with the same name),\r with the aggregator so \"Amazon via Lorrigo\" and \"Amazon via Shiprocket\" can be told apart, and a count per courier.\n\nNeeds a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/adminOperations.ts:251`",
+    "summary": "Courier filter for All shipments / RTO: only couriers that have shipments (the full list has 170+ services, many with the same name), with t",
+    "description": "Courier filter for All shipments / RTO: only couriers that have shipments (the full list has 170+ services, many with the same name), with the aggregator so \"Amazon via Lorrigo\" and \"Amazon via Shiprocket\" can be told apart, and a count per courier.\n\nNeeds a **platform admin** session (you are signed in as one on this page).\n\nSource: `backend/src/routes/adminOperations.ts:251`",
     "operationId": "get_v1_admin_shipments_couriers",
     "x-auth": "admin",
     "x-roles": [
@@ -7234,7 +7481,7 @@
      "Admin · Weight disputes"
     ],
     "summary": "The courier's weight report, uploaded by the admin (for couriers without a disputes API, e.g. Shadowfax and Shiprocket): one row per AWB wit",
-    "description": "The courier's weight report, uploaded by the admin (for couriers without a disputes API, e.g. Shadowfax and Shiprocket): one row per AWB with the\r weight the courier charged. Each row goes through the same rules as a synced dispute (seller's rate card, notification, one row per shipment).\n\nNeeds a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminDisputes.ts:61`",
+    "description": "The courier's weight report, uploaded by the admin (for couriers without a disputes API, e.g. Shadowfax and Shiprocket): one row per AWB with the weight the courier charged. Each row goes through the same rules as a synced dispute (seller's rate card, notification, one row per shipment).\n\nNeeds a **platform admin** session (you are signed in as one on this page). Only these admin roles: `super_admin`, `operations_admin`, `finance_admin`; other admins get 403.\n\nSource: `backend/src/routes/adminDisputes.ts:61`",
     "operationId": "post_v1_admin_weight_disputes_import",
     "x-auth": "admin",
     "x-roles": [
@@ -7501,8 +7748,8 @@
     "tags": [
      "Auth"
     ],
-    "summary": "Always returns 202 regardless of whether the email is registered —\r confirming/denying an account's existence here is its own information\r l",
-    "description": "Always returns 202 regardless of whether the email is registered —\r confirming/denying an account's existence here is its own information\r leak, so \"check your inbox\" is the honest answer either way.\n\nPublic: no session needed.\n\nSource: `backend/src/routes/passwordReset.ts:16`",
+    "summary": "Always returns 202 regardless of whether the email is registered — confirming/denying an account's existence here is its own information lea",
+    "description": "Always returns 202 regardless of whether the email is registered — confirming/denying an account's existence here is its own information leak, so \"check your inbox\" is the honest answer either way.\n\nPublic: no session needed.\n\nSource: `backend/src/routes/passwordReset.ts:16`",
     "operationId": "post_v1_auth_forgot_password",
     "x-auth": "public",
     "requestBody": {
@@ -7541,8 +7788,8 @@
     "tags": [
      "Auth"
     ],
-    "summary": "Heartbeat: the app calls this on a timer. It answers \"is this sign-in still good?\" for sellers and admins alike\r and, when the caller report",
-    "description": "Heartbeat: the app calls this on a timer. It answers \"is this sign-in still good?\" for sellers and admins alike\r and, when the caller reports real user activity ({active: true}), pushes the idle timeout out. A tab left open\r without anyone touching it therefore still signs out after SESSION_IDLE_MINUTES. A missing or stale CSRF\r cookie (for example from before a deploy) is re-issued here so the client can recover without signing in again.\n\nPublic: no session needed.\n\nSource: `backend/src/routes/auth.ts:68`",
+    "summary": "Heartbeat: the app calls this on a timer. It answers \"is this sign-in still good?\" for sellers and admins alike and, when the caller reports",
+    "description": "Heartbeat: the app calls this on a timer. It answers \"is this sign-in still good?\" for sellers and admins alike and, when the caller reports real user activity ({active: true}), pushes the idle timeout out. A tab left open without anyone touching it therefore still signs out after SESSION_IDLE_MINUTES. A missing or stale CSRF cookie (for example from before a deploy) is re-issued here so the client can recover without signing in again.\n\nPublic: no session needed.\n\nSource: `backend/src/routes/auth.ts:68`",
     "operationId": "post_v1_auth_heartbeat",
     "x-auth": "public",
     "requestBody": {
@@ -7705,8 +7952,8 @@
     "tags": [
      "Auth"
     ],
-    "summary": "Registration is instant: the account is approved on creation and the new owner is signed in straight away.\r Admins are told by e-mail (infor",
-    "description": "Registration is instant: the account is approved on creation and the new owner is signed in straight away.\r Admins are told by e-mail (informational) and can still suspend a seller later.\n\nPublic: no session needed.\n\n**Changes the browser session.** Calling it here signs you in or out of THIS admin session (seller and admin share one session cookie), so the explorer blocks it unless you allow session changes.\n\nSource: `backend/src/routes/auth.ts:21`",
+    "summary": "Registration is instant: the account is approved on creation and the new owner is signed in straight away. Admins are told by e-mail (inform",
+    "description": "Registration is instant: the account is approved on creation and the new owner is signed in straight away. Admins are told by e-mail (informational) and can still suspend a seller later.\n\nPublic: no session needed.\n\n**Changes the browser session.** Calling it here signs you in or out of THIS admin session (seller and admin share one session cookie), so the explorer blocks it unless you allow session changes.\n\nSource: `backend/src/routes/auth.ts:21`",
     "operationId": "post_v1_auth_signup",
     "x-auth": "public",
     "x-session-change": true,
@@ -7998,8 +8245,8 @@
     "tags": [
      "Bank accounts"
     ],
-    "summary": "Verify bank account (typically done via penny drop or manual verification)\r Verifying the account COD money is paid to is NEXGO's decision (",
-    "description": "Verify bank account (typically done via penny drop or manual verification)\r Verifying the account COD money is paid to is NEXGO's decision (KYC review), never the seller's own click.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/bankAccounts.ts:309`",
+    "summary": "Verify bank account (typically done via penny drop or manual verification) Verifying the account COD money is paid to is NEXGO's decision (K",
+    "description": "Verify bank account (typically done via penny drop or manual verification) Verifying the account COD money is paid to is NEXGO's decision (KYC review), never the seller's own click.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/bankAccounts.ts:309`",
     "operationId": "post_v1_bank_accounts_accountId_verify",
     "x-auth": "seller",
     "parameters": [
@@ -8142,8 +8389,8 @@
     "tags": [
      "Billing"
     ],
-    "summary": "Wallet transactions with a running closing balance. The balance is computed over the whole ledger\r first and filtered afterwards, so a filte",
-    "description": "Wallet transactions with a running closing balance. The balance is computed over the whole ledger\r first and filtered afterwards, so a filtered view still shows the true balance after each entry.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/billing.ts:18`",
+    "summary": "Wallet transactions with a running closing balance. The balance is computed over the whole ledger first and filtered afterwards, so a filter",
+    "description": "Wallet transactions with a running closing balance. The balance is computed over the whole ledger first and filtered afterwards, so a filtered view still shows the true balance after each entry.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/billing.ts:18`",
     "operationId": "get_v1_billing_wallet",
     "x-auth": "seller",
     "parameters": [
@@ -9608,8 +9855,8 @@
     "tags": [
      "Locations"
     ],
-    "summary": "Many pincodes at once (bulk upload): one round trip per chunk instead of one request per order. Known pincodes come from one query; at most\r",
-    "description": "Many pincodes at once (bulk upload): one round trip per chunk instead of one request per order. Known pincodes come from one query; at most\r 20 per call, so the few unknown ones can be looked up at India Post (5 at a time) inside the serverless time limit.\n\nPublic: no session needed.\n\nSource: `backend/src/routes/locations.ts:45`",
+    "summary": "Many pincodes at once (bulk upload): one round trip per chunk instead of one request per order. Known pincodes come from one query; at most ",
+    "description": "Many pincodes at once (bulk upload): one round trip per chunk instead of one request per order. Known pincodes come from one query; at most 20 per call, so the few unknown ones can be looked up at India Post (5 at a time) inside the serverless time limit.\n\nPublic: no session needed.\n\nSource: `backend/src/routes/locations.ts:45`",
     "operationId": "post_v1_locations_resolve",
     "x-auth": "public",
     "requestBody": {
@@ -10998,8 +11245,8 @@
     "tags": [
      "Orders"
     ],
-    "summary": "Bulk upload: up to 50 orders per request instead of one request per order (the API allows 300 requests a minute, so a 5,000-order sheet\r wou",
-    "description": "Bulk upload: up to 50 orders per request instead of one request per order (the API allows 300 requests a minute, so a 5,000-order sheet\r would otherwise take more than 15 minutes). Each order is validated and saved on its own: one bad order never blocks the others.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/operations.ts:331`",
+    "summary": "Bulk upload: up to 50 orders per request instead of one request per order (the API allows 300 requests a minute, so a 5,000-order sheet woul",
+    "description": "Bulk upload: up to 50 orders per request instead of one request per order (the API allows 300 requests a minute, so a 5,000-order sheet would otherwise take more than 15 minutes). Each order is validated and saved on its own: one bad order never blocks the others.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/operations.ts:331`",
     "operationId": "post_v1_orders_bulk",
     "x-auth": "seller",
     "requestBody": {
@@ -12348,7 +12595,7 @@
      "Seller"
     ],
     "summary": "GET /v1/seller/invoices",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/invoices.ts:74`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/invoices.ts:143`",
     "operationId": "get_v1_seller_invoices",
     "x-auth": "seller",
     "parameters": [
@@ -12412,7 +12659,7 @@
      "Seller"
     ],
     "summary": "GET /v1/seller/invoices/{invoiceId}/download",
-    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/invoices.ts:109`",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/invoices.ts:155`",
     "operationId": "get_v1_seller_invoices_invoiceId_download",
     "x-auth": "seller",
     "parameters": [
@@ -12447,8 +12694,8 @@
     "tags": [
      "Seller"
     ],
-    "summary": "Everything the monthly tax invoice (print page) and its shipment-wise Excel / CSV annexure need.\r Lines: every shipment booked inside the pe",
-    "description": "Everything the monthly tax invoice (print page) and its shipment-wise Excel / CSV annexure need.\r Lines: every shipment booked inside the period, cancelled ones included at zero (as in the reference annexure); only non-cancelled ones are billed, the same rule the generator uses.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/invoices.ts:81`",
+    "summary": "One invoice with its shipment lines: the client's own.",
+    "description": "Needs a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/invoices.ts:149`",
     "operationId": "get_v1_seller_invoices_invoiceId_lines",
     "x-auth": "seller",
     "parameters": [
@@ -12468,9 +12715,6 @@
      },
      "401": {
       "description": "Not signed in (or the session expired)"
-     },
-     "404": {
-      "description": "Not found"
      }
     }
    }
@@ -12497,8 +12741,8 @@
     "tags": [
      "Seller"
     ],
-    "summary": "Submitting again while pending/verified is refused — a seller can only\r open a fresh review by first being rejected, so \"resubmit\" always me",
-    "description": "Submitting again while pending/verified is refused — a seller can only\r open a fresh review by first being rejected, so \"resubmit\" always means\r \"something an admin flagged has actually changed.\"\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nThe input has extra cross-field checks in code (refine).\n\nSource: `backend/src/routes/kyc.ts:96`",
+    "summary": "Submitting again while pending/verified is refused — a seller can only open a fresh review by first being rejected, so \"resubmit\" always mea",
+    "description": "Submitting again while pending/verified is refused — a seller can only open a fresh review by first being rejected, so \"resubmit\" always means \"something an admin flagged has actually changed.\"\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nThe input has extra cross-field checks in code (refine).\n\nSource: `backend/src/routes/kyc.ts:96`",
     "operationId": "post_v1_seller_kyc",
     "x-auth": "seller",
     "requestBody": {
@@ -13571,8 +13815,8 @@
     "tags": [
      "Shipments"
     ],
-    "summary": "Courier allocation by the seller's courier rules (Settings > Courier rules), then the usual courier order. For each order the first courier\r",
-    "description": "Courier allocation by the seller's courier rules (Settings > Courier rules), then the usual courier order. For each order the first courier\r service that is serviceable and bookable wins; unlisted couriers are tried last. Orders nobody can take come back with the reason.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:528`",
+    "summary": "Courier allocation by the seller's courier rules (Settings > Courier rules), then the usual courier order. For each order the first courier ",
+    "description": "Courier allocation by the seller's courier rules (Settings > Courier rules), then the usual courier order. For each order the first courier service that is serviceable and bookable wins; unlisted couriers are tried last. Orders nobody can take come back with the reason.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:528`",
     "operationId": "post_v1_shipments_auto_assign",
     "x-auth": "seller",
     "requestBody": {
@@ -13695,7 +13939,7 @@
      "Shipments"
     ],
     "summary": "Up to 50 at once. Each cancel is its own transaction (a courier refusing one never undoes the others) and they run one after another because",
-    "description": "Up to 50 at once. Each cancel is its own transaction (a courier refusing one never undoes the others) and they run one after another because the\r wallet lock serialises them anyway; a 22 s budget keeps it inside the 30 s function limit, and whatever is left is reported so it can be retried.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:543`",
+    "description": "Up to 50 at once. Each cancel is its own transaction (a courier refusing one never undoes the others) and they run one after another because the wallet lock serialises them anyway; a 22 s budget keeps it inside the 30 s function limit, and whatever is left is reported so it can be retried.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:543`",
     "operationId": "post_v1_shipments_bulk_cancel",
     "x-auth": "seller",
     "requestBody": {
@@ -13849,7 +14093,7 @@
      "Shipments"
     ],
     "summary": "Everything the printable shipping label and tax invoice need, for up to 100 shipments at once (see /documents/label and /documents/invoice).",
-    "description": "Everything the printable shipping label and tax invoice need, for up to 100 shipments at once (see /documents/label and /documents/invoice).\r Assigns the order's invoice number on first use.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:470`",
+    "description": "Everything the printable shipping label and tax invoice need, for up to 100 shipments at once (see /documents/label and /documents/invoice). Assigns the order's invoice number on first use.\n\nNeeds a **seller** session (`POST /v1/auth/login`). An admin session gets 401 here: use *View as seller* on a seller profile to test these.\n\nSource: `backend/src/routes/shipments.ts:470`",
     "operationId": "get_v1_shipments_documents",
     "x-auth": "seller",
     "parameters": [
@@ -15656,8 +15900,8 @@
     "tags": [
      "Webhooks"
     ],
-    "summary": "Public endpoint (no session — Razorpay calls this directly), authenticated\r entirely by HMAC signature over the raw body. Idempotent on prov",
-    "description": "Public endpoint (no session — Razorpay calls this directly), authenticated\r entirely by HMAC signature over the raw body. Idempotent on provider_order_id\r so a retried webhook delivery never double-credits the wallet.\n\nPublic: no session needed.\n\nSource: `backend/src/routes/walletRecharge.ts:79`",
+    "summary": "Public endpoint (no session — Razorpay calls this directly), authenticated entirely by HMAC signature over the raw body. Idempotent on provi",
+    "description": "Public endpoint (no session — Razorpay calls this directly), authenticated entirely by HMAC signature over the raw body. Idempotent on provider_order_id so a retried webhook delivery never double-credits the wallet.\n\nPublic: no session needed.\n\nSource: `backend/src/routes/walletRecharge.ts:79`",
     "operationId": "post_v1_webhooks_razorpay",
     "x-auth": "public",
     "parameters": [
@@ -15780,8 +16024,8 @@
     "tags": [
      "Webhooks"
     ],
-    "summary": "A customer asked the merchant for their data. NEXGO holds only the order records the seller already owns, so the request is\r recorded for th",
-    "description": "A customer asked the merchant for their data. NEXGO holds only the order records the seller already owns, so the request is\r recorded for the seller's audit trail and acknowledged; the seller answers the customer from their own order data.\n\nPublic: no session needed.\n\nSource: `backend/src/routes/shopifyCompliance.ts:40`",
+    "summary": "A customer asked the merchant for their data. NEXGO holds only the order records the seller already owns, so the request is recorded for the",
+    "description": "A customer asked the merchant for their data. NEXGO holds only the order records the seller already owns, so the request is recorded for the seller's audit trail and acknowledged; the seller answers the customer from their own order data.\n\nPublic: no session needed.\n\nSource: `backend/src/routes/shopifyCompliance.ts:40`",
     "operationId": "post_v1_webhooks_shopify_customers_data_request",
     "x-auth": "public",
     "requestBody": {

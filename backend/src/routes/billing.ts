@@ -91,7 +91,7 @@ export async function billingRoutes(app: FastifyInstance) {
         `SELECT c.id, 'CR' || to_char(c.cycle_end, 'YYMMDD') || upper(substr(replace(c.id::text, '-', ''), 1, 3)) AS remittance_no, c.cycle_start::text AS cycle_start, c.cycle_end::text AS cycle_end, c.shipment_count, c.cod_collected_paise, c.charges_deducted_paise AS freight_deduction_paise,
                 c.net_remitted_paise AS remittance_paise, c.wallet_offset_paise, c.payout_paise, c.due_date::text AS due_date, c.status, c.remitted_at AS payment_date, c.bank_reference
          FROM cod_remittance_cycles c WHERE ${where.join(' AND ')} ORDER BY c.cycle_end DESC, c.id LIMIT ${query.pageSize} OFFSET ${(query.page - 1) * query.pageSize}`, params);
-      const sum = await client.query(`SELECT COALESCE(sum(COALESCE(payout_paise, net_remitted_paise)) FILTER (WHERE status = 'remitted'), 0)::bigint AS remitted, COALESCE(sum(net_remitted_paise) FILTER (WHERE status IN ('pending','approved')), 0)::bigint AS due FROM cod_remittance_cycles WHERE seller_id = $1`, [p.sellerId]);
+      const sum = await client.query(`SELECT COALESCE(sum(COALESCE(payout_paise, net_remitted_paise)) FILTER (WHERE status = 'remitted'), 0)::bigint AS remitted, COALESCE(sum(net_remitted_paise) FILTER (WHERE status IN ('pending','approved')), 0)::bigint AS due, COALESCE(sum(wallet_offset_paise) FILTER (WHERE status = 'remitted'), 0)::bigint AS wallet_adjusted FROM cod_remittance_cycles WHERE seller_id = $1`, [p.sellerId]);
       const last = await client.query(`SELECT COALESCE(payout_paise, net_remitted_paise) AS net_remitted_paise, remitted_at FROM cod_remittance_cycles WHERE seller_id = $1 AND status = 'remitted' ORDER BY remitted_at DESC NULLS LAST LIMIT 1`, [p.sellerId]);
       const cfg = await client.query<{ remittance_days: number }>('SELECT remittance_days FROM sellers WHERE id = $1', [p.sellerId]);
       const days = cfg.rows[0]?.remittance_days ?? 2;
@@ -102,7 +102,7 @@ export async function billingRoutes(app: FastifyInstance) {
       return {
         upcoming: upcoming.rows,
         items: rows.rows, total, page: query.page, pageSize: query.pageSize, pages: Math.max(1, Math.ceil(total / query.pageSize)),
-        summary: { remittanceDays: days, remittedTillDatePaise: Number(sum.rows[0].remitted), lastRemittancePaise: Number(last.rows[0]?.net_remitted_paise ?? 0), lastRemittanceAt: last.rows[0]?.remitted_at ?? null, nextRemittancePaise: pending.nextExpectedPaise, nextRemittanceDate: pending.nextExpectedDate, dueNowPaise: pending.dueNowPaise, totalDuePaise: pending.totalPaise },
+        summary: { remittanceDays: days, remittedTillDatePaise: Number(sum.rows[0].remitted), walletAdjustedPaise: Number(sum.rows[0].wallet_adjusted), lastRemittancePaise: Number(last.rows[0]?.net_remitted_paise ?? 0), lastRemittanceAt: last.rows[0]?.remitted_at ?? null, nextRemittancePaise: pending.nextExpectedPaise, nextRemittanceDate: pending.nextExpectedDate, dueNowPaise: pending.dueNowPaise, totalDuePaise: pending.totalPaise },
       };
     });
   });
