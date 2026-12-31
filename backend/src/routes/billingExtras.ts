@@ -51,7 +51,7 @@ export async function billingExtrasRoutes(app: FastifyInstance) {
     const input = creditNoteInput.parse(request.body);
     const note = await withTransaction(async (client) => {
       if (input.invoiceId) {
-        const inv = await client.query('SELECT 1 FROM invoices WHERE id=$1 AND seller_id=$2', [input.invoiceId, input.sellerId]);
+        const inv = await client.query('SELECT 1 FROM invoices WHERE id=$1 AND seller_id=$2 AND status<>\'void\'', [input.invoiceId, input.sellerId]);
         if (!inv.rows[0]) throw Object.assign(new Error('Invoice not found for this seller'), { statusCode: 404 });
       }
       const gst = (BigInt(input.subtotalPaise) * BigInt(GST_BPS)) / 10_000n;

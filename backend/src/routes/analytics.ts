@@ -31,7 +31,7 @@ const summarize = async (client: Pool | PoolClient, q: Range, sellerId?: string)
   const live = sellerId ? [sellerId] : [];
   const [ndrReasons, ship, now, orders, awaiting, today, trend, states, couriers, payments, rtoCost] = await Promise.all([
     // Why parcels hit an NDR: cases opened in the window (same window as every other card).
-    client.query<{ reason: string; n: number }>(`SELECT ndr_reason::text AS reason, count(*)::int AS n FROM ndr_cases WHERE ${windowSql('opened_at', f, t, d)} ${sc} GROUP BY 1 ORDER BY 2 DESC LIMIT 8`, args),
+    client.query<{ reason: string; n: number }>(`SELECT ndr_reason::text AS reason, count(*)::int AS n FROM ndr_cases WHERE ${windowSql('opened_at', f, t, d)} ${sc} GROUP BY 1 ORDER BY 2 DESC`, args),
     // One pass over the window's shipments.
     client.query<{ shipped: number; delivered: number; rto: number; lost: number; ndr_hit: number; first_attempt: number; spend: string; gst: string; rto_forward: string; avg_days: string | null }>(
       `SELECT count(*) FILTER (WHERE sh.state <> 'cancelled')::int AS shipped,

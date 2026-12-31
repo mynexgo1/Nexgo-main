@@ -32,7 +32,7 @@ const KINDS = [
   ['tag:', 'Tag', 'tag:priority', 'Shipments with a tag'],
   ['courier:', 'Courier', 'courier:delhivery', 'Shipments by courier'],
   ['wh:', 'Warehouse', 'wh:pune', 'A pickup warehouse'],
-  ['inv:', 'Invoice', 'inv:NX/26-27/00418', 'A tax invoice'],
+  ['inv:', 'Invoice', 'inv:NX/01/DEC/26-27', 'A tax invoice'],
   ['pay:', 'Recharge / payment', 'pay:order_ABC123', 'A wallet recharge reference'],
   ['utr:', 'COD remittance', 'utr:778899', 'A COD payout bank reference'],
   ['ticket:', 'Support ticket', 'ticket:parcel', 'Your support tickets'],

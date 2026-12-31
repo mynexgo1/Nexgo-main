@@ -129,6 +129,77 @@ T('Setup: a warehouse finishes its step, couriers are still open', (await s3.set
 const on = await access('enabled'); const afterOn = await s3.setup(); const off = await access('disabled');
 T('Setup: couriers assigned finishes the last step, and switching them off later does not bring the card back', on.s === 200 && off.s === 200 && afterOn.couriers === true && Object.values(await s3.setup()).every((x) => x === true), JSON.stringify([on.s, off.s, afterOn, await s3.setup()]));
 
+// One client's invoice by hand (Admin > Invoices), for dates that are over
+const india = (days) => new Date(Date.now() + 330 * 60_000 + days * 864e5).toISOString().slice(0, 10);
+// Days counted back from the 20th of last month: always over, and always in one month
+const lastMonth = india(-Number(india(0).slice(8))).slice(0, 7);
+const past = (days) => new Date(Date.parse(`${lastMonth}-20T00:00Z`) + days * 864e5).toISOString().slice(0, 10);
+const { seller_id: billed } = (await db.query("SELECT seller_id FROM shipments WHERE state <> 'cancelled' ORDER BY booked_at LIMIT 1")).rows[0];
+await db.query("UPDATE shipments SET booked_at = $2::timestamptz WHERE seller_id = $1", [billed, `${past(-2)}T06:00Z`]);
+const byHand = (periodStart, periodEnd) => call('POST', '/v1/admin/invoices/generate', { sellerId: billed, periodStart, periodEnd });
+const used = (await db.query("SELECT count(*)::int AS n, sum(shipping_charge_paise)::int AS paise FROM shipments WHERE seller_id = $1 AND state <> 'cancelled'", [billed])).rows[0];
+const early = await byHand(past(-3), india(0));
+T('Invoice by hand: a period that includes today is refused, with a readable reason', early.s === 400 && /before today/.test(JSON.stringify(early.j)), JSON.stringify(early));
+const made = await byHand(past(-3), past(-1)); const twice = await byHand(past(-2), past(-1));
+T('Invoice by hand: a Draft for every shipment of those days, plus 18% GST', made.s === 201 && made.j.status === 'draft' && Number(made.j.shipment_count) === used.n && Number(made.j.subtotal_paise) === used.paise && Number(made.j.gst_paise) === Math.floor(used.paise * 0.18), JSON.stringify([made, used]));
+T('Invoice by hand: dates already on an invoice are refused, so nothing is billed twice', twice.s === 409 && JSON.stringify(twice.j).includes(made.j.invoice_number), JSON.stringify(twice));
+
+// A draft can be edited and deleted; an issued invoice can be deleted and made again, with the same number
+const path1 = `/v1/admin/invoices/${made.j.id}`; const listed = async () => (await call('GET', '/v1/admin/invoices?pageSize=1000&page=1')).j.items.some((x) => x.id === made.j.id);
+await db.query("UPDATE shipments SET booked_at = $2::timestamptz WHERE id = (SELECT id FROM shipments WHERE seller_id = $1 AND state <> 'cancelled' ORDER BY id LIMIT 1)", [billed, `${past(-5)}T06:00Z`]);
+const day5 = (await db.query("SELECT shipping_charge_paise::int AS paise FROM shipments WHERE seller_id = $1 AND state <> 'cancelled' ORDER BY id LIMIT 1", [billed])).rows[0].paise;
+const edited = await call('PUT', path1, { periodStart: past(-6), periodEnd: past(-4) });
+T('Draft invoice: new dates add the amount up again and keep the number', edited.s === 200 && edited.j.invoice_number === made.j.invoice_number && Number(edited.j.shipment_count) === 1 && Number(edited.j.subtotal_paise) === day5 && Number(edited.j.total_paise) === day5 + Math.floor(day5 * 0.18), JSON.stringify([edited, day5]));
+const other = await byHand(past(-3), past(-1));
+const clash = await call('PUT', path1, { periodStart: past(-6), periodEnd: past(-2) }); const future = await call('PUT', path1, { periodStart: past(-6), periodEnd: india(0) });
+T('Draft invoice: edited dates cannot overlap another invoice or include today', other.s === 201 && clash.s === 409 && future.s === 400, JSON.stringify([other, clash, future]));
+const seen = await listed(); const gone = await call('DELETE', path1, {}); const again = await call('DELETE', path1, {}); const issueGone = await call('POST', `${path1}/issue`, {});
+T('Draft invoice: delete removes it from the list, once, and it cannot be issued', seen && gone.s === 200 && !(await listed()) && again.s === 404 && issueGone.s === 409, JSON.stringify([gone, again, issueGone]));
+const redo = await byHand(past(-6), past(-4));
+T('Draft invoice: the days of a deleted one can be invoiced again, under the same number', redo.s === 201 && redo.j.invoice_number === made.j.invoice_number && redo.j.status === 'draft' && await listed(), JSON.stringify(redo));
+await call('POST', `/v1/admin/invoices/${redo.j.id}/issue`, {});
+const lateEdit = await call('PUT', `/v1/admin/invoices/${redo.j.id}`, { periodStart: past(-6), periodEnd: past(-5) }); T('Issued invoice: no edit, with a readable reason', lateEdit.s === 409 && /already issued/.test(JSON.stringify(lateEdit.j)), JSON.stringify(lateEdit));
+const lateDelete = await call('DELETE', path1, {}); const deletedGone = !(await listed()); const back = await byHand(past(-6), past(-4));
+T('Issued invoice: the admin deletes it and creates it again as a Draft with the same number', lateDelete.s === 200 && deletedGone && back.s === 201 && back.j.status === 'draft' && back.j.invoice_number === redo.j.invoice_number && back.j.issued_at === null && back.j.document_id === null, JSON.stringify([lateDelete, back]));
+const reissued = await call('POST', `${path1}/issue`, {}); const docs = (await db.query("SELECT d.status FROM documents d JOIN invoices i ON i.document_id = d.id WHERE i.id = $1", [back.j.id])).rows;
+T('Issued invoice: it can be issued again, and its PDF is made again', reissued.s === 200 && reissued.j.status === 'issued' && reissued.j.invoice_number === redo.j.invoice_number && docs.length === 1 && docs[0].status === 'queued', JSON.stringify([reissued, docs]));
+const creditNote = await call('POST', '/v1/admin/credit-notes', { sellerId: billed, invoiceId: back.j.id, reason: 'Wrong weight charged', subtotalPaise: 100 }); const noted = await call('DELETE', path1, {});
+T('Issued invoice: one with a credit note cannot be deleted', creditNote.s === 201 && noted.s === 409 && JSON.stringify(noted.j).includes(creditNote.j.credit_note_number), JSON.stringify([creditNote, noted]));
+// The admin sees the full invoice before issuing it; a client cannot use the admin's door
+const full = await call('GET', `/v1/admin/invoices/${other.j.id}/lines`);
+T('Admin: opens the full invoice (client, company, shipments) before issuing', full.s === 200 && full.j.invoice.invoice_number === other.j.invoice_number && full.j.seller.legal_name && full.j.company.name === 'NEXGO Logistics Pvt. Ltd.' && full.j.lines.filter((l) => l.state !== 'cancelled').length === Number(other.j.shipment_count), JSON.stringify([full.s, full.j?.invoice, full.j?.lines?.length]));
+T('Client: cannot open an invoice through the admin address', [401, 403].includes((await s1.c('GET', `/v1/admin/invoices/${other.j.id}/lines`)).s));
+
+// Numbers: NX/01/DEC/26-27, one running number a month for all sellers; only the same client and month gets a deleted one back
+const [ly, lm] = lastMonth.split('-').map(Number); const fy = lm >= 4 ? ly : ly - 1; const year2 = `${String(fy).slice(-2)}-${String(fy + 1).slice(-2)}`;
+const tail = `${new Date(`${lastMonth}-01`).toLocaleString('en-US', { month: 'short', timeZone: 'UTC' }).toUpperCase()}/${year2}`;
+T('Invoice number: NX/01/MONTH/year, a deleted one keeps its number', made.j.invoice_number === `NX/01/${tail}` && other.j.invoice_number === `NX/02/${tail}` && redo.j.invoice_number === `NX/01/${tail}`, [made, other, redo].map((x) => x.j.invoice_number).join(', '));
+const moved = await call('PUT', `/v1/admin/invoices/${other.j.id}`, { periodStart: past(-40), periodEnd: past(-1) });
+T('Invoice number: dates cannot move to another month, the number names it', moved.s === 409 && /another month/.test(JSON.stringify(moved.j)), JSON.stringify(moved));
+await call('DELETE', `/v1/admin/invoices/${other.j.id}`, {}); await db.query("UPDATE invoices SET invoice_number = $2, seller_id = $3 WHERE id = $1", [other.j.id, `NX/99/${tail}`, s1.id]);
+const k1000 = await byHand(past(-3), past(-1));
+T('Invoice number: after 99 comes 100', k1000.j.invoice_number === `NX/100/${tail}` && k1000.j.invoice_number.length === 16, JSON.stringify(k1000.j));
+await call('DELETE', `/v1/admin/invoices/${k1000.j.id}`, {}); await db.query('UPDATE invoices SET seller_id = $2 WHERE id = $1', [k1000.j.id, s1.id]); const k1001 = await byHand(past(-3), past(-1));
+T('Invoice number: ...and the next one is 101, a number deleted for one client never goes to another', k1001.j.invoice_number === `NX/101/${tail}`, JSON.stringify(k1001.j));
+// The manual form: Nexgo's own numbers first, then the ones the admin types
+const look = (from2, to2, extra = '') => call('GET', `/v1/admin/invoices/preview?sellerId=${billed}&periodStart=${from2}&periodEnd=${to2}${extra}`);
+const busyDates = await look(past(-3), past(-1)); const ownDraft = await look(past(-3), past(-1), `&invoiceId=${k1001.j.id}`); const noShip = await look(past(1), past(3));
+T('Manual form: shows the shipments and freight of the dates, and an invoice already on them', busyDates.s === 200 && busyDates.j.shipmentCount === Number(k1001.j.shipment_count) && busyDates.j.subtotalPaise === Number(k1001.j.subtotal_paise) && busyDates.j.overlaps === k1001.j.invoice_number && ownDraft.j.overlaps === null, JSON.stringify([busyDates, ownDraft]));
+const typedBad = await call('POST', '/v1/admin/invoices/generate', { sellerId: billed, periodStart: past(1), periodEnd: past(3), typed: { shipmentCount: 0, subtotalPaise: 100 } }); const notShipped = await byHand(past(1), past(3));
+const typedOk = await call('POST', '/v1/admin/invoices/generate', { sellerId: billed, periodStart: past(1), periodEnd: past(3), typed: { shipmentCount: 5, subtotalPaise: 17100 } });
+T('Manual form: typed shipments and freight are saved, GST and total follow, under the number shown', typedOk.s === 201 && typedOk.j.status === 'draft' && Number(typedOk.j.shipment_count) === 5 && Number(typedOk.j.gst_paise) === 3078 && Number(typedOk.j.total_paise) === 20178 && typedOk.j.invoice_number === noShip.j.invoiceNumber, JSON.stringify([typedOk, noShip]));
+T('Manual form: zero shipments are refused, typed or not', noShip.j.shipmentCount === 0 && typedBad.s === 400 && notShipped.s === 422, JSON.stringify([noShip, typedBad, notShipped]));
+const retyped = await call('PUT', `/v1/admin/invoices/${typedOk.j.id}`, { periodStart: past(1), periodEnd: past(4), typed: { shipmentCount: 6, subtotalPaise: 20000 } });
+T('Manual form: a draft can be edited with typed numbers, the number stays', retyped.s === 200 && Number(retyped.j.shipment_count) === 6 && Number(retyped.j.total_paise) === 23600 && retyped.j.invoice_number === typedOk.j.invoice_number, JSON.stringify(retyped));
+T('Client: cannot use the manual form', [401, 403].includes((await s1.c('GET', `/v1/admin/invoices/preview?sellerId=${s1.id}&periodStart=${past(1)}&periodEnd=${past(3)}`)).s));
+// Only an admin may do this: the client is refused, even on their own invoice
+const own = (await db.query("INSERT INTO invoices (seller_id, invoice_number, period_start, period_end, subtotal_paise, gst_paise, total_paise, shipment_count) VALUES ($1, 'TEST/CLIENT', $2, $2, 100, 18, 118, 1) RETURNING id", [s1.id, past(-9)])).rows[0].id;
+const ownList = async () => (await s1.c('GET', '/v1/seller/invoices')).j.items.some((x) => x.id === own);
+const cEdit = await s1.c('PUT', `/v1/admin/invoices/${own}`, { periodStart: past(-9), periodEnd: past(-8) }); const cDelete = await s1.c('DELETE', `/v1/admin/invoices/${own}`, {});
+T('Client: cannot edit or delete an invoice, only see it', [401, 403].includes(cEdit.s) && [401, 403].includes(cDelete.s) && (await ownList()), JSON.stringify([cEdit, cDelete]));
+await call('DELETE', `/v1/admin/invoices/${own}`, {});
+T('Client: an invoice the admin deleted is gone from their list and cannot be opened', !(await ownList()) && (await s1.c('GET', `/v1/seller/invoices/${own}/lines`)).s === 404);
+
 await db.end();
 console.log(out.join('\n'));
 if (out.some((l) => l.startsWith('FAIL'))) process.exit(1);

@@ -6,7 +6,7 @@ import { apiFetch } from '@/lib/api';
 import { useAppState } from '@/lib/AppStateContext';
 import { FORMATS, saveRows } from '@/lib/exportFile';
 import * as T from '@/lib/theme';
-import { BLUE, Btn, CARD, FIELD, ListTab, Pill, Stat, Table, dateTime, dayText, inr, isoDay, kg, titleCase } from './Kit';
+import { BLUE, Btn, CARD, FIELD, ListTab, Pill, Stat, Table, dateTime, dayText, inr, invoicePeriod, isoDay, kg, titleCase } from './Kit';
 import { annexureRows } from './documents/monthlyInvoice';
 import LiveBillingDocs from './LiveBillingDocs';
 import LiveRateCalculator from './LiveRateCalculator';
@@ -83,9 +83,9 @@ function CodTab() {
       {(d) => (
         <>
         <p style={{ margin: '0 0 10px', fontSize: 13, color: T.TEXT_SECONDARY }}>COD is paid <b>D+{d.summary?.remittanceDays ?? 2}</b>: {d.summary?.remittanceDays ?? 2} days after the delivery date. A negative wallet balance is recovered from the payout first.</p>
-        <div style={{ ...CARD, display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(190px,1fr))', marginBottom: 12, textAlign: 'center' }}>
-          {[['Remitted Till Date', d.summary?.remittedTillDatePaise], ['Last Remittance', d.summary?.lastRemittancePaise], ['Next Remittance (Expected)', d.summary?.nextRemittancePaise], ['Total Remittance Due', d.summary?.totalDuePaise]].map(([l, v], i) => (
-            <div key={l} style={{ padding: '16px 10px', borderLeft: i ? `1px solid ${T.DIVIDER}` : 0 }}><span style={{ fontSize: 13, color: T.TEXT_SECONDARY }}>{l}</span><b style={{ display: 'block', fontSize: 24, marginTop: 4, color: T.TEXT }}>{d.summary ? inr(v).replace('.00', '') : '—'}</b>{l.startsWith('Next') && d.summary?.nextRemittanceDate && v > 0 && <small style={{ display: 'block', marginTop: 2, fontSize: 12, color: T.TEXT_SECONDARY }}>{d.summary.dueNowPaise > 0 ? 'due' : 'on'}{new Date(d.summary.nextRemittanceDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })} (D+{d.summary.remittanceDays ?? 2})</small>}</div>
+        <div style={{ ...CARD, display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', marginBottom: 12, textAlign: 'center' }}>
+          {[['Remitted Till Date', d.summary?.remittedTillDatePaise], ['Last Remittance', d.summary?.lastRemittancePaise], ['Next Remittance (Expected)', d.summary?.nextRemittancePaise], ['Wallet Adjusted from COD', d.summary?.walletAdjustedPaise ?? 0], ['Total Remittance Due', d.summary?.totalDuePaise]].map(([l, v], i) => (
+            <div key={l} style={{ padding: '16px 10px', borderLeft: i ? `1px solid ${T.DIVIDER}` : 0 }}><span style={{ fontSize: 13, color: T.TEXT_SECONDARY }}>{l}</span><b style={{ display: 'block', fontSize: 24, marginTop: 4, color: T.TEXT }}>{d.summary ? inr(v).replace('.00', '') : '—'}</b>{l.startsWith('Next') && d.summary?.nextRemittanceDate && v > 0 && <small style={{ display: 'block', marginTop: 2, fontSize: 12, color: T.TEXT_SECONDARY }}>{d.summary.dueNowPaise > 0 ? 'due' : 'on'} {new Date(d.summary.nextRemittanceDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })} (D+{d.summary.remittanceDays ?? 2})</small>}</div>
           ))}
         </div>
         {(d.upcoming || []).length > 0 && (
@@ -155,8 +155,7 @@ function InvoiceTab() {
   const [from, setFrom] = useState(''); const [to, setTo] = useState(''); const [format, setFormat] = useState('csv');
   useEffect(() => { let live = true; apiFetch('/v1/seller/invoices?pageSize=1000').then((x) => { if (live) setRows(x.items || []); }).catch((e) => { if (live) { setRows([]); setError(e.status === 401 ? 'Sign in to view invoices.' : e.message || 'Invoices could not be loaded.'); } }); return () => { live = false; }; }, []);
   const shown = useMemo(() => (rows || []).filter((r) => (!from || (r.period_end || '').slice(0, 10) >= from) && (!to || (r.period_start || '').slice(0, 10) <= to)), [rows, from, to]);
-  const period = (r) => new Date(r.period_start).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
-  const exportRows = async () => { if (!shown.length) return showToast('Nothing to export.', 'error'); await saveRows([['Invoice no', 'Service type', 'Invoice date', 'Invoice period', 'Subtotal INR', 'GST INR', 'Invoice amount INR', 'Status'], ...shown.map((r) => [r.invoice_number, 'Shipment', dayText(r.issued_at || r.period_end), period(r), r.subtotal_paise / 100, r.gst_paise / 100, r.total_paise / 100, r.status])], `invoices-${isoDay()}`, format, 'Invoices'); showToast(`Exported ${shown.length} invoices`); };
+  const exportRows = async () => { if (!shown.length) return showToast('Nothing to export.', 'error'); await saveRows([['Invoice number', 'Service type', 'Invoice date', 'Invoice period', 'Subtotal INR', 'GST INR', 'Invoice amount INR', 'Status'], ...shown.map((r) => [r.invoice_number, 'Freight', dayText(r.issued_at || r.period_end), invoicePeriod(r), r.subtotal_paise / 100, r.gst_paise / 100, r.total_paise / 100, r.status])], `invoices-${isoDay()}`, format, 'Invoices'); showToast(`Exported ${shown.length} invoices`); };
   return (
     <div>
       <div style={{ ...CARD, padding: '10px 14px', marginBottom: 12, fontSize: 12.5, color: T.TEXT_SECONDARY, borderLeft: `4px solid ${BLUE}` }}>Please cross-check your invoice details (name, GST number, GST state, address). If anything is wrong, contact NEXGO support within 10 days of the invoice date.</div>
@@ -166,10 +165,10 @@ function InvoiceTab() {
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}><select aria-label="Export format" style={FIELD} value={format} onChange={(e) => setFormat(e.target.value)}>{FORMATS.map(([id, l]) => <option key={id} value={id}>{l}</option>)}</select><Btn onClick={exportRows}>⤓ Export</Btn></div>
       </div>
       <section style={{ ...CARD, overflow: 'hidden' }}>
-        <Table paged="invoices" noun="invoices" loading={rows === null} error={error} rows={shown} empty="No invoices yet. Your monthly shipping invoice appears here once it is issued."
+        <Table paged="invoices" noun="invoices" className="nx-client-invoices" loading={rows === null} error={error} rows={shown} empty="No invoices yet. Your monthly shipping invoice appears here once it is issued."
           columns={[
-            { h: 'Invoice no. #', cell: (r) => <b style={{ fontFamily: T.MONO }}>{r.invoice_number}</b> }, { h: 'Service type', cell: () => 'Shipment' }, { h: 'Invoice date', cell: (r) => dayText(r.issued_at || r.period_end) },
-            { h: 'Invoice period', cell: (r) => period(r) }, { h: 'Shipments', cell: (r) => r.shipment_count }, { h: 'GST', cell: (r) => inr(r.gst_paise) }, { h: 'Invoice amount', cell: (r) => <b>{inr(r.total_paise)}</b> },
+            { h: 'Invoice number', cell: (r) => <b className="nx-nowrap" style={{ fontFamily: T.MONO }}>{r.invoice_number}</b> }, { h: 'Service type', cell: () => 'Freight' }, { h: 'Invoice date', cell: (r) => dayText(r.issued_at || r.period_end) },
+            { h: 'Invoice period', cell: (r) => invoicePeriod(r) }, { h: 'Shipments', right: true, cell: (r) => r.shipment_count }, { h: 'GST', right: true, cell: (r) => inr(r.gst_paise) }, { h: 'Invoice amount', right: true, cell: (r) => <b>{inr(r.total_paise)}</b> },
             { h: 'Status', cell: (r) => <Pill color={r.status === 'issued' ? T.GREEN : T.AMBER}>{titleCase(r.status)}</Pill> }, { h: 'Download', cell: (r) => <RowDownloads run={(fmt) => saveInvoice(r, fmt)} pdf={() => openInvoicePdf(r)} /> },
           ]} />
       </section>

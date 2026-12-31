@@ -326,6 +326,17 @@ a:hover {
 .nx-fit.nx-track:not(.nx-stacked) th:nth-child(8) { width: 15% !important; }
 .nx-fit.nx-track:not(.nx-stacked) th:nth-child(9) { width: 7.2% !important; }
 .nx-fit.nx-admin-shipments:not(.nx-stacked) th:nth-child(6) { width: 16% !important; }
+.nx-fit.nx-admin-invoices:not(.nx-stacked) :is(th,td) { padding-left: 6px !important; padding-right: 6px !important; }
+.nx-fit.nx-admin-invoices:not(.nx-stacked) tr > :first-child { width: 14.5% !important; padding-left: 12px !important; } /* the number stays on one line */
+.nx-fit.nx-admin-invoices:not(.nx-stacked) th:last-child { width: 15.5% !important; } /* Issue, Edit, Delete side by side */
+.nx-fit.nx-admin-invoices:not(.nx-stacked) th { letter-spacing: .02em !important; }
+.nx-fit.nx-client-invoices:not(.nx-stacked) :is(th,td) { padding-left: 8px !important; padding-right: 8px !important; }
+.nx-fit.nx-client-invoices:not(.nx-stacked) th { letter-spacing: .02em !important; }
+.nx-fit.nx-client-invoices:not(.nx-stacked) tr > :first-child { width: 14.5% !important; padding-left: 14px !important; } /* number, period and downloads each on one line */
+.nx-fit.nx-client-invoices:not(.nx-stacked) th:nth-child(4) { width: 17.5% !important; }
+.nx-fit.nx-client-invoices:not(.nx-stacked) th:nth-child(5) { width: 8% !important; }
+.nx-fit.nx-client-invoices:not(.nx-stacked) tr > :nth-child(8) { padding-left: 20px !important; }
+.nx-fit.nx-client-invoices:not(.nx-stacked) th:last-child { width: 15% !important; }
 /* Short rows: three lines of text, tight padding, and buttons no taller than their text needs. */
 .nx-fit.nx-track:not(.nx-stacked) td { padding-top: 9px !important; padding-bottom: 9px !important; line-height: 1.35; }
 .nx-fit.nx-track:not(.nx-stacked) td small { margin-top: 2px !important; }

@@ -4,7 +4,7 @@ import { withSellerTransaction } from '../db/client.js';
 import { hasPermission, maskCustomerRows } from '../lib/permissions.js';
 import { requireSeller } from './seller.js';
 
-// The top-bar search. One box, many kinds of number: "awb:LS123", "order:#1042", "9876543210", "411001", "status:ndr", "inv:NX/26-27/00418" ...
+// The top-bar search. One box, many kinds of number: "awb:LS123", "order:#1042", "9876543210", "411001", "status:ndr", "inv:NX/01/DEC/26-27" ...
 // A known prefix (word + colon) picks the kind explicitly; otherwise the shape of the text decides, and anything else is searched everywhere.
 export type Kind = 'awb' | 'order' | 'nx' | 'phone' | 'pin' | 'name' | 'email' | 'invoice' | 'ticket' | 'payment' | 'cod' | 'status' | 'courier' | 'tag' | 'warehouse' | 'any';
 
@@ -116,7 +116,7 @@ export async function searchRoutes(app: FastifyInstance) {
           out.orders = maskCustomerRows(rows, p, 'shipments.view_customer');
         }
       }
-      if (['invoice', 'any'].includes(intent.kind) && (intent.kind === 'invoice' || /[\/\d]/.test(v)) && v.length >= 2) out.invoices = (await c.query(`SELECT id, invoice_number, status, total_paise, period_start, period_end FROM invoices WHERE seller_id=$1 AND invoice_number ILIKE $2 ORDER BY created_at DESC LIMIT 5`, [p.sellerId, `%${like}%`])).rows;
+      if (['invoice', 'any'].includes(intent.kind) && (intent.kind === 'invoice' || /[\/\d]/.test(v)) && v.length >= 2) out.invoices = (await c.query(`SELECT id, invoice_number, status, total_paise, period_start, period_end FROM invoices WHERE seller_id=$1 AND status<>'void' AND invoice_number ILIKE $2 ORDER BY created_at DESC LIMIT 5`, [p.sellerId, `%${like}%`])).rows;
       if (intent.kind === 'ticket') out.tickets = (await c.query(`SELECT id, subject, category, state, priority, created_at FROM support_tickets WHERE seller_id=$1 AND (subject ILIKE $2 OR id::text ILIKE $3) ORDER BY created_at DESC LIMIT 5`, [p.sellerId, `%${like}%`, `${like}%`])).rows;
       if (intent.kind === 'payment') out.payments = (await c.query(`SELECT id, amount_paise, status, provider_order_id, provider_payment_id, created_at FROM wallet_recharges WHERE seller_id=$1 AND (provider_order_id ILIKE $2 OR provider_payment_id ILIKE $2) ORDER BY created_at DESC LIMIT 5`, [p.sellerId, `%${like}%`])).rows;
       if (intent.kind === 'cod') out.cod = (await c.query(`SELECT id, cycle_start, cycle_end, status, net_remitted_paise, bank_reference FROM cod_remittance_cycles WHERE seller_id=$1 AND bank_reference ILIKE $2 ORDER BY cycle_end DESC LIMIT 5`, [p.sellerId, `%${like}%`])).rows;

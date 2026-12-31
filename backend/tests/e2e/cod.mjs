@@ -77,6 +77,12 @@ if (!open) { console.log(out.join(String.fromCharCode(10))); process.exit(1); }
 const lines = await call('GET', `/v1/seller/cod-remittances/${open.id}/lines`);
 T('Statement lists exactly the cycle\'s parcels', lines.j?.lines?.length === 2, String(lines.j?.lines?.length));
 
+// a negative wallet takes 15,000 of the 40,000 payout: the seller gets 25,000 and the page says how much went to the wallet
+T('Nothing taken for the wallet yet', d.summary.walletAdjustedPaise === 0, String(d.summary.walletAdjustedPaise));
+await db.query("UPDATE cod_remittance_cycles SET status = 'remitted', remitted_at = now(), wallet_offset_paise = 15000, payout_paise = net_remitted_paise - 15000, bank_reference = 'UTR2' WHERE id = $1", [open.id]);
+d = await cod();
+T('Wallet adjusted from COD = 15,000, remitted = 50,000 + 25,000', d.summary.walletAdjustedPaise === 15000 && d.summary.remittedTillDatePaise === 75000, JSON.stringify(d.summary));
+
 console.log(out.join('\n'));
 await db.end();
 process.exit(out.some((l) => l.startsWith('FAIL')) ? 1 : 0);

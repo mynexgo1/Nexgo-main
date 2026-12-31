@@ -18,6 +18,11 @@ export const inr = (paise) => `₹${(Number(paise || 0) / 100).toLocaleString('e
 export const inr0 = (paise) => `₹${(Number(paise || 0) / 100).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
 export const kg = (g) => `${(Number(g || 0) / 1000).toFixed(2)} kg`;
 export const dayText = (v) => (v ? new Date(v).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—');
+// An invoice's period: the month when it covers the whole of it, else its exact days (an invoice made by hand can cover part of a month).
+export const invoicePeriod = ({ period_start: a, period_end: b }) => {
+  const lastDay = new Date(Date.UTC(Number(a.slice(0, 4)), Number(a.slice(5, 7)), 0)).toISOString().slice(0, 10);
+  return a.endsWith('-01') && b === lastDay ? new Date(`${a}T00:00`).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }) : `${dayText(`${a}T00:00`)} to ${dayText(`${b}T00:00`)}`;
+};
 export const dateTime = (v) => (v ? new Date(v).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—');
 export const titleCase = (v = '') => String(v).replaceAll('_', ' ').replaceAll('-', ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 // Accepts a day offset from today (isoDay(-7)) or a Date (isoDay(new Date()))
@@ -136,10 +141,10 @@ export function Table({ rows, paged, noun, ...rest }) {
   return <><TableRows rows={items} {...rest} />{rows.length > 0 && !rest.loading && !rest.error && <Pagination {...pager} noun={noun} />}</>;
 }
 
-function TableRows({ columns, rows, loading, error, empty = 'Nothing to show yet.', minWidth = 760, rowKey }) {
+function TableRows({ columns, rows, loading, error, empty = 'Nothing to show yet.', minWidth = 760, rowKey, className }) {
   return (
     <div style={{ overflowX: 'auto' }}>
-      <FitTable style={{ width: '100%', minWidth, borderCollapse: 'collapse' }}>
+      <FitTable className={className} style={{ width: '100%', minWidth, borderCollapse: 'collapse' }}>
         <thead><tr>{columns.map((c) => <th key={c.h} style={{ padding: '10px 12px', textAlign: c.right ? 'right' : 'left', fontSize: 10.5, letterSpacing: '.06em', textTransform: 'uppercase', color: T.TEXT_MUTED, background: T.TABLE_HEAD_BG, fontWeight: 800, whiteSpace: 'nowrap' }}>{c.h}</th>)}</tr></thead>
         <tbody>
           {error && <tr><td colSpan={columns.length} style={{ padding: 24, color: T.RED, fontSize: 13 }}>{error}</td></tr>}
